@@ -44,7 +44,7 @@ class PRDC_JSLAB_DEV_RUN_DESKTOP_GUI_TESTS_HELPER {
     env.ELECTRON_ENABLE_SECURITY_WARNINGS = 'true';
     var gpu_arguments = process.argv.includes('--test-hardware-gpu') ? [] : ['--in-process-gpu', '--disable-gpu'];
     var child = cp.spawn(require('electron'), [path.join(root, 'js/main/tests/desktop-gui-host.js'), '--gui-parent-pid=' + process.pid,
-      '--user-data-dir=' + profile, '--remote-debugging-port=0', ...gpu_arguments],
+      '--user-data-dir=' + profile, '--remote-debugging-port=0', '--no-sandbox', ...gpu_arguments],
     { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     var diagnostics = '';
     let conpty_attach_failed = false;

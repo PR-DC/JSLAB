@@ -98,6 +98,9 @@ class PRDC_JSLAB_SANDBOX_TESTS_JSLAB_ENV_ELECTRON_TEST_HELPER {
         if(module_path === './jslab-execution') {
           return require('../jslab-execution');
         }
+        if(module_path === "../other-shared/svg-to-pdf") {
+          return require("../../other-shared/svg-to-pdf");
+        }
         if(module_path === '../backend-electron/freecad-link') {
           return { PRDC_JSLAB_FREECAD_LINK:
 

@@ -21,7 +21,7 @@ class PRDC_JSLAB_LIB_FIGURES {
     this.jsl = jsl;
 
     this._fonts_registred = false;
-    this._fonts = [];
+    this._fonts = {};
     this._fid = 0;
     this._pid = 0;
     this._pending_exports = new WeakMap();
@@ -539,7 +539,7 @@ class PRDC_JSLAB_LIB_FIGURES {
 
       let data_url;
       try {
-        data_url = await this._waitForFigureExport(pending, () => plot.toImage(ext, size));
+        data_url = await this._waitForFigureExport(pending, () => plot.toImage(ext, size, !html_flag));
       } catch(error) {
         if(!isCurrent()) return;
         throw error;
@@ -553,12 +553,18 @@ class PRDC_JSLAB_LIB_FIGURES {
         } else {
           data = decodeURIComponent(data_url.replace('data:image/svg+xml,', ''));
         }
-        data = data.replace(/\bLatinModern\b/g, "LatinModernMath");
+        if(!pdf_flag && !html_flag) {
+          data = this._embedSvgFonts(data);
+        }
       } else {
         data_url = data_url.replace('data:image/png;base64,', '');
         data_url = data_url.replace('data:image/jpeg;base64,', '');
         data_url = data_url.replace('data:image/webp;base64,', '');
-        data = this._decodeBase64(data_url);
+        try {
+          data = this._decodeBase64(data_url);
+        } catch(err) {
+          this.jsl.inter.env.error('@saveFigure: ' + err.message);
+        }
       }
       if(pdf_flag) {
         let pdf_data;
@@ -997,14 +1003,55 @@ class PRDC_JSLAB_LIB_FIGURES {
    */
   _registerFonts() {
     if(!this._fonts_registred) {
-      this._fonts.push(this._getFontData(
-        this.jsl.app_path + '/font/roboto-v20-latin-ext_latin_greek-ext_greek_cyrillic-ext_cyrillic-regular.ttf'
-      ));
-      this._fonts.push(this._getFontData(
-        this.jsl.app_path + '/font/latinmodern-math.otf'
-      ));
+      var roboto = 'roboto-v20-latin-ext_latin_greek-ext_greek_cyrillic-ext_cyrillic-';
+      var files = {
+        Roboto: roboto + 'regular.ttf',
+        'Roboto-Bold': roboto + '700.ttf',
+        'Roboto-Italic': roboto + 'italic.ttf',
+        'Roboto-BoldItalic': roboto + '700italic.ttf',
+        LatinModern: 'latinmodern-math.otf'
+      };
+      for(const [name, file] of Object.entries(files)) {
+        var font = this._getFontData(this.jsl.app_path + '/font/' + file);
+        if(font) {
+          this._fonts[name] = font;
+        }
+      }
       this._fonts_registred = true;
     }
+  }
+
+  /**
+   * Makes the bundled figure fonts available when an SVG is opened on its own.
+   * @param {string} data SVG source.
+   * @returns {string} SVG source with the required font data embedded.
+   */
+  _embedSvgFonts(data) {
+    var font_markup = data.replace(/&quot;|&#39;/g, '');
+    var families = new Set([...font_markup.matchAll(/font-family\s*(?::\s*([^;<>]+)|=\s*"([^"]+)")/gi)]
+      .flatMap(match => (match[1] || match[2]).split(','))
+      .map(value => value.replace(/['"]/g, '').trim().toLowerCase()));
+    var roboto = 'roboto-v20-latin-ext_latin_greek-ext_greek_cyrillic-ext_cyrillic-';
+    var faces = [
+      ['Roboto', '400', 'normal', roboto + 'regular.woff2', 'woff2'],
+      ['Roboto', '700', 'normal', roboto + '700.woff2', 'woff2'],
+      ['Roboto', '400', 'italic', roboto + 'italic.woff2', 'woff2'],
+      ['Roboto', '700', 'italic', roboto + '700italic.woff2', 'woff2'],
+      ['LatinModern', '400', 'normal', 'latinmodern-math.otf', 'otf']
+    ];
+    var css = [];
+    for(const [family, weight, style, file, type] of faces) {
+      if(!families.has(family.toLowerCase())) {
+        continue;
+      }
+      var bytes = this._getFontData(this.jsl.app_path + '/font/' + file);
+      if(bytes) {
+        var base64 = this._encodeBase64(bytes);
+        css.push('@font-face{font-family:' + family + ';font-weight:' + weight + ';font-style:' + style +
+          ';src:url(data:font/' + type + ';base64,' + base64 + ')}');
+      }
+    }
+    return css.length ? data.replace(/<svg\b[^>]*>/i, root => root + '<style>' + css.join('') + '</style>') : data;
   }
 
   /**
@@ -1025,6 +1072,15 @@ class PRDC_JSLAB_LIB_FIGURES {
     if(typeof size != 'undefined') {
       width = size[0];
       height = size[1];
+    } else {
+      // The graph's rendered dimensions can differ from its window's CSS dimensions.
+      var root = data.match(/<svg\b[^>]*>/i)?.[0] || '';
+      var svg_width = Number(root.match(/\swidth="([\d.]+)"/i)?.[1]);
+      var svg_height = Number(root.match(/\sheight="([\d.]+)"/i)?.[1]);
+      if(svg_width > 0 && svg_height > 0) {
+        width = svg_width;
+        height = svg_height;
+      }
     }
 
     if(typeof env.svgToPdf == 'function') {
@@ -1035,12 +1091,7 @@ class PRDC_JSLAB_LIB_FIGURES {
     const abort = () => doc.destroy();
     signal?.addEventListener('abort', abort, { once: true });
     try {
-      if(this._fonts[0]) {
-        doc.registerFont('Roboto', this._fonts[0]);
-      }
-      if(this._fonts[1]) {
-        doc.registerFont('LatinModernMath', this._fonts[1]);
-      }
+      for(const [name, font] of Object.entries(this._fonts)) doc.registerFont(name, font);
       env.SVGtoPDF(doc, data, 0, 0, {
         width: width,
         height: height,
@@ -1060,24 +1111,43 @@ class PRDC_JSLAB_LIB_FIGURES {
   }
 
   /**
-   * Decodes a base64 string into a binary payload.
-   * @param {string} data_url
-   * @returns {Buffer|Uint8Array}
+   * Decodes base64 figure data without assuming Node.js Buffer availability.
+   * @param {string} value Base64 text without a data-URL prefix.
+   * @returns {Buffer|Uint8Array} Decoded bytes.
    */
-  _decodeBase64(data_url) {
+  _decodeBase64(value) {
     if(typeof Buffer != 'undefined' && typeof Buffer.from == 'function') {
-      return Buffer.from(data_url, 'base64');
+      return Buffer.from(value, 'base64');
     }
     if(typeof atob == 'function') {
-      var binary = atob(data_url);
-      var data = new Uint8Array(binary.length);
-      for(var i = 0; i < binary.length; i++) {
-        data[i] = binary.charCodeAt(i);
-      }
-      return data;
+      var binary = atob(value);
+      return Uint8Array.from(binary, character => character.charCodeAt(0));
     }
-    this.jsl.inter.env.error('@saveFigure: Base64 decoding is not available.');
+    throw new Error('Base64 decoding is not available.');
   }
+
+  /**
+   * Encodes figure font bytes without assuming Node.js Buffer availability.
+   * @param {ArrayBuffer|ArrayBufferView} value Binary bytes.
+   * @returns {string} Base64 text without a data-URL prefix.
+   */
+  _encodeBase64(value) {
+    if(typeof Buffer != 'undefined' && typeof Buffer.from == 'function') {
+      return Buffer.from(value.buffer || value, value.byteOffset || 0,
+        value.byteLength ?? value.length).toString('base64');
+    }
+    if(typeof btoa == 'function') {
+      var bytes = value instanceof Uint8Array ? value : value instanceof ArrayBuffer
+        ? new Uint8Array(value) : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      var binary = '';
+      for(let i = 0; i < bytes.length; i += 32768) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+      }
+      return btoa(binary);
+    }
+    throw new Error('Base64 encoding is not available.');
+  }
+
 }
 
 exports.PRDC_JSLAB_LIB_FIGURES = PRDC_JSLAB_LIB_FIGURES;

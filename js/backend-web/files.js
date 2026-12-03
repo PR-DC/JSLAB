@@ -7,6 +7,7 @@
 
 const { PRDC_JSLAB_TEXT } = require('../other-shared/text');
 const { PRDC_JSLAB_EXECUTION } = require('../sandbox/jslab-execution');
+const { PRDC_JSLAB_SVG_TO_PDF } = require('../other-shared/svg-to-pdf');
 
 var WORKSPACE_ROOT = '/workspace';
 
@@ -1817,49 +1818,17 @@ class PRDC_JSLAB_WEB_FILES {
   }
 
   /**
-   * Merges streamed binary chunks into a single Uint8Array.
-   * @param {Array} chunks
-   * @returns {Uint8Array}
-   */
-  _mergeBinaryChunks(chunks) {
-    var normalized = (chunks || []).map((chunk) => {
-      if(chunk instanceof Uint8Array) {
-        return chunk;
-      }
-      if(typeof ArrayBuffer != 'undefined' && chunk instanceof ArrayBuffer) {
-        return new Uint8Array(chunk);
-      }
-      if(typeof ArrayBuffer != 'undefined' && ArrayBuffer.isView(chunk)) {
-        return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-      }
-      return new Uint8Array(0);
-    });
-    var total = normalized.reduce(function(sum, chunk) {
-      return sum + chunk.byteLength;
-    }, 0);
-    var data = new Uint8Array(total);
-    var offset = 0;
-    normalized.forEach(function(chunk) {
-      data.set(chunk, offset);
-      offset += chunk.byteLength;
-    });
-    return data;
-  }
-
-  /**
    * Converts SVG data to PDF in the browser runtime.
    * @param {string} svg_data SVG source.
    * @param {number} width PDF page width.
    * @param {number} height PDF page height.
-   * @param {Array} [fonts] Font sources for the figure.
+   * @param {Object} [fonts] Font sources for the figure.
    * @param {AbortSignal} [signal] Lifetime of the figure export.
    * @returns {Promise<Uint8Array|false>} Converted bytes or an unavailable result.
    */
   async _svgToPdf(svg_data, width, height, fonts, signal) {
     if(signal?.aborted) return false;
     var optional_assets = globalThis.__JSLAB_WEB_OPTIONAL_ASSETS__ || {};
-    let doc;
-    const abort = () => doc.destroy();
     try {
       const loading = PRDC_JSLAB_WEB_FILES.loadScripts([
         {
@@ -1880,32 +1849,12 @@ class PRDC_JSLAB_WEB_FILES {
           typeof globalThis.SVGtoPDF != 'function') {
         return false;
       }
-      doc = new globalThis.PDFDocument({ size: [width, height] });
-      signal?.addEventListener('abort', abort, { once: true });
-      if(Array.isArray(fonts) && fonts[0]) {
-        doc.registerFont('Roboto', fonts[0]);
-      }
-      if(Array.isArray(fonts) && fonts[1]) {
-        doc.registerFont('LatinModernMath', fonts[1]);
-      }
-      globalThis.SVGtoPDF(doc, svg_data, 0, 0, {
-        width: width,
-        height: height,
-        assumePt: true
-      });
-      if(signal?.aborted) return false;
-      doc.end();
-      const chunks = [];
-      for await(const chunk of doc) chunks.push(chunk);
-      if(signal?.aborted) return false;
-      const result = this._mergeBinaryChunks(chunks);
-      return result.byteLength ? result : false;
+      const result = await PRDC_JSLAB_SVG_TO_PDF.convert(globalThis.PDFDocument,
+        globalThis.SVGtoPDF, svg_data, width, height, fonts, signal);
+      return result?.byteLength ? result : false;
     } catch(err) {
-      doc?.destroy();
       if(!signal?.aborted) console.warn(err);
       return false;
-    } finally {
-      signal?.removeEventListener('abort', abort);
     }
   }
 
@@ -1960,10 +1909,15 @@ class PRDC_JSLAB_WEB_FILES {
         });
       }
       if(!rendered) return false;
-      doc.end();
       const chunks = [];
-      for await(const chunk of doc) chunks.push(chunk);
-      return signal?.aborted ? false : this._mergeBinaryChunks(chunks);
+      const finished = new Promise((resolve, reject) => {
+        doc.on('data', chunk => chunks.push(chunk));
+        doc.on('end', () => resolve(PRDC_JSLAB_SVG_TO_PDF.mergeChunks(chunks)));
+        doc.on('error', reject);
+        doc.end();
+      });
+      const result = await wait(finished);
+      return signal?.aborted ? false : result;
     } catch(error) {
       if(signal?.aborted) return false;
       throw error;

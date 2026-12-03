@@ -25,6 +25,9 @@ class PRDC_JSLAB_WEB_TESTS_FILES_TEST_HELPER {
         if(name === '../sandbox/jslab-execution') {
           return require('../../sandbox/jslab-execution');
         }
+        if(name === '../other-shared/svg-to-pdf') {
+          return require('../../other-shared/svg-to-pdf');
+        }
         throw Error('Unexpected file-service dependency: ' + name);
       },
       URL: URL,

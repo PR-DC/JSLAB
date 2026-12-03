@@ -11,7 +11,7 @@
     "animation/scene-core.js": "63232efb6bd16009b807adb556f744193618e09b9a01dae9e4b8db72be360a9c",
     "config/lang.json": "5d59c1b8243bab159144acdcf18439ad0ed4ac781184ed1ec9dc50a62882773a",
     "css/icons.css": "26c54c23479b0e55eed3c81a4d058b4d0e5e3429eb5d19d25006a827b07aa1ba",
-    "dev/build-web.js": "53819d8cba43aaa89029722b3491b34dc276e38549040111ddb4f49b6f3323ca",
+    "dev/build-web.js": "428baa3654836816744e95a8f1bfec92d38e49961281359b03a5edfc3d619c1c",
     "dev/pack-library.js": "575a24135cfadc07a98326c3649746bcc78569843588dcee2f7beca3b0b3bfd9",
     "js/annotations.js": "51e9f07711719e2dc2441675e5d9c086fad2a982ac74acb4c5f305ef59f12fee",
     "js/assets-web.js": "7d74589d9214f0543cf1acb442fbbddd570760c6a1a77bf4762820f3552152fb",
@@ -66,6 +66,6 @@
   },
   "integration": {
     "version": 1,
-    "content_sha256": "ec0890921576bbddf15d7739b59c37e08349835f3ae8f7715009c4a2335c4f1f"
+    "content_sha256": "ae696a97e3fefd69dddc80387cc9ea110f05f2919be211e1caa84acabe4edc71"
   }
 }

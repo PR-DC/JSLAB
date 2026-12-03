@@ -1371,7 +1371,7 @@ class PRDC_JSLAB_ENV {
    * @param {string} data SVG source.
    * @param {number} width PDF page width.
    * @param {number} height PDF page height.
-   * @param {Array} fonts Font sources for the figure.
+   * @param {Object} fonts Font sources keyed by font name.
    * @param {AbortSignal} [signal] Lifetime of the figure export.
    * @returns {Promise<Uint8Array|false>|false} Converted bytes or an unavailable result.
    */

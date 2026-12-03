@@ -18,6 +18,7 @@ class PRDC_JSLAB_SYMBOLIC_MATH {
   /**
    * Creates the symbolic backend selected by workspace configuration.
    * @param {Object} jsl JSLAB workspace.
+   * @returns {PRDC_JSLAB_SYMBOLIC_MATH_SYMPY|PRDC_JSLAB_SYMBOLIC_MATH_GIAC} Configured backend.
    */
   constructor(jsl) {
     const backend = jsl.inter.config.SYMBOLIC_MATH_BACKEND;

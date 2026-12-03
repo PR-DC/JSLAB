@@ -5676,8 +5676,7 @@ Opens the specified folder in the system's file manager.
 
 ##### `makeDirectory(directory)`
 
-Creates a directory at the specified path if it does not already exist.
-This method delegates the directory creation task to the environment's makeDirectory function.
+Creates a directory at the specified path if it does not already exist.This method delegates the directory creation task to the environment's makeDirectory function.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -5687,8 +5686,7 @@ This method delegates the directory creation task to the environment's makeDirec
 
 ##### `mkdir(directory)`
 
-Alias for makeDirectory. Creates a directory at the specified path if it does not already exist.
-This method delegates the directory creation task to the environment's makeDirectory function.
+Alias for makeDirectory. Creates a directory at the specified path if it does not already exist.This method delegates the directory creation task to the environment's makeDirectory function.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
