@@ -67,19 +67,14 @@ guiTest(tests, 'main', 'command output renders remote object previews without JS
   assert.equal(toggle.textContent, '');
   assert.equal(f.window.getComputedStyle(toggle).width, '12px');
 });
-guiTest(tests, 'main', 'console live expressions and editor-style find controls update their views',
-  ['.jslab-live-expression-add', '.jslab-console-tools', '.console-filter'], async function(assert, f, c) {
+guiTest(tests, 'main', 'console editor-style find controls update their views',
+  ['.jslab-console-tools', '.console-filter'], async function(assert, f, c) {
     assert.equal(c.command_window.console_tools.hidden, true);
     f.click('#command-window-options .console-filter');
     assert.equal(c.command_window.console_tools.hidden, false);
     assert.equal(c.command_window.console_filter_input.placeholder, f.window.language.currentString(336));
     assert.equal(c.command_window.console_filter_input.placeholder.includes('<lang'), false);
     assert.equal(f.document.querySelectorAll('.jslab-console-tools select, .jslab-console-tools button').length, 0);
-    c.command_window.code_input.setValue('alpha');
-    f.click('.jslab-live-expression-add');
-    assert.equal(f.document.querySelectorAll('.jslab-live-expression').length, 1);
-    f.input('.jslab-live-expression input', 'beta');
-    assert.equal(c.command_window.live_expressions[0], 'beta');
     c.command_window.message('visible value');
     c.command_window.message('visible value again');
     f.input('.jslab-console-tools input', 'missing value');
@@ -109,8 +104,6 @@ guiTest(tests, 'main', 'console live expressions and editor-style find controls 
     f.click('#command-window-options .console-filter');
     f.document.body.dispatchEvent(new f.window.MouseEvent('mousedown', { bubbles: true }));
     assert.equal(c.command_window.console_tools.hidden, true);
-    f.click('.jslab-live-expression button');
-    assert.equal(f.document.querySelectorAll('.jslab-live-expression').length, 0);
     await f.tick();
   });
 guiTest(tests, 'main', 'console preview clears immediately and ignores a late result', [], async function(assert, f, c) {

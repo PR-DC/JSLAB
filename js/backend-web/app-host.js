@@ -745,10 +745,6 @@ class PRDC_JSLAB_WEB_APP_HOST {
       "handleInspectorAction": "handleInspectorAction",
       "editInspectorCell": "editInspectorCell",
       "_scheduleConsolePreview": "scheduleConsolePreview",
-      "_initLiveExpressions": "initLiveExpressions",
-      "_renderLiveExpressions": "renderLiveExpressions",
-      "_saveLiveExpressions": "saveLiveExpressions",
-      "_updateLiveExpressions": "updateLiveExpressions",
       "_initConsoleTools": "initConsoleTools",
       "_openConsoleTools": "openConsoleTools",
       "_closeConsoleTools": "closeConsoleTools",
@@ -796,7 +792,6 @@ class PRDC_JSLAB_WEB_APP_HOST {
       "min_messages_max": "min_messages_max",
       "command_history_index": "i_history",
       "console_preview": "console_preview",
-      "live_expressions": "live_expressions",
       "console_filter": "console_filter",
       "inspector_dialog_resolver": "inspector_dialog_resolver"
     };

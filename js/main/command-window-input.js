@@ -226,7 +226,6 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_INPUT.prototype, {
     this.console_preview = document.createElement('div');
     this.console_preview.className = 'jslab-console-eager-preview';
     document.getElementById('command-window-input-container').appendChild(this.console_preview);
-    this.initLiveExpressions();
     this.initConsoleTools();
 
     // Hover documentation for tokens in command input
@@ -504,113 +503,6 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_INPUT.prototype, {
         obj.scrollToBottom();
       }
     }, 150);
-  },
-
-  /**
-   * Initializes persistent, side-effect-free live expressions.
-   */
-  initLiveExpressions() {
-    var obj = this;
-    this.live_expressions = [];
-    try {
-      var saved = this.win.platform.store.get('jslab-live-expressions', []);
-      if(Array.isArray(saved)) {
-        this.live_expressions = saved.filter(value => typeof value === 'string');
-      }
-    } catch(err) {}
-    this.live_expressions_el = document.createElement('div');
-    this.live_expressions_el.className = 'jslab-live-expressions';
-    this.live_expressions_el.setAttribute('aria-label', language.currentString(636));
-    var messages_el = this.messages && this.messages.jquery ? this.messages[0] : this.messages;
-    messages_el.parentNode.insertBefore(this.live_expressions_el, messages_el);
-    var add = document.createElement('button');
-    add.type = 'button';
-    add.className = 'jslab-live-expression-add';
-    add.textContent = '+';
-    add.title = language.currentString(634);
-    add.addEventListener('click', function() {
-      obj.live_expressions.push(obj.code_input.getValue().trim());
-      obj.renderLiveExpressions();
-    });
-    document.querySelector('#command-window-options .options-right').prepend(add);
-    this.renderLiveExpressions();
-    this.live_expression_timer = setInterval(function() {
-      obj.updateLiveExpressions();
-    }, 500);
-  },
-
-  /**
-   * Renders editable live-expression rows.
-   */
-  renderLiveExpressions() {
-    var obj = this;
-    this.live_expressions_el.replaceChildren();
-    this.live_expressions.forEach(function(expression, index) {
-      var row = document.createElement('div');
-      row.className = 'jslab-live-expression';
-      var input = document.createElement('input');
-      input.type = 'text';
-      input.value = expression;
-      input.spellcheck = false;
-      input.addEventListener('input', function() {
-        obj.live_expressions[index] = input.value;
-        obj.saveLiveExpressions();
-        obj.updateLiveExpressions();
-      });
-      var output = document.createElement('span');
-      output.className = 'jslab-live-expression-value';
-      var remove = document.createElement('button');
-      remove.type = 'button';
-      remove.textContent = '\u00D7';
-      remove.title = language.currentString(635);
-      remove.addEventListener('click', function() {
-        obj.live_expressions.splice(index, 1);
-        obj.renderLiveExpressions();
-      });
-      row.append(input, output, remove);
-      obj.live_expressions_el.appendChild(row);
-    });
-    this.saveLiveExpressions();
-    this.updateLiveExpressions();
-  },
-
-  /**
-   * Persists live expressions.
-   */
-  saveLiveExpressions() {
-    try {
-      this.win.platform.store.set('jslab-live-expressions', this.live_expressions);
-    } catch(err) {}
-  },
-
-  /**
-   * Refreshes all live expressions without running side-effectful code.
-   */
-  async updateLiveExpressions() {
-    const { host } = this.win.platform;
-    if(this.live_expression_updating || (this.win && this.win.evaluating)) {
-      return;
-    }
-    this.live_expression_updating = true;
-    try {
-      var rows = this.live_expressions_el.querySelectorAll('.jslab-live-expression');
-      for(var i = 0; i < rows.length; i++) {
-        var output = rows[i].querySelector('.jslab-live-expression-value');
-        var expression = this.live_expressions[i].trim();
-        output.replaceChildren();
-        if(!expression) {
-          continue;
-        }
-        var result = await host.invoke('get-console-preview', expression);
-        if(result?.success) {
-          output.appendChild(this.createConsoleValueElement(result.value));
-        } else {
-          output.textContent = result?.reason || '';
-        }
-      }
-    } finally {
-      this.live_expression_updating = false;
-    }
   },
 
   /**

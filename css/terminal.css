@@ -121,48 +121,6 @@ button.jslab-console-accessor:hover {
   cursor: pointer;
 }
 
-.jslab-live-expressions:empty {
-  display: none;
-}
-
-.jslab-live-expressions {
-  padding: 7px 10px 3px 25px;
-  border-bottom: 1px solid #e5e5e5;
-  background: #fafafa;
-}
-
-.jslab-live-expression {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 26px;
-}
-
-.jslab-live-expression input {
-  width: min(45%, 420px);
-  border: 0;
-  border-bottom: 1px solid #ccc;
-  background: transparent;
-  font-family: monospace;
-}
-
-.jslab-live-expression-value {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: #666;
-  font-family: monospace;
-  white-space: nowrap;
-}
-
-.jslab-live-expression button,
-.jslab-live-expression-add {
-  border: 0;
-  background: transparent;
-  color: #777;
-  cursor: pointer;
-}
-
 .jslab-console-tools {
   display: block;
   font-family: Roboto;
@@ -280,12 +238,6 @@ button.jslab-console-accessor:hover {
 #command-window-messages > .jslab-console-filter-current {
   outline: 1px solid #f7df1e;
   outline-offset: -1px;
-}
-
-.jslab-live-expression-add {
-  width: 26px;
-  height: 24px;
-  font-size: 18px;
 }
 
 #command-window-input {
