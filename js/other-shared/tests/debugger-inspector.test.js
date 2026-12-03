@@ -12,6 +12,7 @@ class PRDC_JSLAB_SHARED_TESTS_DEBUGGER_INSPECTOR_TEST_HELPER {
 
   /**
    * Creates an isolated test fixture.
+   * @returns {Object}
    */
   static fixture() {
     const calls = [], models = [];

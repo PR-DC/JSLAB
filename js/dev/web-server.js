@@ -67,6 +67,7 @@ class PRDC_JSLAB_DEV_WEB_SERVER {
    * @param {string} root Canonical build directory.
    * @param {Object} request HTTP request.
    * @param {Object} response HTTP response.
+   * @returns {Promise<*>}
    */
   static async serve(root, request, response) {
     response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');

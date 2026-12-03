@@ -59,6 +59,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
 
   /**
    * Bind panel events.
+   * @returns {void}
    */
   bindEvents() {
     var obj = this;
@@ -158,6 +159,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
   /**
    * Open search panel and optionally preload query.
    * @param {string} [query] Optional query.
+   * @returns {void}
    */
   open(query) {
     if(!this.panel) {
@@ -184,6 +186,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
 
   /**
    * Close search panel.
+   * @returns {void}
    */
   close() {
     if(!this.panel) {
@@ -208,6 +211,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
 
   /**
    * Refresh panel language-dependent content.
+   * @returns {void}
    */
   refreshLanguage() {
     if(this.panel && this.panel.style.display !== 'none' && this.input.value.length) {
@@ -217,6 +221,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
 
   /**
    * Executes search across all open scripts.
+   * @returns {void}
    */
   search() {
     if(this.search_timer) {
@@ -271,6 +276,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
 
   /**
    * Replaces first match in open files.
+   * @returns {void}
    */
   replaceNext() {
     var regex_data = this.getSearchRegexData();
@@ -312,6 +318,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
 
   /**
    * Replaces all matches in all open files.
+   * @returns {void}
    */
   replaceAll() {
     var regex_data = this.getSearchRegexData();
@@ -496,6 +503,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
   /**
    * Marks the active result row.
    * @param {HTMLElement} item Result row.
+   * @returns {void}
    */
   setActiveResultItem(item) {
     this.clearActiveResultItem();
@@ -505,6 +513,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
 
   /**
    * Clears active result row state.
+   * @returns {void}
    */
   clearActiveResultItem() {
     if(this.active_result_item && this.active_result_item.classList) {
@@ -515,6 +524,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
 
   /**
    * Clears current results and summary.
+   * @returns {void}
    */
   clearResults() {
     this.summary_el.textContent = '';
@@ -526,6 +536,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
   /**
    * Renders regex/search errors.
    * @param {string} msg Error text.
+   * @returns {void}
    */
   renderError(msg) {
     this.summary_el.textContent = msg || '';
@@ -540,6 +551,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
    * @param {number} total_matches Total number of matches.
    * @param {number} total_files Number of files with matches.
    * @param {boolean} truncated Whether rendering was truncated.
+   * @returns {void}
    */
   renderResults(grouped_results, total_matches, total_files, truncated) {
     this.summary_el.style.color = '#999';
@@ -594,6 +606,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
   /**
    * Starts mouse resize for the search panel.
    * @param {MouseEvent} e Mouse event.
+   * @returns {void}
    */
   startResize(e) {
     if(e.button !== 0) {
@@ -627,6 +640,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
 
   /**
    * Updates search option buttons.
+   * @returns {void}
    */
   updateOptionButtons() {
     this.setButtonState(this.case_btn, this.case_sensitive);
@@ -637,6 +651,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
    * Set button active state.
    * @param {HTMLElement} btn Button element.
    * @param {boolean} active Active flag.
+   * @returns {void}
    */
   setButtonState(btn, active) {
     if(!btn) {
@@ -690,6 +705,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
    * @param {string} source_text Original source text.
    * @param {Array<object>} matches Match descriptors.
    * @param {string} replacement_template Raw replacement template.
+   * @returns {void}
    */
   replaceMatchesInScript(script, source_text, matches, replacement_template) {
     var editor = script.code_editor;
@@ -856,6 +872,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
 
   /**
    * Persists panel height.
+   * @returns {void}
    */
   persistPanelHeight() {
     try {
@@ -869,6 +886,7 @@ class PRDC_JSLAB_EDITOR_SEARCH_ALL {
    * Sets current panel height and updates css variable.
    * @param {number} height Height in px.
    * @param {boolean} persist Persist value.
+   * @returns {void}
    */
   setPanelHeight(height, persist) {
     var clamped = this.clampPanelHeight(height);

@@ -187,15 +187,18 @@ class PRDC_JSLAB_DEV_DOCUMENTATION_HELPER {
   /**
    * Renders html.
    * @param {string} source Source.
+   * @returns {*}
    */
   static renderHtml(source) {
     return markdown.render(source);
   }
+
   /**
    * Compiles a prepared LaTeX document with the configured number of passes.
    * @param {string} dir Working directory, including its trailing separator.
    * @param {string} name Document basename.
    * @param {number} passes Number of compiler runs.
+   * @returns {void}
    */
   static compilePdf(dir, name, passes) {
     for(var i = 0; i < passes; i++) {

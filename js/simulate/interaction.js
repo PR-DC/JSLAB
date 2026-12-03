@@ -13,6 +13,7 @@ class PRDC_JSLAB_SIMULATE_INTERACTION {
 
   /**
    * Connects controls for diagram pointer and keyboard interaction.
+   * @returns {void}
    */
   _bindInteractionEvents() {
 
@@ -145,6 +146,7 @@ class PRDC_JSLAB_SIMULATE_INTERACTION {
 
   /**
    * Deletes selected blocks, their connections and their workspace bindings.
+   * @returns {void}
    */
   deleteDiagramSelection() {
     var obj = this;
@@ -226,6 +228,10 @@ class PRDC_JSLAB_SIMULATE_INTERACTION {
 
   /**
    * Starts moving one block or the current selected block group.
+   * @param {*} event
+   * @param {*} component
+   * @param {*} group
+   * @returns {void}
    */
   startComponentDrag(event, component, group) {
     var obj = this;
@@ -277,6 +283,8 @@ class PRDC_JSLAB_SIMULATE_INTERACTION {
 
   /**
    * Starts a new connection from a diagram connector.
+   * @param {*} event
+   * @returns {void}
    */
   startConnectionDrag(event) {
     var obj = this;
@@ -293,6 +301,9 @@ class PRDC_JSLAB_SIMULATE_INTERACTION {
 
   /**
    * Writes an edited block position back to its placement annotation.
+   * @param {*} components
+   * @param {Array} [connections]
+   * @returns {void}
    */
   updatePlacementSource(components, connections = []) {
     var obj = this;
@@ -341,6 +352,8 @@ class PRDC_JSLAB_SIMULATE_INTERACTION {
 
   /**
    * Updates the active block, wire, selection or viewport drag.
+   * @param {*} event
+   * @returns {void}
    */
   diagramPointerMove(event) {
     var obj = this;
@@ -451,6 +464,8 @@ class PRDC_JSLAB_SIMULATE_INTERACTION {
 
   /**
    * Finishes the active diagram interaction and persists its edits.
+   * @param {*} event
+   * @returns {void}
    */
   diagramPointerUp(event) {
     var obj = this;

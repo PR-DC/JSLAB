@@ -5,7 +5,7 @@
  * info@pr-dc.com
  */
 
-const vm = require('vm');
+const vm = require('node:vm');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 const { PRDC_JSLAB_GUI_TEST_BROWSER } = require('../../dev/gui-test-browser');
 var tests = new PRDC_JSLAB_TESTS();
@@ -14,6 +14,7 @@ tests.add('GUI driver serializes ordinary, async and method callbacks without ch
   const browser = new PRDC_JSLAB_GUI_TEST_BROWSER();
   browser.send = async (_method, payload) => ({ result: { value: await vm.runInNewContext(payload.expression) } });
   const fixture = {
+
     /**
      * Supplies an ordinary method-shaped callback.
      * @param {number} value Input value.
@@ -22,6 +23,7 @@ tests.add('GUI driver serializes ordinary, async and method callbacks without ch
     method(value) {
       return value;
     },
+
     /**
      * Supplies an asynchronous method-shaped callback.
      * @param {number} value Input value.

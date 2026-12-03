@@ -12,6 +12,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_JSLAB_WORKSPACE_SERIALIZER_TEST_HELPER {
 
   /**
    * Returns serializer.
+   * @returns {*}
    */
   static getSerializer() {
     if(typeof jsl !== 'undefined') {
@@ -69,6 +70,65 @@ tests.add('deserializeObject roundtrip keeps basic structures', async function(a
   assert.deepEqual(Array.from(value.typed), [1, 2, 3]);
 }, { tags: ['unit', 'serializer'], timeout_ms: 10000 });
 
+tests.add('JSON workspace saves preserve signed zero and invalid dates', async function(assert) {
+  const serializer = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_WORKSPACE_SERIALIZER_TEST_HELPER.getSerializer();
+  const source = { floating: Float64Array.of(-0, Infinity, NaN), negative_zero: -0,
+    date: new Date(NaN), epoch: new Date(0) };
+  const payload = JSON.parse(JSON.stringify(serializer.serializeWorkspace(source)));
+  const { workspace } = await serializer.deserializeWorkspace(payload);
+  assert.equal(Object.is(workspace.negative_zero, -0), true);
+  assert.equal(Object.is(workspace.floating[0], -0), true);
+  assert.equal(workspace.floating[1], Infinity);
+  assert.equal(Number.isNaN(workspace.floating[2]), true);
+  assert.equal(Number.isNaN(workspace.date.getTime()), true);
+  assert.equal(workspace.epoch.getTime(), 0);
+
+  // Earlier JSON saves used null for invalid dates.
+  const date_node = payload.nodes[payload.root.date.$ref];
+  date_node.value = null;
+  const restored = await serializer.deserializeWorkspace(payload);
+  assert.equal(Number.isNaN(restored.workspace.date.getTime()), true);
+}, { tags: ['unit', 'serializer'] });
+
+tests.add('workspace binary sample saves retain the existing array node format and references', async function(assert) {
+  const serializer = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_WORKSPACE_SERIALIZER_TEST_HELPER.getSerializer();
+  const buffer = Uint8Array.of(0, 128, 255).buffer;
+  const source = { buffer, alias: buffer, counters: BigInt64Array.of(-11n, 11n) };
+  const payload = JSON.parse(JSON.stringify(serializer.serializeWorkspace(source)));
+  const binary = payload.nodes[payload.root.buffer.$ref];
+  assert.equal(binary.kind, 'ArrayBuffer');
+  assert.deepEqual(payload.nodes[binary.values.$ref], { kind: 'Array', items: [0, 128, 255] });
+  const { workspace } = await serializer.deserializeWorkspace(payload);
+  assert.equal(workspace.buffer, workspace.alias);
+  assert.deepEqual(Array.from(new Uint8Array(workspace.buffer)), [0, 128, 255]);
+  assert.ok(workspace.counters instanceof BigInt64Array);
+  assert.equal(workspace.counters[0], -11n);
+  assert.equal(workspace.counters[1], 11n);
+}, { tags: ['unit', 'serializer'] });
+
+tests.add('workspace restore does not create asynchronous work for each primitive array entry', async function(assert) {
+  const serializer = new PRDC_JSLAB_WORKSPACE_SERIALIZER({
+    context: globalThis, inter: { format: { isTypedArray: () => false } }
+  });
+  const shared = { value: 17 };
+  const values = Array.from({ length: 10000 }, (_, index) => index);
+  values.push(null, NaN, shared, shared);
+  const payload = serializer.serializeObject(values);
+  const decode = serializer._decodeValue;
+  let calls = 0;
+  serializer._decodeValue = function(...args) {
+    calls++;
+    return decode.apply(this, args);
+  };
+
+  const { value } = await serializer.deserializeObject(payload);
+  assert.equal(calls, 5);
+  assert.deepEqual(value.slice(0, 10000), values.slice(0, 10000));
+  assert.deepEqual(value.slice(10000, 10002), [null, NaN]);
+  assert.equal(value[10002], value[10003]);
+  assert.equal(value[10002].value, 17);
+}, { tags: ['unit', 'serializer'] });
+
 tests.add('serializeObject preserves cyclic references', async function(assert) {
   var serializer = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_WORKSPACE_SERIALIZER_TEST_HELPER.getSerializer();
   var source = { name: 'root' };
@@ -107,6 +167,28 @@ tests.add('deserializeObject returns input for non-serialized payload', async fu
   var source = { x: 5 };
   var out = await serializer.deserializeObject(source);
   assert.equal(out.value, source);
+}, { tags: ['unit', 'serializer'] });
+
+tests.add('an interrupted class load never registers a definition from the replacement workspace', async function(assert) {
+  const controller = new AbortController();
+  const registrations = [];
+  let finish;
+  const jsl = {
+    context: {},
+    registerClassDefinition: (...args) => registrations.push(args),
+    inter: {
+      env: { pathIsAbsolute: () => true, pathNormalize: value => value, checkFile: () => true,
+        pathExtName: () => '.jsl' },
+      eval: { runScript: () => new Promise(resolve => { finish = resolve; }) }
+    }
+  };
+  const serializer = new PRDC_JSLAB_WORKSPACE_SERIALIZER(jsl);
+  const loaded = serializer.loadClass('Sample', '/fixture/Original.jsl', { signal: controller.signal });
+  controller.abort();
+  jsl.context.Sample = () => 'replacement';
+  finish();
+  assert.equal(await loaded, false);
+  assert.deepEqual(registrations, []);
 }, { tags: ['unit', 'serializer'] });
 
 exports.MODULE_TESTS = tests;

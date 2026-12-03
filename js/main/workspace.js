@@ -78,60 +78,94 @@ class PRDC_JSLAB_WORKSPACE {
   /**
    * Updates the workspace with new data, refreshing the display of variables and their values.
    * @param {Array} data The data to be displayed in the workspace, typically an array of variable information.
+   * @returns {void}
    */
   setWorkspace(data) {
+    if(this.data.length === data.length && this.data.every((row, index) => {
+      const next = data[index];
+      return row.length === next.length && row.every((value, column) => Object.is(value, next[column]));
+    })) {
+      return;
+    }
+    const previous = this.data;
     this.data = data;
-    this.updateWorkspace();
+    this.updateWorkspace(previous);
   }
 
   /**
    * Refreshes the workspace display based on the current data, updating the layout and content of the workspace area.
+   * @param {Array} [previous] Snapshot previously rendered in the table.
+   * @returns {void}
    */
-  updateWorkspace() {
-    var obj = this;
-    var search = this.search;
-    this.hideContextMenu();
-
-    var workspace_table = $('#workspace .table')[0];
-    workspace_table.innerHTML = '';
-    var cells_size = this.win.panels.workspace_columns.cells_size;
-    this.data.forEach(function(v) {
-      var variable = (v[0] === undefined || v[0] === null) ? '' : String(v[0]);
-      var type = (v[1] === undefined || v[1] === null) ? '' : String(v[1]);
-      var value = (v[2] === undefined || v[2] === null) ? '' : String(v[2]);
-
-      if(search.length > 0) {
-        var filter_text = (variable + ' ' + type + ' ' + value).toLowerCase();
-        if(filter_text.indexOf(search) < 0) {
-          return;
+  updateWorkspace(previous) {
+    const table = $('#workspace .table')[0];
+    if(!this.search && previous?.length === this.data.length &&
+        previous.every((row, index) => row[0] === this.data[index][0])) {
+      for(let index = 0; index < this.data.length; index++) {
+        const values = this.data[index];
+        for(let column = 1; column < 3; column++) {
+          if(!Object.is(values[column], previous[index][column])) {
+            table.children[index].children[column].textContent = String(values[column] ?? '');
+          }
         }
       }
+      return;
+    }
+    const existing = new Map(Array.from(table.children, row => [row.getAttribute('variable'), row]));
+    const widths = this.win.panels.workspace_columns.cells_size.map(size => size + '%');
+    const visible_rows = [];
+    for(const values of this.data) {
+      const texts = [values[0], values[1], values[2]].map(value => String(value ?? ''));
+      if(this.search && !texts.join(' ').toLowerCase().includes(this.search)) {
+        continue;
+      }
+      const variable = texts[0];
+      const row = existing.get(variable) || this._createRow(variable);
+      existing.delete(variable);
+      for(let index = 0; index < texts.length; index++) {
+        const cell = row.children[index];
+        if(cell.style.width !== widths[index]) cell.style.width = widths[index];
+        if(cell.textContent !== texts[index]) cell.textContent = texts[index];
+      }
+      visible_rows.push(row);
+    }
+    if(existing.has(this.context_variable)) this.hideContextMenu();
+    for(const row of existing.values()) row.remove();
 
-      var row = document.createElement('div');
-      row.onclick = function() {
-        obj.win.command_window.code_input.setValue(this.getAttribute('variable'));
-        obj.win.command_window.code_input.focus();
-        obj.win.command_window.code_input.setCursor(obj.win.command_window.code_input.lineCount(), 0);
-      };
-      row.ondblclick = function() {
-        obj.win.eval.evalCommand(this.getAttribute('variable'));
-      };
-      row.oncontextmenu = function(e) {
-        e.preventDefault();
-        e.stopPropagation();
-        obj.openContextMenu(this.getAttribute('variable'), e.clientX, e.clientY);
-      };
-      row.setAttribute('variable', variable);
-      row.className = 'row';
-      [variable, type, value].forEach(function(text, index) {
-        var cell = document.createElement('div');
-        cell.className = 'col col-' + (index + 1);
-        cell.style.width = cells_size[index] + '%';
-        cell.textContent = text;
-        row.appendChild(cell);
-      });
-      workspace_table.appendChild(row);
-    });
+    let position = table.firstElementChild;
+    for(const row of visible_rows) {
+      if(row !== position) table.insertBefore(row, position);
+      position = row.nextElementSibling;
+    }
+  }
+
+  /**
+   * Creates the cells and actions for one workspace variable.
+   * @param {string} variable Workspace variable name.
+   * @returns {HTMLElement} Workspace table row.
+   */
+  _createRow(variable) {
+    const row = document.createElement('div');
+    row.setAttribute('variable', variable);
+    row.className = 'row';
+    row.onclick = () => {
+      const input = this.win.command_window.code_input;
+      input.setValue(variable);
+      input.focus();
+      input.setCursor(input.lineCount(), 0);
+    };
+    row.ondblclick = () => this.win.eval.evalCommand(variable);
+    row.oncontextmenu = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openContextMenu(variable, event.clientX, event.clientY);
+    };
+    for(let index = 1; index <= 3; index++) {
+      const cell = document.createElement('div');
+      cell.className = 'col col-' + index;
+      row.appendChild(cell);
+    }
+    return row;
   }
 
   /**
@@ -139,6 +173,7 @@ class PRDC_JSLAB_WORKSPACE {
    * @param {string} variable Variable name.
    * @param {number} left Cursor X in viewport.
    * @param {number} top Cursor Y in viewport.
+   * @returns {void}
    */
   openContextMenu(variable, left, top) {
     if(!this.context_menu || !variable) {
@@ -150,6 +185,7 @@ class PRDC_JSLAB_WORKSPACE {
 
   /**
    * Hides workspace row context menu.
+   * @returns {void}
    */
   hideContextMenu() {
     if(this.context_menu) {
@@ -160,6 +196,7 @@ class PRDC_JSLAB_WORKSPACE {
 
   /**
    * Runs variable inspection command for selected workspace variable.
+   * @returns {void}
    */
   inspectSelectedVariable() {
     if(!this.context_variable) {

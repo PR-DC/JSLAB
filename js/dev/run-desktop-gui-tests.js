@@ -12,6 +12,8 @@ class PRDC_JSLAB_DEV_RUN_DESKTOP_GUI_TESTS_HELPER {
 
   /**
    * Terminates the isolated Electron host and all Chromium child processes.
+   * @param {*} child
+   * @returns {void}
    */
   static terminateProcessTree(child) {
     if(!child || !Number.isInteger(child.pid) || child.pid <= 0) {
@@ -31,18 +33,26 @@ class PRDC_JSLAB_DEV_RUN_DESKTOP_GUI_TESTS_HELPER {
 
   /**
    * Runs.
+   * @returns {Promise<void>}
    */
   static async run() {
     var profile = fs.mkdtempSync(path.join(os.tmpdir(), 'jslab-desktop-gui-'));
     var env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
+    // Exercise the Command Window filter even if the parent disabled Electron warnings.
+    delete env.ELECTRON_DISABLE_SECURITY_WARNINGS;
+    env.ELECTRON_ENABLE_SECURITY_WARNINGS = 'true';
     var gpu_arguments = process.argv.includes('--test-hardware-gpu') ? [] : ['--in-process-gpu', '--disable-gpu'];
     var child = cp.spawn(require('electron'), [path.join(root, 'js/main/tests/desktop-gui-host.js'), '--gui-parent-pid=' + process.pid,
       '--user-data-dir=' + profile, '--remote-debugging-port=0', ...gpu_arguments],
     { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     var diagnostics = '';
+    let conpty_attach_failed = false;
+    let deprecated_console_listener = false;
     [child.stdout, child.stderr].forEach(stream => stream.on('data', data => {
       diagnostics = (diagnostics + data).slice(-4000);
+      conpty_attach_failed ||= diagnostics.includes('AttachConsole failed');
+      deprecated_console_listener ||= diagnostics.includes("'console-message' arguments are deprecated");
     }));
     var clients = {};
     var stage = 'connecting desktop windows';
@@ -97,18 +107,22 @@ class PRDC_JSLAB_DEV_RUN_DESKTOP_GUI_TESTS_HELPER {
       await clients.terminal.waitFor(() => win_terminal.pty_id !== null, 'Terminal PTY');
       stage = 'running desktop scenarios';
       global.gui_desktop = clients;
+      global.gui_desktop_pid = child.pid;
       global.gui_desktop_port = port;
       global.gui_desktop_profile = profile;
       global.app_path = root;
       global.process_arguments = ['desktop-gui-tests', ...process.argv.slice(2).filter(arg => arg.startsWith('--test-'))];
       const { PRDC_JSLAB_GUI_TESTER } = require('./gui-test-lifecycle');
+
       /**
        * Class for desktop gui tester.
        */
       class PRDC_JSLAB_DESKTOP_GUI_TESTER extends PRDC_JSLAB_GUI_TESTER {
+
         /**
          * Handles scan for test modules.
          * @param {*} folder Folder.
+         * @returns {*}
          */
         _scanForTestModules(folder) {
           return super._scanForTestModules(folder).filter(filename =>
@@ -137,6 +151,7 @@ class PRDC_JSLAB_DEV_RUN_DESKTOP_GUI_TESTS_HELPER {
       if(diagnostics.includes("Error occurred in handler for 'JSLAB_ASSISTANT_CHAT'")) {
         throw new Error('Assistant emitted an expected chat error to stderr.');
       }
+      if(deprecated_console_listener) throw Error('An Electron console-message listener uses deprecated arguments.');
     } catch(err) {
       throw new Error(stage + ': ' + err.message + '\n' + diagnostics);
     } finally {
@@ -174,12 +189,19 @@ class PRDC_JSLAB_DEV_RUN_DESKTOP_GUI_TESTS_HELPER {
       }
       var process_owner = new PRDC_JSLAB_SIMULATE_RUNTIME_TEST();
       process_owner._profile = profile;
-      await process_owner._stopRemainingChildren();
-      var target = path.resolve(profile);
-      if(path.dirname(target) !== path.resolve(os.tmpdir()) || !path.basename(target).startsWith('jslab-desktop-gui-')) {
-        throw new Error('Unexpected desktop profile path');
+      try {
+        await process_owner._stopRemainingChildren();
+      } finally {
+        var target = path.resolve(profile);
+        if(path.dirname(target) !== path.resolve(os.tmpdir()) || !path.basename(target).startsWith('jslab-desktop-gui-')) {
+          throw new Error('Unexpected desktop profile path');
+        }
+        fs.rmSync(target, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 });
       }
-      fs.rmSync(target, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 });
+      if(conpty_attach_failed) {
+        console.error('Terminal cleanup reported AttachConsole failed.');
+        process.exitCode = 1;
+      }
     }
   }
 }

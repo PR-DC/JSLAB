@@ -9,6 +9,7 @@
  * Provides consistent code editing defaults for script and presentation tabs.
  */
 class PRDC_JSLAB_CODE_EDITOR {
+
   /**
    * Returns fresh editor options, including mutable nested gutter settings.
    * @param {Object} [overrides={}] Feature-specific options.
@@ -36,6 +37,7 @@ class PRDC_JSLAB_CODE_EDITOR {
   /**
    * Installs the editing shortcuts used by every code tab.
    * @param {Object} CodeMirror Editor library.
+   * @returns {void}
    */
   static bindShortcuts(CodeMirror) {
     Object.assign(CodeMirror.keyMap.default, {
@@ -54,6 +56,7 @@ class PRDC_JSLAB_CODE_EDITOR {
    * Inserts text at the active cursor or replaces the current selection.
    * @param {Object} editor CodeMirror instance.
    * @param {string} text Text to insert.
+   * @returns {void}
    */
   static insertText(editor, text) {
     if(typeof text !== 'string' || !text.length) return;
@@ -65,6 +68,7 @@ class PRDC_JSLAB_CODE_EDITOR {
    * Enables completion while typing in presentation source tabs.
    * @param {Object} CodeMirror Editor library.
    * @param {Object} editor CodeMirror instance.
+   * @returns {void}
    */
   static bindCompletion(CodeMirror, editor) {
     editor.on('keypress', function(cm, event) {

@@ -11,7 +11,33 @@
 class PRDC_JSLAB_WEB_DEBUG_INSTRUMENT {
 
   /**
+   * Reads the original source embedded in a debugger-instrumented method.
+   * @param {string} source Function source including generated checkpoints.
+   * @param {Object} parser JavaScript parser for the debugger runtime.
+   * @returns {string|undefined} Original method source when marked by the debugger.
+   */
+  static originalMethodSource(source, parser) {
+    const marker = 'JSLAB_ORIGINAL_METHOD:';
+    if(!source.includes('/*' + marker)) return;
+    try {
+      const method = parser.parseExpression('({' + source + '\n})').properties?.[0];
+      const frame = method?.body?.body[0];
+      const comment = frame?.leadingComments?.find(item => item.type === 'CommentBlock' && item.value.startsWith(marker));
+      if(comment && /^__jslab_frame_\d+__$/.test(frame.declarations?.[0]?.id.name || '')) {
+        return JSON.parse(comment.value.slice(marker.length));
+      }
+    } catch(error) {
+      return undefined;
+    }
+  }
+
+  /**
    * Adds synchronous checkpoints without changing function return conventions.
+   * @param {*} ast
+   * @param {*} recast
+   * @param {*} runtime_identifier
+   * @param {*} script
+   * @returns {void}
    */
   static instrumentWebDebug(ast, recast, runtime_identifier, script) {
     const b = recast.types.builders;
@@ -27,7 +53,9 @@ class PRDC_JSLAB_WEB_DEBUG_INSTRUMENT {
       visitFunction(path) {
         if(path.node.loc) {
           function_ids.set(path.node, b.identifier('__jslab_frame_' + (++sequence) + '__'));
-          function_sources.set(path.node, recast.print(path.node).code);
+          const node = path.node;
+          const callable = node.type === 'ClassMethod' && node.static ? { ...node, static: false } : node;
+          function_sources.set(node, recast.print(callable).code);
         }
         this.traverse(path);
       }
@@ -149,8 +177,13 @@ class PRDC_JSLAB_WEB_DEBUG_INSTRUMENT {
         const handler = b.catchClause(error, null, b.blockStatement([
           b.expressionStatement(call('exception', [error, id])), b.throwStatement(error)
         ]));
-        node.body.body = [b.variableDeclaration('let', [b.variableDeclarator(id, b.nullLiteral())]),
-          b.tryStatement(b.blockStatement([enter, ...body]), handler,
+        const frame = b.variableDeclaration('let', [b.variableDeclarator(id, b.nullLiteral())]);
+        if(['ClassMethod', 'ObjectMethod'].includes(node.type) && node.kind === 'method') {
+          const source = JSON.stringify(function_sources.get(node)).replaceAll('*', '\\u002a');
+          const comment = b.commentBlock('JSLAB_ORIGINAL_METHOD:' + source, true, false);
+          frame.comments = [comment];
+        }
+        node.body.body = [frame, b.tryStatement(b.blockStatement([enter, ...body]), handler,
             b.blockStatement([b.expressionStatement(call('leave', [id]))]))];
       }
     });
@@ -187,3 +220,4 @@ class PRDC_JSLAB_WEB_DEBUG_INSTRUMENT {
 
 
 exports.instrumentWebDebug = PRDC_JSLAB_WEB_DEBUG_INSTRUMENT.instrumentWebDebug;
+exports.PRDC_JSLAB_WEB_DEBUG_INSTRUMENT = PRDC_JSLAB_WEB_DEBUG_INSTRUMENT;

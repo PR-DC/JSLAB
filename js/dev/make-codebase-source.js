@@ -123,6 +123,7 @@ class PRDC_JSLAB_DEV_MAKE_CODEBASE_SOURCE_HELPER {
    *
    * @param {string} currentPath - The directory to process.
    * @param {string} start_path - The base directory (typically process.cwd()).
+   * @param {*} current_path
    * @returns {string} - The aggregated code content.
    */
   static aggregateFiles(current_path, start_path) {

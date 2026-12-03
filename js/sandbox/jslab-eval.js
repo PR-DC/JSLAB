@@ -54,49 +54,78 @@ class PRDC_JSLAB_EVAL {
   }
 
   /**
-   * Formats detached failures, including falsy and non-Error rejection reasons.
+   * Reports detached failures in the workspace that owned them when reporting started.
+   * @param {*} error Failure or rejection reason.
+   * @param {Object} [fallback] Source location to use when the failure has no stack.
+   * @returns {Promise<Object|undefined>} Error details when the workspace remains current.
    */
   async reportAsyncError(error, fallback) {
-    const execution = this.jsl.inter.execution;
-    if(await this.jsl.inter.env._handleDetachedInterruption?.(error)) {
-      return;
-    }
-    execution?.debugger_runtime?.exception(error);
-    const details = await this.source_errors.describe(error, fallback);
-    execution?.onAsyncError?.(details);
-    this.jsl.last_error_details = details;
-    this.jsl.inter.env._formatting_error = true;
-    this.jsl.inter.env._detached_error = true;
+    const { execution, env } = this.jsl.inter;
+    const generation = execution?.generation;
+    const isCurrent = () => execution?.generation === generation;
     try {
-      this.jsl.inter.env.error(details.stack, false);
-    } finally {
-      this.jsl.inter.env._formatting_error = false;
-      this.jsl.inter.env._detached_error = false;
+      if(await env._handleDetachedInterruption?.(error) || !isCurrent()) return;
+      execution?.debugger_runtime?.exception(error);
+      if(!isCurrent()) return;
+      const details = await this.source_errors.describe(error, fallback);
+      if(!isCurrent()) return;
+      execution?.onAsyncError?.(details);
+      this.jsl.last_error_details = details;
+      env._formatting_error = true;
+      env._detached_error = true;
+      try {
+        env.error(details.stack, false);
+      } finally {
+        env._formatting_error = false;
+        env._detached_error = false;
+      }
+      return details;
+    } catch(report_error) {
+      if(!isCurrent()) return;
+      // Do not send a reporting failure back through the unhandled-rejection listener.
+      try {
+        this.jsl._console?.error?.(error, report_error);
+      } catch {}
     }
-    return details;
   }
 
   /**
    * Handles code-evaluation errors and keeps UI state consistent.
    * @param {*} err Error object.
-   * @returns {Promise<void>|undefined} Pending source error formatting, if needed.
+   * @param {Object} [token] Evaluation that owns the failure.
+   * @returns {Promise<Object|undefined>} Error details if the evaluation remains current.
    */
-  async onEvalError(err) {
-    this.jsl.inter.execution?.debugger_runtime?.exception(err);
-    const details = await this.source_errors.describe(err, {
-      path: this.jsl.current_script || this.jsl.jsl_file_name || 'jslcmdwindow', line: 1, column: 1
-    });
-    const execution = this.jsl.inter.execution;
-    if(execution?.current) {
-      execution.cancel(execution.current.id);
+  async onEvalError(err, token = this.jsl.inter.execution?.current) {
+    const { execution, env } = this.jsl.inter;
+    let generation = execution?.generation;
+    const ownsEvaluation = () => !execution || (execution.current?.id === token?.id && execution.generation === generation);
+    if(!ownsEvaluation()) return;
+    let details;
+    try {
+      execution?.debugger_runtime?.exception(err);
+      if(!ownsEvaluation()) return;
+      const formatted = this.source_errors.describe(err, {
+        path: this.jsl.current_script || this.jsl.jsl_file_name || 'jslcmdwindow', line: 1, column: 1
+      });
+      details = await (token ? execution.wait(formatted, token) : formatted);
+    } catch(format_error) {
+      if(ownsEvaluation()) throw format_error;
+      return;
+    }
+    if(!ownsEvaluation()) return;
+    if(token) {
+      execution.cancel(token.id);
+      generation = execution.generation;
       details.cleanup_errors = await execution.cleanupResources();
+      if(!ownsEvaluation()) return;
+      this.jsl.onStatsChange();
     }
     this.jsl.last_error_details = details;
-    this.jsl.inter.env._formatting_error = true;
+    env._formatting_error = true;
     try {
-      this.jsl.inter.env.error(details.stack, false);
+      env.error(details.stack, false);
     } finally {
-      this.jsl.inter.env._formatting_error = false;
+      env._formatting_error = false;
     }
     this.jsl.onEvaluated();
     return details;
@@ -104,6 +133,11 @@ class PRDC_JSLAB_EVAL {
 
   /**
    * Records a throw location without changing its value or catch semantics.
+   * @param {*} value
+   * @param {*} path
+   * @param {*} line
+   * @param {*} column
+   * @returns {*}
    */
   captureThrown(value, path, line, column) {
     return this.source_errors.capture(value, { path: path, line: line, column: column });
@@ -114,6 +148,7 @@ class PRDC_JSLAB_EVAL {
    * @param {Object} pattern AST pattern node.
    * @param {Set<string>} forbidden_names Forbidden identifier names.
    * @param {Object} lang Language helper.
+   * @returns {void}
    */
   checkForbiddenPattern(pattern, forbidden_names, lang) {
     if(!pattern) {
@@ -217,6 +252,7 @@ class PRDC_JSLAB_EVAL {
    * Rewrites the root object of a member expression through provided transform function.
    * @param {Object} member_expression AST member expression.
    * @param {Function} transform_pattern_to_context Pattern transformer.
+   * @returns {void}
    */
   rewriteMemberExpressionRoot(member_expression, transform_pattern_to_context) {
     let root = member_expression;
@@ -240,6 +276,14 @@ class PRDC_JSLAB_EVAL {
 
     const execution = this.jsl.inter.execution;
     const token = this.jsl.onEvaluating();
+    const isCurrent = () => !execution || (execution.current?.id === token?.id && execution.valid(token));
+    const interrupted = { success: false, interrupted: true, error: 'Execution interrupted.' };
+    const fail = async error => {
+      const details = await this.onEvalError(error, token);
+      if(!details) return interrupted;
+      execution?.finish(token);
+      return { success: false, error: details.stack, error_details: details };
+    };
     this.jsl.jsl_file_name = jsl_file_name;
     this.jsl.current_script =  jsl_file_name;
 
@@ -257,15 +301,9 @@ class PRDC_JSLAB_EVAL {
       if(execution?.beforeComplete) {
         await execution.wait(execution.beforeComplete(), token);
       }
-      if(execution && !execution.valid(token)) {
-        return { success: false, interrupted: true, error: "Execution interrupted." };
-      }
+      if(!isCurrent()) return interrupted;
       if(this.jsl.inter.env._reported_error) {
-        const details = await this.onEvalError(this.jsl.inter.env._reported_error);
-        if(execution) {
-          execution.finish(token);
-        }
-        return { success: false, error: details.stack, error_details: details };
+        return await fail(this.jsl.inter.env._reported_error);
       }
       if(obj.jsl.no_ans == false) {
         obj.jsl.context.ans = data;
@@ -279,14 +317,8 @@ class PRDC_JSLAB_EVAL {
       }
       return { success: true, value: data };
     } catch(err) {
-      if(execution && !execution.valid(token)) {
-        return { success: false, interrupted: true, error: "Execution interrupted." };
-      }
-      const details = await this.onEvalError(err);
-      if(execution) {
-        execution.finish(token);
-      }
-      return { success: false, error: details.stack, error_details: details };
+      if(!isCurrent()) return interrupted;
+      return fail(err);
     }
   }
 
@@ -296,14 +328,17 @@ class PRDC_JSLAB_EVAL {
    * @returns {*} The result of the evaluated code.
    */
   async evalString(code) {
-    const token = this.jsl.inter.execution?.current;
+    const execution = this.jsl.inter.execution;
+    const token = execution?.current;
+    const generation = execution?.generation;
     if(this.jsl.inter.env._prepareSource) await this.jsl.inter.env._prepareSource(code);
+    if(!this._ownsSource(token, generation)) throw new Error('Execution interrupted.');
     var rewrite_result = this.rewriteCode(code);
     if(rewrite_result) {
       if(rewrite_result.debug_source && typeof this.jsl.inter.env.registerDebugSource === 'function') {
         await this.jsl.inter.env.registerDebugSource(rewrite_result.debug_source);
       }
-      if(token && !this.jsl.inter.execution.valid(token)) {
+      if(!this._ownsSource(token, generation)) {
         throw new Error('Execution interrupted.');
       }
       this.source_maps.push(rewrite_result.map);
@@ -321,7 +356,7 @@ class PRDC_JSLAB_EVAL {
       try {
         return await this.jsl._eval(rewrite_result.code);
       } finally {
-        if(!token || this.jsl.inter.execution.valid(token)) {
+        if(this._ownsSource(token, generation)) {
           this.current_source_code = current_source_code;
           this.current_source_map = current_source_map;
           this.current_source_script = current_source_script;
@@ -332,14 +367,30 @@ class PRDC_JSLAB_EVAL {
   }
 
   /**
+   * Checks that script and source metadata still belong to the originating evaluation.
+   * @param {Object|null} token Evaluation that owns the source.
+   * @param {number} generation Workspace generation for work started without an evaluation.
+   * @returns {boolean} Whether the source can still be changed.
+   */
+  _ownsSource(token, generation) {
+    const execution = this.jsl.inter.execution;
+    return !execution || (execution.current?.id === token?.id &&
+      (token ? execution.valid(token) : execution.generation === generation));
+  }
+
+  /**
    * Executes a script file within the JSLAB environment.
    * @param {String} script_path The path to the script file to be executed.
    * @param {Array} [lines] Specifies a range of lines to execute, if provided.
    * @param {Boolean} [silent=false] If true, suppresses output from the script.
+   * @returns {Promise<*>}
    */
   async runScript(script_path, lines, silent = false) {
     script_path = this.jsl.pathResolve(script_path);
     if(script_path) {
+      const execution = this.jsl.inter.execution;
+      const token = execution?.current;
+      const generation = execution?.generation;
       var prev_script = this.jsl.current_script;
       var prev_file_name = this.jsl.jsl_file_name;
       this.jsl.current_script = script_path;
@@ -383,8 +434,10 @@ class PRDC_JSLAB_EVAL {
           return await this.evalString(script_code, !silent);
         }
       } finally {
-        this.jsl.current_script = prev_script;
-        this.jsl.jsl_file_name = prev_file_name;
+        if(this._ownsSource(token, generation)) {
+          this.jsl.current_script = prev_script;
+          this.jsl.jsl_file_name = prev_file_name;
+        }
       }
     }
     return false;
@@ -404,6 +457,8 @@ class PRDC_JSLAB_EVAL {
   /**
    * Extracts and logs error information from the stack trace.
    * @param {String} stack The error stack trace.
+   * @param {boolean} [on_rewrite]
+   * @returns {Promise<*>}
    */
   async rewriteError(stack, on_rewrite = false) {
     const text = String(stack);
@@ -420,6 +475,7 @@ class PRDC_JSLAB_EVAL {
 
   /**
    * Resolves the nearest user-source location in the current stack.
+   * @returns {Promise<Array>}
    */
   async getExpressionPosition() {
     const details = await this.source_errors.describe(new Error());
@@ -431,10 +487,12 @@ class PRDC_JSLAB_EVAL {
    * @param {Object} map - The source map object.
    * @param {number} line - The line number in the generated code.
    * @param {number} column - The column number in the generated code.
+   * @param {Map} [consumers] Consumers owned and released by the current error report.
    * @returns {Promise<Object>} An object containing the original source position, including source file, line, and column.
    */
-  async getOriginalPosition(map, line, column) {
-    const consumer = await new this.jsl.inter.env.SourceMapConsumer(map);
+  async getOriginalPosition(map, line, column, consumers) {
+    const consumer = consumers?.get(map) ?? await new this.jsl.inter.env.SourceMapConsumer(map);
+    consumers?.set(map, consumer);
     try {
       let position = consumer.originalPositionFor({ line, column });
       if(position.line == null) {
@@ -442,7 +500,7 @@ class PRDC_JSLAB_EVAL {
       }
       return position;
     } finally {
-      consumer.destroy();
+      if(!consumers) consumer.destroy();
     }
   }
 
@@ -465,9 +523,10 @@ class PRDC_JSLAB_EVAL {
   /**
    * Rewrites a string of code using Recast and Babel Parser.
    * @param {String} code The code string to evaluate.
-   * @returns {String} The rewritten code.
+   * @param {boolean} [register_source=true] Whether this compilation will run under its generated URL.
+   * @returns {Object} The rewritten code and its source map.
    */
-  rewriteCode(code) {
+  rewriteCode(code, register_source = true) {
     const obj = this;
     const cfg = this.jsl.inter.config;
     const lang = this.jsl.inter.lang;
@@ -1059,17 +1118,23 @@ class PRDC_JSLAB_EVAL {
     });
 
     // Wrap the code in an async IIFE to allow top-level await
-    const source_key = String(this.jsl.current_script) + '\0' + !!this.jsl.inter.execution?.debugger_runtime?.enabled + '\0' + code;
-    const source_url = this.source_urls.get(source_key) || 'jslab://scripts/' + (++this.debug_script_sequence) + '.js';
-    this.source_urls.set(source_key, source_url);
+    let source_url = 'jslab://scripts/preview.js';
+    if(register_source) {
+      const source_key = String(this.jsl.current_script) + '\0' + !!this.jsl.inter.execution?.debugger_runtime?.enabled + '\0' + code;
+      source_url = this.source_urls.get(source_key) || 'jslab://scripts/' + (++this.debug_script_sequence) + '.js';
+      this.source_urls.set(source_key, source_url);
+    }
     const debug_map = Object.assign({}, result.map, { mappings: ';' + result.map.mappings });
     const original_path = String(this.jsl.current_script || 'jslcmdwindow').replace(/\\/g, '/');
     debug_map.sources = debug_map.sources.map(() => /^[a-z]:\//i.test(original_path) ? 'file:///' + original_path : original_path);
     const encoded_map = btoa(unescape(encodeURIComponent(JSON.stringify(debug_map))));
+    // DevTools uses the inline source text. Runtime stack and breakpoint mapping only needs positions.
+    const position_map = { ...debug_map };
+    delete position_map.sourcesContent;
     const compiled_body = this.jsl.inter.env._wrapCompiledSource?.(result.code, runtimeJslIdentifier) ||
       `(async () => {\n${result.code}\n})();`;
     const transformedCode = `${compiled_body}\n//# sourceURL=${source_url}\n//# sourceMappingURL=data:application/json;base64,${encoded_map}`;
-    this.debug_sources.set(source_url, { map: debug_map, path: this.jsl.current_script });
+    if(register_source) this.debug_sources.set(source_url, { map: position_map, path: this.jsl.current_script });
 
 
     if(cfg.DEBUG_TRANSFORMED_CODE) {
@@ -1078,7 +1143,7 @@ class PRDC_JSLAB_EVAL {
     }
 
     return { code: transformedCode, map: debug_map,
-      debug_source: { url: source_url, path: this.jsl.current_script, map: debug_map, catches } };
+      debug_source: { url: source_url, path: this.jsl.current_script, map: position_map, catches } };
   }
 }
 

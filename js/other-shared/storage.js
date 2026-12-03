@@ -9,6 +9,7 @@
  * Owns setting operations while backend adapters implement persistence.
  */
 class PRDC_JSLAB_STORAGE {
+
   /**
    * Reads a setting, migrating older renderer values when necessary.
    * @param {string} key Setting name.
@@ -36,6 +37,7 @@ class PRDC_JSLAB_STORAGE {
    * Persists an application setting through the owning backend.
    * @param {string} key Setting name.
    * @param {*} value Setting value.
+   * @returns {void}
    */
   set(key, value) {
     this._write(key, value);
@@ -53,6 +55,7 @@ class PRDC_JSLAB_STORAGE {
   /**
    * Removes a setting and its older renderer-storage value.
    * @param {string} key Setting name.
+   * @returns {void}
    */
   delete(key) {
     this._remove(key);
@@ -63,6 +66,7 @@ class PRDC_JSLAB_STORAGE {
 
   /**
    * Clears settings owned by this storage instance.
+   * @returns {void}
    */
   clear() {
     this._keys().forEach(key => this.delete(key));

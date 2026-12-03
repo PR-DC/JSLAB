@@ -8,15 +8,33 @@
  
 const { EXAMPLE_MODULE } = require('./exampleModuleError.jsl');
 
+/**
+ * Demonstrates requiring another example module.
+ */
 class EXAMPLE_MODULE_REQUIRE {
+
+  /**
+   * Creates the nested module used by the error example.
+   * @param {*} a First argument supplied by the example.
+   * @param {*} b Second argument supplied by the example.
+   */
   constructor(a, b) {
     this.module_with_error = new EXAMPLE_MODULE();
   }
   
+  /**
+   * Displays a message from the calling script.
+   * @param {string} msg Message text.
+   * @returns {void}
+   */
   disp(msg) {
     disp(msg);
   }
   
+  /**
+   * Calls the nested module method that triggers an error.
+   * @returns {void}
+   */
   callMethodWithError() {
     this.module_with_error.methodWithError();
   }

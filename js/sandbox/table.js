@@ -11,9 +11,23 @@
 class PRDC_JSLAB_SANDBOX_TABLE_HELPER {
 
   /**
+   * Encodes row keys while keeping missing, nonfinite and BigInt scalars distinct.
+   * @param {Array} values Key values in column order.
+   * @returns {string} Comparable row key.
+   */
+  static compositeKey(values) {
+    const needs_tag = value => value === undefined || typeof value === 'bigint' ||
+      (typeof value === 'number' && !Number.isFinite(value));
+    if(!values.some(needs_tag)) return JSON.stringify(values);
+    return '@' + JSON.stringify(values.map(value => needs_tag(value)
+      ? [typeof value, String(value)] : ['value', value]));
+  }
+
+  /**
    * Clones column data into a plain array.
    * @param {*} value Column-like value.
    * @param {string} [label='column'] Error label.
+   * @param {Object} jsl Owning JSLAB runtime.
    * @returns {Array}
    */
   static normalizeColumnData(jsl, value, label = 'column') {
@@ -47,6 +61,7 @@ class PRDC_JSLAB_SANDBOX_TABLE_HELPER {
    * Normalizes a name list (array or CSV string).
    * @param {(Array|string)} names Name list input.
    * @param {string} error_label Error label.
+   * @param {Object} jsl Owning JSLAB runtime.
    * @returns {Array<string>}
    */
   static normalizeNameList(jsl, names, error_label) {
@@ -77,6 +92,8 @@ class PRDC_JSLAB_SANDBOX_TABLE_HELPER {
   /**
    * Ensures name list contains unique values.
    * @param {Array<string>} names Name list.
+   * @param {Object} jsl Owning JSLAB runtime.
+   * @returns {void}
    */
   static ensureUniqueNames(jsl, names) {
     jsl.inter.format.ensureUniqueNames(names, function(name) {
@@ -87,6 +104,7 @@ class PRDC_JSLAB_SANDBOX_TABLE_HELPER {
   /**
    * Parses step expression into milliseconds.
    * @param {(number|string)} step Step value.
+   * @param {Object} jsl Owning JSLAB runtime.
    * @returns {number}
    */
   static parseStepToMs(jsl, step) {
@@ -119,7 +137,8 @@ class PRDC_JSLAB_SANDBOX_TABLE_HELPER {
 
     var match = s.match(/^(\d+(?:\.\d+)?)\s*(ms|s|sec|second|seconds|m|min|minute|minutes|h|hour|hours|d|day|days)$/);
     if(match) {
-      return Number(match[1]) * known[match[2]];
+      const duration = Number(match[1]) * known[match[2]];
+      if(Number.isFinite(duration) && duration > 0) return duration;
     }
 
     throw new Error(jsl.formatLang(451, { step: String(step) }));
@@ -219,7 +238,7 @@ class PRDC_JSLAB_LIB_TABLE {
       });
     }
 
-    var columns = {};
+    var columns = Object.create(null);
     for(var j = 0; j < width; j++) {
       columns[variable_names[j]] = rows.map(function(row) {
         return row[j];
@@ -229,7 +248,7 @@ class PRDC_JSLAB_LIB_TABLE {
     var merged_options = Object.assign({}, options, {
       VariableNames: variable_names
     });
-    return new PRDC_JSLAB_TABLE(this.jsl, columns, merged_options);
+    return new PRDC_JSLAB_TABLE(this.jsl, columns, merged_options, rows.length);
   }
 
   /**
@@ -262,17 +281,17 @@ class PRDC_JSLAB_LIB_TABLE {
     }
     PRDC_JSLAB_SANDBOX_TABLE_HELPER.ensureUniqueNames(this.jsl, variable_names);
 
-    var columns = {};
+    var columns = Object.create(null);
     variable_names.forEach(function(name) {
       columns[name] = rows.map(function(row) {
-        return row[name];
+        return Object.hasOwn(row, name) ? row[name] : undefined;
       });
     });
 
     var merged_options = Object.assign({}, options, {
       VariableNames: variable_names
     });
-    return new PRDC_JSLAB_TABLE(this.jsl, columns, merged_options);
+    return new PRDC_JSLAB_TABLE(this.jsl, columns, merged_options, rows.length);
   }
 
   /**
@@ -361,7 +380,7 @@ class PRDC_JSLAB_LIB_TABLE {
     }
     PRDC_JSLAB_SANDBOX_TABLE_HELPER.ensureUniqueNames(this.jsl, header);
 
-    var columns = {};
+    var columns = Object.create(null);
     header.forEach(function(name) {
       columns[name] = [];
     });
@@ -430,7 +449,7 @@ class PRDC_JSLAB_LIB_TABLE {
     var data_names = table_value.VariableNames.filter(function(name) {
       return name !== row_time_name;
     });
-    var data_columns = {};
+    var data_columns = Object.create(null);
     data_names.forEach(function(name) {
       data_columns[name] = table_value.getVariable(name).slice();
     });
@@ -458,12 +477,19 @@ class PRDC_JSLAB_LIB_TABLE {
     var include_row_names = options.WriteRowNames === true;
     var row_name_label = this.jsl.currentString(502);
     var time_label = this.jsl.currentString(503);
+    const row_count = value.height();
+    const has_row_times = value instanceof PRDC_JSLAB_TIMETABLE;
+    const has_row_names = include_row_names && value.RowNames.length === row_count && row_count > 0;
+    // Resolve each column once while preserving custom cell accessors.
+    const table_methods = PRDC_JSLAB_TABLE.prototype;
+    const columns = row_count && value.getCell === table_methods.getCell
+      ? value.VariableNames.map(name => table_methods.getVariable.call(value, name)) : undefined;
 
     var header = [];
-    if(value instanceof PRDC_JSLAB_TIMETABLE) {
+    if(has_row_times) {
       header.push(value.RowTimesName || time_label);
     }
-    if(include_row_names && value.RowNames.length === value.height() && value.height() > 0) {
+    if(has_row_names) {
       header.push(row_name_label);
     }
     header = header.concat(value.VariableNames.slice());
@@ -476,21 +502,22 @@ class PRDC_JSLAB_LIB_TABLE {
       }).join(delimiter));
     }
 
-    for(var i = 0; i < value.height(); i++) {
+    for(var i = 0; i < row_count; i++) {
       var row = [];
-      if(value instanceof PRDC_JSLAB_TIMETABLE) {
+      if(has_row_times) {
         row.push(value.RowTimes[i]);
       }
-      if(include_row_names && value.RowNames.length === value.height() && value.height() > 0) {
+      if(has_row_names) {
         row.push(value.RowNames[i]);
       }
       for(var j = 0; j < value.VariableNames.length; j++) {
-        var var_name = value.VariableNames[j];
-        row.push(value.getCell(i, var_name));
+        row.push(columns ? columns[j][i] : value.getCell(i, value.VariableNames[j]));
       }
-      lines.push(row.map((cell) => {
+      const line = row.map((cell) => {
         return format.csvEscapeCell(cell, delimiter);
-      }).join(delimiter));
+      }).join(delimiter);
+      // A blank record is skipped on read, so quote a lone blank cell.
+      lines.push(row.length === 1 && !line.trim() ? '"' + line + '"' : line);
     }
 
     return lines.join('\n');
@@ -513,8 +540,7 @@ class PRDC_JSLAB_LIB_TABLE {
       write_options.Delimiter = ext === '.tsv' ? '\t' : ',';
     }
     var csv = this.table2csv(T, write_options);
-    this.jsl.inter.env.writeFileSync(file_path, csv, true);
-    return true;
+    return this.jsl.inter.env.writeFileSync(file_path, csv, true) !== false;
   }
 
   /**
@@ -535,21 +561,17 @@ class PRDC_JSLAB_LIB_TABLE {
     var format = this.jsl.inter.format;
     var step_ms = PRDC_JSLAB_SANDBOX_TABLE_HELPER.parseStepToMs(this.jsl, step);
     var time_values = timetable_value.RowTimes.map(function(value) {
-      if(value instanceof Date) {
-        return value.getTime();
-      }
-      if(typeof value === 'number' && isFinite(value)) {
-        return value;
-      }
-      var parsed = new Date(value);
-      if(Number.isNaN(parsed.getTime())) {
+      let time = value;
+      if(value instanceof Date) time = value.getTime();
+      else if(typeof value !== 'number') time = new Date(value).getTime();
+      if(!Number.isFinite(time)) {
         throw new Error(jsl.currentString(462));
       }
-      return parsed.getTime();
+      return time;
     });
 
     var origin = typeof options.Origin === 'number' && isFinite(options.Origin) ?
-      options.Origin : Math.min.apply(null, time_values);
+      options.Origin : time_values.reduce((earliest, value) => Math.min(earliest, value), Infinity);
 
     var bucket_map = new Map();
     for(var i = 0; i < time_values.length; i++) {
@@ -564,11 +586,13 @@ class PRDC_JSLAB_LIB_TABLE {
       return a - b;
     });
     var out_row_times = bucket_keys.map(function(bucket_index) {
-      return new Date(origin + bucket_index * step_ms);
+      const time = new Date(origin + bucket_index * step_ms);
+      if(!Number.isFinite(time.getTime())) throw new Error(jsl.currentString(462));
+      return time;
     });
 
     var methods = Array.isArray(method) ? method.map(String) : [String(method)];
-    var out_columns = {};
+    var out_columns = Object.create(null);
     var out_names = [];
 
     timetable_value.VariableNames.forEach((name) => {
@@ -664,13 +688,26 @@ class PRDC_JSLAB_LIB_TABLE {
       });
     }
 
-    var methods = Array.isArray(method) ? method.map(String) : [String(method)];
+    const methods = [...new Set((Array.isArray(method) ? method : [method]).map(value => String(value).toLowerCase()))];
+    const used_names = new Set(group_names);
+    const uniqueName = name => {
+      let candidate = name;
+      let suffix = 2;
+      while(used_names.has(candidate)) candidate = name + '_' + suffix++;
+      used_names.add(candidate);
+      return candidate;
+    };
+    const count_name = uniqueName('GroupCount');
+    const summaries = [...new Set(data_names)].map(name => ({
+      name,
+      aggregates: methods.map(method => ({ method, name: uniqueName(name + '_' + method) }))
+    }));
     var group_map = new Map();
     for(var i = 0; i < table_value.height(); i++) {
       var key_values = group_names.map(function(name) {
         return table_value.getCell(i, name);
       });
-      var key = JSON.stringify(key_values);
+      var key = PRDC_JSLAB_SANDBOX_TABLE_HELPER.compositeKey(key_values);
       if(!group_map.has(key)) {
         group_map.set(key, {
           rows: [],
@@ -682,25 +719,23 @@ class PRDC_JSLAB_LIB_TABLE {
 
     var out_rows = [];
     group_map.forEach((entry) => {
-      var row = {};
+      var row = Object.create(null);
       group_names.forEach(function(name, idx) {
         row[name] = entry.key_values[idx];
       });
-      row.GroupCount = entry.rows.length;
-      data_names.forEach((name) => {
+      row[count_name] = entry.rows.length;
+      summaries.forEach(({ name, aggregates }) => {
         var values = entry.rows.map(function(row_index) {
           return table_value.getCell(row_index, name);
         });
-        methods.forEach(function(m) {
-          var m_lc = m.toLowerCase();
-          var out_name = name + '_' + m_lc;
-          row[out_name] = format.aggregateValues(values, m_lc);
+        aggregates.forEach(aggregate => {
+          row[aggregate.name] = format.aggregateValues(values, aggregate.method);
         });
       });
       out_rows.push(row);
     });
 
-    return this.struct2table(out_rows);
+    return this.struct2table(out_rows, { VariableNames: [...used_names] });
   }
 
   /**
@@ -725,15 +760,15 @@ class PRDC_JSLAB_LIB_TABLE {
     }
 
     var output_names = [];
-    var output_columns = {};
+    var output_columns = Object.create(null);
     var fun_name = typeof fun === 'string' ? fun : (fun && fun.name ? fun.name : 'fun');
     var prefix = typeof options.OutputPrefix === 'string' ? options.OutputPrefix : (fun_name + '_');
 
     input_variables.forEach((name) => {
-      var values = table_value.getVariable(name).slice();
+      var values = table_value.getVariable(name);
       var result;
       if(typeof fun === 'function') {
-        result = fun(values, name, table_value);
+        result = fun(values.slice(), name, table_value);
       } else if(typeof fun === 'string') {
         result = this.jsl.inter.format.aggregateValues(values, fun);
       } else {
@@ -758,7 +793,7 @@ class PRDC_JSLAB_LIB_TABLE {
     var format = this.jsl.inter.format;
     if(this.istable(value) || this.istimetable(value)) {
       var table_value = this._ensureTableInput(value);
-      var mask_columns = {};
+      var mask_columns = Object.create(null);
       table_value.VariableNames.forEach((name) => {
         mask_columns[name] = table_value.getVariable(name).map(function(cell) {
           return format.isMissingValue(cell);
@@ -783,11 +818,11 @@ class PRDC_JSLAB_LIB_TABLE {
       if(row_names) {
         t_options.RowNames = row_names;
       }
-      return new PRDC_JSLAB_TABLE(this.jsl, mask_columns, t_options);
+      return new PRDC_JSLAB_TABLE(this.jsl, mask_columns, t_options, table_value.height());
     }
 
     if(this.jsl.inter.format.isTypedArray(value)) {
-      value = Array.from(value);
+      return Array.from(value, item => format.isMissingValue(item));
     }
     if(Array.isArray(value)) {
       return value.map(function(item) {
@@ -809,7 +844,7 @@ class PRDC_JSLAB_LIB_TABLE {
 
     if(this.istable(value) || this.istimetable(value)) {
       var table_value = this._ensureTableInput(value);
-      var out_columns = {};
+      var out_columns = Object.create(null);
       table_value.VariableNames.forEach((name) => {
         out_columns[name] = this._fillMissingColumn(table_value.getVariable(name), m, fill_value);
       });
@@ -832,7 +867,7 @@ class PRDC_JSLAB_LIB_TABLE {
       if(row_names) {
         t_fill_options.RowNames = row_names;
       }
-      return new PRDC_JSLAB_TABLE(this.jsl, out_columns, t_fill_options);
+      return new PRDC_JSLAB_TABLE(this.jsl, out_columns, t_fill_options, table_value.height());
     }
 
     if(this.jsl.inter.format.isTypedArray(value)) {
@@ -859,7 +894,8 @@ class PRDC_JSLAB_LIB_TABLE {
       this.jsl.inter.format.isPlainObject(columns_args[0]) &&
       !this._isOptionsObject(columns_args[0])) {
       return {
-        columns: columns_args[0],
+        // Explicit names on a user-supplied object rename its columns in input order.
+        columns: options.VariableNames === undefined ? columns_args[0] : Object.values(columns_args[0]),
         options: options
       };
     }
@@ -876,10 +912,7 @@ class PRDC_JSLAB_LIB_TABLE {
       });
     }
 
-    var columns = {};
-    for(var i = 0; i < columns_args.length; i++) {
-      columns[variable_names[i]] = PRDC_JSLAB_SANDBOX_TABLE_HELPER.normalizeColumnData(this.jsl, columns_args[i], 'column ' + (i + 1));
-    }
+    const columns = columns_args;
 
     options = Object.assign({}, options, {
       VariableNames: variable_names
@@ -1101,13 +1134,21 @@ class PRDC_JSLAB_LIB_TABLE {
     var keys = this._resolveJoinKeys(left_table, right_table, options || {});
     var left_keys = keys.left_keys;
     var right_keys = keys.right_keys;
+    const left_height = left_table.height();
+    const right_height = right_table.height();
+    const table_methods = PRDC_JSLAB_TABLE.prototype;
+    const readColumn = (table, name) => {
+      if(table.getCell !== table_methods.getCell) return row => table.getCell(row, name);
+      const values = table_methods.getVariable.call(table, name);
+      return row => values[row];
+    };
+    const left_key_columns = left_keys.map(name => readColumn(left_table, name));
+    const right_key_columns = right_keys.map(name => readColumn(right_table, name));
 
     var right_index = new Map();
-    for(var i = 0; i < right_table.height(); i++) {
-      var key_values = right_keys.map(function(name) {
-        return right_table.getCell(i, name);
-      });
-      var key = JSON.stringify(key_values);
+    for(let i = 0; i < right_height; i++) {
+      const key_values = right_key_columns.map(read => read(i));
+      var key = PRDC_JSLAB_SANDBOX_TABLE_HELPER.compositeKey(key_values);
       if(!right_index.has(key)) {
         right_index.set(key, []);
       }
@@ -1117,85 +1158,59 @@ class PRDC_JSLAB_LIB_TABLE {
     var right_non_key_vars = right_table.VariableNames.filter(function(name) {
       return !right_keys.includes(name);
     });
-    var right_output_names = [];
-    var right_name_map = {};
-    right_non_key_vars.forEach((name) => {
-      var out_name = name;
-      if(left_table.hasVariable(out_name)) {
-        out_name = out_name + '_right';
-      }
-      right_output_names.push(out_name);
-      right_name_map[name] = out_name;
-    });
-
     var left_output_names = left_table.VariableNames.slice();
-    var all_names = left_output_names.concat(right_output_names);
-    var out_rows = [];
-    var matched_right_rows = new Set();
-
-    for(var li = 0; li < left_table.height(); li++) {
-      var left_key_values = left_keys.map(function(name) {
-        return left_table.getCell(li, name);
-      });
-      var left_key = JSON.stringify(left_key_values);
-      var matches = right_index.get(left_key) || [];
-
-      if(matches.length) {
-        matches.forEach((ri) => {
-          matched_right_rows.add(ri);
-          var row = {};
-          left_output_names.forEach(function(name) {
-            row[name] = left_table.getCell(li, name);
-          });
-          right_non_key_vars.forEach(function(name) {
-            row[right_name_map[name]] = right_table.getCell(ri, name);
-          });
-          out_rows.push(row);
-        });
-      } else if(join_type === 'outer') {
-        var left_only = {};
-        left_output_names.forEach(function(name) {
-          left_only[name] = left_table.getCell(li, name);
-        });
-        right_output_names.forEach(function(name) {
-          left_only[name] = null;
-        });
-        out_rows.push(left_only);
+    const reserved_names = new Set([...left_output_names, ...right_non_key_vars]);
+    const right_output_names = right_non_key_vars.map(name => {
+      let out_name = name;
+      if(left_table.hasVariable(name)) {
+        const suffixed_name = name + '_right';
+        out_name = suffixed_name;
+        let suffix = 2;
+        while(reserved_names.has(out_name)) out_name = suffixed_name + suffix++;
+        reserved_names.add(out_name);
       }
-    }
-
-    if(join_type === 'outer') {
-      for(var ri = 0; ri < right_table.height(); ri++) {
-        if(matched_right_rows.has(ri)) {
-          continue;
-        }
-        var right_only = {};
-        left_output_names.forEach(function(name) {
-          var key_idx = left_keys.indexOf(name);
-          if(key_idx >= 0) {
-            right_only[name] = right_table.getCell(ri, right_keys[key_idx]);
-          } else {
-            right_only[name] = null;
-          }
-        });
-        right_non_key_vars.forEach(function(name) {
-          right_only[right_name_map[name]] = right_table.getCell(ri, name);
-        });
-        out_rows.push(right_only);
-      }
-    }
-
-    if(out_rows.length) {
-      return this.struct2table(out_rows, {
-        VariableNames: all_names
-      });
-    }
-
-    var empty_columns = {};
-    all_names.forEach(function(name) {
-      empty_columns[name] = [];
+      return out_name;
     });
-    return new PRDC_JSLAB_TABLE(this.jsl, empty_columns, {
+
+    const left_columns = left_output_names.map(name => readColumn(left_table, name));
+    const unmatched_left_columns = left_output_names.map(name => right_key_columns[left_keys.indexOf(name)]);
+    const right_columns = right_non_key_vars.map(name => readColumn(right_table, name));
+    const all_names = left_output_names.concat(right_output_names);
+    const columns = all_names.map(() => []);
+    const matched_right_rows = join_type === 'outer' ? new Set() : null;
+    const append = (left_row, right_row) => {
+      for(let col = 0; col < left_columns.length; col++) {
+        const partner = unmatched_left_columns[col];
+        const value = left_row >= 0 ? left_columns[col](left_row) : (partner ? partner(right_row) : null);
+        columns[col].push(value);
+      }
+      for(let col = 0; col < right_columns.length; col++) {
+        columns[left_columns.length + col].push(right_row >= 0 ? right_columns[col](right_row) : null);
+      }
+    };
+
+    for(let li = 0; li < left_height; li++) {
+      const left_key_values = left_key_columns.map(read => read(li));
+      var left_key = PRDC_JSLAB_SANDBOX_TABLE_HELPER.compositeKey(left_key_values);
+      var matches = right_index.get(left_key);
+
+      if(matches) {
+        for(const ri of matches) {
+          matched_right_rows?.add(ri);
+          append(li, ri);
+        }
+      } else if(matched_right_rows) {
+        append(li, -1);
+      }
+    }
+
+    if(matched_right_rows) {
+      for(let ri = 0; ri < right_height; ri++) {
+        if(!matched_right_rows.has(ri)) append(-1, ri);
+      }
+    }
+
+    return new PRDC_JSLAB_TABLE(this.jsl, columns, {
       VariableNames: all_names
     });
   }
@@ -1213,8 +1228,9 @@ class PRDC_JSLAB_TABLE {
    * @param {Object} jsl JSLAB object.
    * @param {(Array|Object)} [columns={}] Table columns.
    * @param {Object} [options={}] Table options.
+   * @param {number} [row_count=0] Row count when no columns supply it.
    */
-  constructor(jsl, columns = {}, options = {}) {
+  constructor(jsl, columns = {}, options = {}, row_count = 0) {
     this._jsl = jsl;
     try {
       Object.defineProperty(this, 'jsl', {
@@ -1226,12 +1242,12 @@ class PRDC_JSLAB_TABLE {
     } catch{
       this.jsl = jsl;
     }
-    this._columns = {};
+    this._columns = Object.create(null);
     this._height = 0;
     this.VariableNames = [];
     this.RowNames = [];
     this._dynamic_variable_properties = new Set();
-    this._setColumns(columns, options);
+    this._setColumns(columns, options, row_count);
   }
 
   /**
@@ -1340,15 +1356,7 @@ class PRDC_JSLAB_TABLE {
       }
     });
 
-    var columns = {};
-    selected.forEach((name) => {
-      columns[name] = this._columns[name].slice();
-    });
-
-    return new PRDC_JSLAB_TABLE(this._jsl, columns, {
-      VariableNames: selected,
-      RowNames: this._subsetRowNames(this.jsl.inter.format.rangeIndices(this.height()))
-    });
+    return this._projectVariables(selected);
   }
 
   /**
@@ -1363,15 +1371,20 @@ class PRDC_JSLAB_TABLE {
       return !remove_set.has(name);
     });
 
-    var columns = {};
-    kept.forEach((name) => {
-      columns[name] = this._columns[name].slice();
-    });
+    return this._projectVariables(kept);
+  }
 
-    return new PRDC_JSLAB_TABLE(this._jsl, columns, {
-      VariableNames: kept,
-      RowNames: this._subsetRowNames(this.jsl.inter.format.rangeIndices(this.height()))
-    });
+  /**
+   * Copies selected columns while keeping the original rows and their names.
+   * @param {string[]} names Variables in the desired order.
+   * @returns {PRDC_JSLAB_TABLE} Projected table.
+   */
+  _projectVariables(names) {
+    const height = this.height();
+    return new PRDC_JSLAB_TABLE(this._jsl, names.map(name => this._columns[name]), {
+      VariableNames: names,
+      RowNames: this.RowNames.length === height ? this.RowNames : undefined
+    }, height);
   }
 
   /**
@@ -1399,15 +1412,16 @@ class PRDC_JSLAB_TABLE {
     }
     PRDC_JSLAB_SANDBOX_TABLE_HELPER.ensureUniqueNames(this.jsl, renamed);
 
-    var columns = {};
+    var columns = Object.create(null);
     for(var j = 0; j < this.VariableNames.length; j++) {
       columns[renamed[j]] = this._columns[this.VariableNames[j]].slice();
     }
 
+    const height = this.height();
     return new PRDC_JSLAB_TABLE(this._jsl, columns, {
       VariableNames: renamed,
-      RowNames: this._subsetRowNames(this.jsl.inter.format.rangeIndices(this.height()))
-    });
+      RowNames: this.RowNames.length === height ? this.RowNames : undefined
+    }, height);
   }
 
   /**
@@ -1423,7 +1437,7 @@ class PRDC_JSLAB_TABLE {
       options = Object.assign({}, inputs.pop());
     }
 
-    var added_columns = {};
+    var added_columns = Object.create(null);
     var added_names = [];
     if(inputs.length === 1 &&
       this.jsl.inter.format.isPlainObject(inputs[0]) &&
@@ -1459,19 +1473,17 @@ class PRDC_JSLAB_TABLE {
     var all_names = this.VariableNames.concat(added_names);
     PRDC_JSLAB_SANDBOX_TABLE_HELPER.ensureUniqueNames(this.jsl, all_names);
 
-    var columns = this.toColumns();
     var height = this.height();
     added_names.forEach((name) => {
       if(height !== 0 && added_columns[name].length !== height) {
         throw new Error(this.jsl.formatLang(484, { name: name }));
       }
-      columns[name] = added_columns[name].slice();
     });
 
-    return new PRDC_JSLAB_TABLE(this._jsl, columns, {
+    return new PRDC_JSLAB_TABLE(this._jsl, { ...this._columns, ...added_columns }, {
       VariableNames: all_names,
-      RowNames: this._subsetRowNames(this.jsl.inter.format.rangeIndices(this.height()))
-    });
+      RowNames: height > 0 && this.RowNames.length === height ? this.RowNames : undefined
+    }, height);
   }
 
   /**
@@ -1481,7 +1493,7 @@ class PRDC_JSLAB_TABLE {
    */
   subsetRows(row_selector) {
     var indices = this._resolveRowIndices(row_selector);
-    var columns = {};
+    var columns = Object.create(null);
     this.VariableNames.forEach((name) => {
       columns[name] = indices.map((row_index) => this._columns[name][row_index]);
     });
@@ -1489,7 +1501,7 @@ class PRDC_JSLAB_TABLE {
     return new PRDC_JSLAB_TABLE(this._jsl, columns, {
       VariableNames: this.VariableNames.slice(),
       RowNames: this._subsetRowNames(indices)
-    });
+    }, indices.length);
   }
 
   /**
@@ -1648,16 +1660,18 @@ class PRDC_JSLAB_TABLE {
   /**
    * Returns inferred variable types.
    * @param {number} [max_scan_rows=200] Max rows to inspect per variable.
+   * @param {number} [max_variables=Infinity] Max columns to inspect.
    * @returns {Object<string,string>}
    */
-  variableTypes(max_scan_rows = 200) {
-    var types = {};
+  variableTypes(max_scan_rows = 200, max_variables = Infinity) {
+    var types = [];
     var scan_rows = Math.max(1, Math.min(this.height(), Number(max_scan_rows) || 200));
-    this.VariableNames.forEach((name) => {
+    for(let j = 0; j < Math.min(this.VariableNames.length, max_variables); j++) {
+      const name = this.VariableNames[j];
       var column = this._columns[name] || [];
-      types[name] = this._inferColumnType(column, scan_rows);
-    });
-    return types;
+      types.push([name, this._inferColumnType(column, scan_rows)]);
+    }
+    return Object.fromEntries(types);
   }
 
   /**
@@ -1667,12 +1681,7 @@ class PRDC_JSLAB_TABLE {
   toObjectRows() {
     var out = [];
     for(var i = 0; i < this.height(); i++) {
-      var row = {};
-      for(var j = 0; j < this.VariableNames.length; j++) {
-        var name = this.VariableNames[j];
-        row[name] = this._columns[name][i];
-      }
-      out.push(row);
+      out.push(this._rowObjectAt(i));
     }
     return out;
   }
@@ -1698,11 +1707,7 @@ class PRDC_JSLAB_TABLE {
    * @returns {Object<string, Array>}
    */
   toColumns() {
-    var out = {};
-    this.VariableNames.forEach((name) => {
-      out[name] = this._columns[name].slice();
-    });
-    return out;
+    return Object.fromEntries(this.VariableNames.map(name => [name, this._columns[name].slice()]));
   }
 
   /**
@@ -1723,10 +1728,10 @@ class PRDC_JSLAB_TABLE {
 
   /**
    * Returns inspector column definitions.
+   * @param {number} [max_columns=Infinity] Maximum visible columns, including row metadata.
    * @returns {Array<Object>}
    */
-  getInspectorColumns() {
-    var variable_types = this.variableTypes();
+  getInspectorColumns(max_columns = Infinity) {
     var columns = [{
       key: '__row',
       label: '#',
@@ -1734,7 +1739,7 @@ class PRDC_JSLAB_TABLE {
       sortable: true,
       editable: false
     }];
-    this._appendInspectorColumns(columns, variable_types);
+    this._appendInspectorColumns(columns, max_columns);
     return columns;
   }
 
@@ -1743,14 +1748,25 @@ class PRDC_JSLAB_TABLE {
    * @returns {Array<Object>}
    */
   getInspectorRows() {
-    var has_row_names = this.RowNames.length === this.height() && this.height() > 0;
+    return this._getInspectorRows(this.height());
+  }
+
+  /**
+   * Builds the requested prefix of rows for the Inspector.
+   * @param {number} limit Maximum row count.
+   * @param {number} [max_columns=Infinity] Maximum visible columns, including row metadata.
+   * @returns {Array<Object>} Row payloads.
+   */
+  _getInspectorRows(limit, max_columns = Infinity) {
+    const height = this.height();
+    const has_row_names = this.RowNames.length === height && height > 0;
     var rows = [];
-    for(var i = 0; i < this.height(); i++) {
+    for(var i = 0; i < Math.min(height, limit); i++) {
       var values = [i];
       var paths = [null];
-      var record = {};
-      this._appendInspectorCells(i, values, paths, record, has_row_names);
-      rows.push({ values: values, paths: paths, record: record });
+      var record = Object.create(null);
+      this._appendInspectorCells(i, values, paths, record, has_row_names, max_columns);
+      rows.push({ values: values, paths: paths, record: { ...record } });
     }
     return rows;
   }
@@ -1798,7 +1814,7 @@ class PRDC_JSLAB_TABLE {
       col_name = this.VariableNames[col_name];
     }
     col_name = String(col_name);
-    if(!this.hasVariable(col_name)) {
+    if(!Object.hasOwn(this._columns, col_name) && !this.hasVariable(col_name)) {
       throw new Error(this.jsl.formatLang(490, { col: col_name }));
     }
     return this._columns[col_name][row];
@@ -1879,8 +1895,10 @@ class PRDC_JSLAB_TABLE {
    * Sets/normalizes table columns.
    * @param {(Array|Object)} columns Column data.
    * @param {Object} options Options.
+   * @param {number} row_count Row count when no columns supply it.
+   * @returns {void}
    */
-  _setColumns(columns, options) {
+  _setColumns(columns, options, row_count) {
     var opts = options;
     if(!opts || typeof opts !== 'object' || Array.isArray(opts)) {
       opts = {};
@@ -1890,7 +1908,7 @@ class PRDC_JSLAB_TABLE {
     var old_names = this.VariableNames.slice();
     this._columns = normalized.columns;
     this.VariableNames = normalized.variable_names;
-    this._height = normalized.height;
+    this._height = normalized.variable_names.length ? normalized.height : row_count;
 
     this._syncVariableProperties(old_names);
 
@@ -1913,7 +1931,7 @@ class PRDC_JSLAB_TABLE {
       source = {};
     }
 
-    var out_columns = {};
+    var out_columns = Object.create(null);
     var out_names = [];
     var height;
 
@@ -1937,9 +1955,11 @@ class PRDC_JSLAB_TABLE {
         out_names = this._resolveVariableNames(variable_names, source_names.length);
       }
 
+      // Result builders key their columns by name. Numeric keys can enumerate in a different order.
+      const use_names = out_names.every(name => Object.hasOwn(source, name));
       for(var j = 0; j < source_names.length; j++) {
-        var source_name = source_names[j];
         var target_name = out_names[j];
+        var source_name = use_names ? target_name : source_names[j];
         var target_col = PRDC_JSLAB_SANDBOX_TABLE_HELPER.normalizeColumnData(this.jsl, source[source_name], 'variable "' + target_name + '"');
         if(typeof height === 'undefined') {
           height = target_col.length;
@@ -1989,6 +2009,7 @@ class PRDC_JSLAB_TABLE {
   /**
    * Sets row names.
    * @param {(Array|string)} row_names Row names.
+   * @returns {void}
    */
   _setRowNames(row_names) {
     if(typeof row_names === 'undefined' || row_names === null) {
@@ -2081,7 +2102,12 @@ class PRDC_JSLAB_TABLE {
     var row = {};
     for(var j = 0; j < this.VariableNames.length; j++) {
       var name = this.VariableNames[j];
-      row[name] = this._columns[name][row_index];
+      var value = this._columns[name][row_index];
+      if(name === '__proto__') {
+        Object.defineProperty(row, name, { value, enumerable: true, writable: true, configurable: true });
+      } else {
+        row[name] = value;
+      }
     }
     return row;
   }
@@ -2089,6 +2115,7 @@ class PRDC_JSLAB_TABLE {
   /**
    * Re-syncs dynamic variable properties.
    * @param {Array<string>} old_names Old names.
+   * @returns {void}
    */
   _syncVariableProperties(old_names) {
     var obj = this;
@@ -2145,24 +2172,13 @@ class PRDC_JSLAB_TABLE {
   }
 
   /**
-   * Adds common variable columns to an inspector schema.
-   * @param {Array<Object>} columns Inspector columns.
-   * @param {Object} variable_types Variable types keyed by name.
-   */
-  _appendInspectorVariables(columns, variable_types) {
-    for(const name of this.VariableNames) {
-      columns.push({ key: name, header_kind: 'variable', name, sortable: true,
-        editable: true, type: variable_types[name] || 'mixed' });
-    }
-  }
-
-  /**
    * Adds the common row-name and variable inspector columns.
    * @param {Array} columns Inspector columns.
-   * @param {Object} variable_types Inferred variable types.
+   * @param {number} max_columns Maximum visible columns.
+   * @returns {void}
    */
-  _appendInspectorColumns(columns, variable_types) {
-    if(this.RowNames.length === this.height() && this.height() > 0) {
+  _appendInspectorColumns(columns, max_columns) {
+    if(columns.length < max_columns && this.RowNames.length === this.height() && this.height() > 0) {
       columns.push({
         key: '__rowname',
         header_kind: 'row-name',
@@ -2170,7 +2186,13 @@ class PRDC_JSLAB_TABLE {
         editable: false
       });
     }
-    this._appendInspectorVariables(columns, variable_types);
+    const variable_limit = Math.max(0, max_columns - columns.length);
+    const variable_types = this.variableTypes(200, variable_limit);
+    for(let j = 0; j < Math.min(this.VariableNames.length, variable_limit); j++) {
+      const name = this.VariableNames[j];
+      columns.push({ key: name, header_kind: 'variable', name, sortable: true,
+        editable: true, type: variable_types[name] || 'mixed' });
+    }
   }
 
   /**
@@ -2180,13 +2202,15 @@ class PRDC_JSLAB_TABLE {
    * @param {Array} paths Editable paths.
    * @param {Object} record Named values.
    * @param {boolean} has_row_names Whether row names are present.
+   * @param {number} max_columns Maximum visible columns.
+   * @returns {void}
    */
-  _appendInspectorCells(i, values, paths, record, has_row_names) {
-    if(has_row_names) {
+  _appendInspectorCells(i, values, paths, record, has_row_names, max_columns) {
+    if(has_row_names && values.length < max_columns) {
       values.push(this.RowNames[i]);
       paths.push(null);
     }
-    for(var j = 0; j < this.VariableNames.length; j++) {
+    for(var j = 0; j < this.VariableNames.length && values.length < max_columns; j++) {
       var name = this.VariableNames[j];
       var cell = this._columns[name][i];
       values.push(cell);
@@ -2214,7 +2238,9 @@ class PRDC_JSLAB_TIMETABLE extends PRDC_JSLAB_TABLE {
    */
   constructor(jsl, row_times, columns = {}, options = {}) {
     var base_options = Object.assign({}, options);
+    const row_names = base_options.RowNames;
     delete base_options.RowTimesName;
+    delete base_options.RowNames;
     super(jsl, columns, base_options);
 
     this.RowTimesName = 'Time';
@@ -2223,6 +2249,7 @@ class PRDC_JSLAB_TIMETABLE extends PRDC_JSLAB_TABLE {
       this.RowTimesName = options.RowTimesName.trim();
     }
     this.setRowTimes(row_times);
+    this._setRowNames(row_names);
   }
 
   /**
@@ -2265,7 +2292,7 @@ class PRDC_JSLAB_TIMETABLE extends PRDC_JSLAB_TABLE {
    */
   subsetRows(row_selector) {
     var indices = this._resolveRowIndices(row_selector);
-    var columns = {};
+    var columns = Object.create(null);
     this.VariableNames.forEach((name) => {
       columns[name] = indices.map((row_index) => this._columns[name][row_index]);
     });
@@ -2357,24 +2384,17 @@ class PRDC_JSLAB_TIMETABLE extends PRDC_JSLAB_TABLE {
   toObjectRows() {
     var out = [];
     for(var i = 0; i < this.height(); i++) {
-      var row = {};
-      row[this.RowTimesName] = this.RowTimes[i];
-      for(var j = 0; j < this.VariableNames.length; j++) {
-        var name = this.VariableNames[j];
-        row[name] = this._columns[name][i];
-      }
-      out.push(row);
+      out.push({ [this.RowTimesName]: this.RowTimes[i], ...this._rowObjectAt(i) });
     }
     return out;
   }
 
   /**
    * Returns inspector column definitions.
+   * @param {number} [max_columns=Infinity] Maximum visible columns, including row metadata.
    * @returns {Array<Object>}
    */
-  getInspectorColumns() {
-    var variable_types = this.variableTypes();
-    var row_time_type = this._inferColumnType(this.RowTimes || [], Math.min(200, this.height()));
+  getInspectorColumns(max_columns = Infinity) {
     var columns = [{
       key: '__row',
       label: '#',
@@ -2382,33 +2402,43 @@ class PRDC_JSLAB_TIMETABLE extends PRDC_JSLAB_TABLE {
       sortable: true,
       editable: false
     }];
-    columns.push({
-      key: '__rowtime__',
-      header_kind: 'row-time',
-      name: this.RowTimesName || '',
-      sortable: true,
-      editable: true,
-      type: row_time_type
-    });
-    this._appendInspectorColumns(columns, variable_types);
+    if(max_columns > 1) {
+      columns.push({
+        key: '__rowtime__',
+        header_kind: 'row-time',
+        name: this.RowTimesName || '',
+        sortable: true,
+        editable: true,
+        type: this._inferColumnType(this.RowTimes || [], Math.min(200, this.height()))
+      });
+    }
+    this._appendInspectorColumns(columns, max_columns);
     return columns;
   }
 
   /**
-   * Returns inspector row payload.
-   * @returns {Array<Object>}
+   * Builds the requested prefix of timetable rows with their time values.
+   * @param {number} limit Maximum row count.
+   * @param {number} [max_columns=Infinity] Maximum visible columns, including row metadata.
+   * @returns {Array<Object>} Row payloads.
    */
-  getInspectorRows() {
-    var has_row_names = this.RowNames.length === this.height() && this.height() > 0;
+  _getInspectorRows(limit, max_columns = Infinity) {
+    const height = this.height();
+    const has_row_names = this.RowNames.length === height && height > 0;
     var rows = [];
-    for(var i = 0; i < this.height(); i++) {
-      var values = [i, this.RowTimes[i]];
-      var paths = [null, [i, '__rowtime__']];
-      var record = {};
-      record.__rowtime__ = this.RowTimes[i];
-      record[this.RowTimesName || 'Time'] = this.RowTimes[i];
-      this._appendInspectorCells(i, values, paths, record, has_row_names);
-      rows.push({ values: values, paths: paths, record: record });
+    for(var i = 0; i < Math.min(height, limit); i++) {
+      var values = [i];
+      var paths = [null];
+      var record = Object.create(null);
+      if(max_columns > 1) {
+        const time = this.RowTimes[i];
+        values.push(time);
+        paths.push([i, '__rowtime__']);
+        record.__rowtime__ = time;
+        record[this.RowTimesName || 'Time'] = time;
+      }
+      this._appendInspectorCells(i, values, paths, record, has_row_names, max_columns);
+      rows.push({ values: values, paths: paths, record: { ...record } });
     }
     return rows;
   }
@@ -2427,7 +2457,7 @@ class PRDC_JSLAB_TIMETABLE extends PRDC_JSLAB_TABLE {
     }
 
     var col_name = String(column_name);
-    if(col_name === '__rowtime__' || col_name === this.RowTimesName) {
+    if(typeof column_name !== 'number' && (col_name === '__rowtime__' || col_name === this.RowTimesName)) {
       if(typeof value === 'string') {
         var parsed = new Date(value);
         if(!Number.isNaN(parsed.getTime())) {
@@ -2438,7 +2468,7 @@ class PRDC_JSLAB_TIMETABLE extends PRDC_JSLAB_TABLE {
       return true;
     }
 
-    return super.setCell(row, col_name, value);
+    return super.setCell(row, column_name, value);
   }
 
   /**

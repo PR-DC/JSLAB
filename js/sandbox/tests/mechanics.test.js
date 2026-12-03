@@ -15,6 +15,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_MECHANICS_TEST_HELPER {
    * @param {*} start Start.
    * @param {*} end End.
    * @param {*} n N.
+   * @returns {*}
    */
   static linspace(start, end, n) {
     if(n <= 1) {
@@ -33,6 +34,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_MECHANICS_TEST_HELPER {
    * @param {*} x X.
    * @param {*} y Y.
    * @param {*} xq Xq.
+   * @returns {*}
    */
   static interpLinear(x, y, xq) {
     return xq.map(function(q) {
@@ -54,6 +56,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_MECHANICS_TEST_HELPER {
 
   /**
    * Creates mechanics harness.
+   * @returns {Object}
    */
   static createMechanicsHarness() {
     var plot_calls = [];
@@ -81,15 +84,12 @@ class PRDC_JSLAB_SANDBOX_TESTS_MECHANICS_TEST_HELPER {
     };
 
     var jsl = {
+      awaitResource: promise => promise,
       inter: {
         lang: {
+          string: id => String(id),
           currentString: function(id) {
             return 'LANG_' + id;
-          }
-        },
-        windows: {
-          openPlotlyjs: async function() {
-            return context;
           }
         },
         array: {
@@ -115,13 +115,20 @@ class PRDC_JSLAB_SANDBOX_TESTS_MECHANICS_TEST_HELPER {
       }
     };
 
+    const controller = new AbortController();
+    const windows = jsl.inter.windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
+    const win = { wid: 1, context, _closedSignal: () => controller.signal,
+      _rejectClosed: () => controller.abort(), onClosed() {}, close: () => windows._closedWindow(1) };
+    windows.open_windows[1] = win;
+    windows._openPlotlyWindow = async () => win;
     var mechanics = new PRDC_JSLAB_LIB_MECHANICS(jsl);
-    return { mechanics, context, plot_calls, title_calls };
+    return { mechanics, context, plot_calls, title_calls, windows, controller };
   }
 }
 
 
 const { PRDC_JSLAB_LIB_MECHANICS } = require('../mechanics');
+const { PRDC_JSLAB_LIB_WINDOWS } = require('../windows');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 var tests = new PRDC_JSLAB_TESTS();
 
@@ -153,15 +160,91 @@ tests.add('plotBeamDiagrams creates traces, layout and extremum summaries', asyn
   assert.equal(harness.title_calls[0], "LANG_531");
 }, { tags: ['unit', 'mechanics'] });
 
-tests.add('plotBeamDiagrams returns false when window initialization is interrupted', async function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_MECHANICS_TEST_HELPER.createMechanicsHarness();
-  harness.mechanics.jsl.inter.windows.openPlotlyjs = async function() {
-    return false;
-  };
+tests.add('closing a beam diagram before Plotly loads resolves without a drawing or error', async function(assert) {
+  const { mechanics, windows, plot_calls } = PRDC_JSLAB_SANDBOX_TESTS_MECHANICS_TEST_HELPER.createMechanicsHarness();
+  delete windows._openPlotlyWindow;
+  windows.openWindow = () => 1;
+  let reject_ready;
+  windows.getWindow(1).ready = new Promise((_resolve, reject) => { reject_ready = reject; });
 
-  var out = await harness.mechanics.plotBeamDiagrams([]);
-  assert.equal(out, false);
-  assert.equal(harness.plot_calls.length, 0);
+  const drawing = mechanics.plotBeamDiagrams([]);
+  await windows.closeWindow(1);
+  reject_ready(Error('Page load failed after close'));
+  assert.equal(await drawing, false);
+  assert.equal(plot_calls.length, 0);
+}, { tags: ['unit', 'mechanics'] });
+
+tests.add('beam diagram readiness failures are reported while the window is open', async function(assert) {
+  const { mechanics, windows, plot_calls } = PRDC_JSLAB_SANDBOX_TESTS_MECHANICS_TEST_HELPER.createMechanicsHarness();
+  delete windows._openPlotlyWindow;
+  windows.openWindow = () => 1;
+  windows.getWindow(1).ready = Promise.reject(Error('Page load failed'));
+
+  await assert.rejects(mechanics.plotBeamDiagrams([]), /Page load failed/);
+  assert.equal(windows.getWindow(1), false);
+  assert.equal(plot_calls.length, 0);
+}, { tags: ['unit', 'mechanics'] });
+
+tests.add('a beam diagram awaits rendering and closes its window on a plot failure', async function(assert) {
+  const { mechanics, context, windows, controller } = PRDC_JSLAB_SANDBOX_TESTS_MECHANICS_TEST_HELPER.createMechanicsHarness();
+  let fail_draw;
+  context.Plotly.newPlot = () => new Promise((_resolve, reject) => { fail_draw = reject; });
+  const drawing = mechanics.plotBeamDiagrams([]);
+  await Promise.resolve();
+  const rejected = assert.rejects(drawing, /Plotly could not draw/);
+  fail_draw(Error('Plotly could not draw'));
+  await rejected;
+  assert.equal(windows.getWindow(1), false);
+  assert.equal(controller.signal.aborted, true);
+}, { tags: ['unit', 'mechanics'] });
+
+tests.add('a beam diagram closes its unfinished window when preparation throws', async function(assert) {
+  const { mechanics, windows, plot_calls } = PRDC_JSLAB_SANDBOX_TESTS_MECHANICS_TEST_HELPER.createMechanicsHarness();
+  await assert.rejects(mechanics.plotBeamDiagrams([{ x: [], y: [] }]), TypeError);
+  assert.equal(windows.getWindow(1), false);
+  assert.equal(plot_calls.length, 0);
+}, { tags: ['unit', 'mechanics'] });
+
+tests.add('closing a beam diagram releases the pending draw and ignores a late renderer failure', async function(assert) {
+  const { mechanics, context, windows, controller } = PRDC_JSLAB_SANDBOX_TESTS_MECHANICS_TEST_HELPER.createMechanicsHarness();
+  let fail_draw;
+  context.Plotly.newPlot = () => new Promise((_resolve, reject) => { fail_draw = reject; });
+  const drawing = mechanics.plotBeamDiagrams([]);
+  await Promise.resolve();
+  delete windows.open_windows[1];
+  controller.abort();
+  assert.equal(await drawing, false);
+  fail_draw(Error('The renderer was closed'));
+  await new Promise(resolve => setImmediate(resolve));
+}, { tags: ['unit', 'mechanics'] });
+
+tests.add('beam diagram export reports live failures and ignores a late rejection after close', async function(assert) {
+  const { mechanics, context, plot_calls, windows, controller } =
+    PRDC_JSLAB_SANDBOX_TESTS_MECHANICS_TEST_HELPER.createMechanicsHarness();
+  const reports = [];
+  mechanics.jsl.inter.eval = { reportAsyncError: error => reports.push(error.message) };
+  let fail_download, downloads = 0;
+  context.Plotly.downloadImage = () => {
+    downloads++;
+    const download = new Promise((_resolve, reject) => { fail_download = reject; });
+    void download.catch(() => {});
+    return download;
+  };
+  await mechanics.plotBeamDiagrams([]);
+  const { click } = plot_calls[0].config.modeBarButtonsToAdd[0];
+  click(context.plot_cont);
+  fail_download(Error('Export failed'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reports, ['Export failed']);
+
+  click(context.plot_cont);
+  delete windows.open_windows[1];
+  controller.abort();
+  fail_download(Error('Export closed'));
+  click(context.plot_cont);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(downloads, 2);
+  assert.deepEqual(reports, ['Export failed']);
 }, { tags: ['unit', 'mechanics'] });
 
 exports.MODULE_TESTS = tests;

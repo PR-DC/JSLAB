@@ -10,6 +10,8 @@
  */
 class PRDC_JSLAB_LIB_CONVERSION {
 
+  static #hex_bytes = Array.from({ length: 256 }, (_, byte) => byte.toString(16).toUpperCase().padStart(2, '0'));
+
   /**
    * Constructs a conversion submodule object with access to JSLAB's conversion functions.
    * @constructor
@@ -32,11 +34,44 @@ class PRDC_JSLAB_LIB_CONVERSION {
   /**
    * Converts text to speech using the Web Speech API.
    * @param {string} msg - The text message to be spoken.
+   * @returns {void}
    */
   speak(msg) {
-    if(!this.jsl.inter.env.is_worker) {
-      this.speech.text = msg;
-      speechSynthesis.speak(this.speech);
+    const { context, is_worker } = this.jsl.inter.env;
+    if(is_worker || !context?.speechSynthesis || typeof context.SpeechSynthesisUtterance !== 'function') return;
+    const synthesis = context.speechSynthesis;
+    const utterance = new context.SpeechSynthesisUtterance(msg);
+    if(this.speech) {
+      for(const setting of ['voice', 'lang', 'volume', 'rate', 'pitch']) {
+        if(this.speech[setting] !== undefined) utterance[setting] = this.speech[setting];
+      }
+    }
+
+    if(!this._speech_batch) {
+      const pending = new Set();
+      const unregister = this.jsl.addForCleanup(pending, () => {
+        this._speech_batch = undefined;
+        for(const item of pending) item.onend = item.onerror = null;
+        pending.clear();
+        synthesis.cancel();
+      });
+      this._speech_batch = { pending, unregister };
+    }
+    const { pending, unregister } = this._speech_batch;
+    pending.add(utterance);
+    const finish = () => {
+      utterance.onend = utterance.onerror = null;
+      if(pending.delete(utterance) && pending.size === 0) {
+        this._speech_batch = undefined;
+        unregister();
+      }
+    };
+    utterance.onend = utterance.onerror = finish;
+    try {
+      synthesis.speak(utterance);
+    } catch(error) {
+      finish();
+      throw error;
     }
   }
 
@@ -61,8 +96,7 @@ class PRDC_JSLAB_LIB_CONVERSION {
    * @returns {string} The file path with the new extension.
    */
   changeExtension(path, ext_new) {
-    var pos = path.lastIndexOf('.');
-    return path.substr(0, pos < 0 ? path.length : pos) + '.' + ext_new;
+    return this.removeExtension(path) + '.' + ext_new;
   }
 
   /**
@@ -71,8 +105,9 @@ class PRDC_JSLAB_LIB_CONVERSION {
    * @returns {string} The file path without extension.
    */
   removeExtension(path) {
-    var pos = path.lastIndexOf('.');
-    return path.substr(0, pos < 0 ? path.length : pos);
+    const separator = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+    const dot = path.lastIndexOf('.');
+    return dot > separator ? path.slice(0, dot) : path;
   }
 
   /**
@@ -84,20 +119,25 @@ class PRDC_JSLAB_LIB_CONVERSION {
    * @returns {Array<Array<number>>} The transformation matrix.
    */
   ned2rpy(roll, pitch, yaw, A) {
+    const sin_roll = Math.sin(roll);
+    const cos_roll = Math.cos(roll);
+    const sin_pitch = Math.sin(pitch);
+    const cos_pitch = Math.cos(pitch);
+    const sin_yaw = Math.sin(yaw);
+    const cos_yaw = Math.cos(yaw);
     const T = [
-      [Math.cos(yaw) * Math.cos(pitch),
-        Math.sin(yaw) * Math.cos(pitch),
-        -Math.sin(pitch)],
-      [Math.cos(yaw) * Math.sin(pitch) * Math.sin(roll) - Math.sin(yaw) * Math.cos(roll),
-        Math.sin(yaw) * Math.sin(pitch) * Math.sin(roll) + Math.cos(yaw) * Math.cos(roll),
-        Math.cos(pitch) * Math.sin(roll)],
-      [Math.cos(yaw) * Math.sin(pitch) * Math.cos(roll) + Math.sin(yaw) * Math.sin(roll),
-        Math.sin(yaw) * Math.sin(pitch) * Math.cos(roll) - Math.cos(yaw) * Math.sin(roll),
-        Math.cos(pitch) * Math.cos(roll)]
+      [cos_yaw * cos_pitch, sin_yaw * cos_pitch, -sin_pitch],
+      [cos_yaw * sin_pitch * sin_roll - sin_yaw * cos_roll,
+        sin_yaw * sin_pitch * sin_roll + cos_yaw * cos_roll,
+        cos_pitch * sin_roll],
+      [cos_yaw * sin_pitch * cos_roll + sin_yaw * sin_roll,
+        sin_yaw * sin_pitch * cos_roll - cos_yaw * sin_roll,
+        cos_pitch * cos_roll]
     ];
 
     if(A != undefined) {
-      return this.jsl.inter.env.math.multiply(T, A);
+      const values = this.jsl.inter.format.isTypedArray(A) ? Array.from(A) : A;
+      return this.jsl.inter.env.math.multiply(T, values);
     } else {
       return T;
     }
@@ -109,7 +149,19 @@ class PRDC_JSLAB_LIB_CONVERSION {
    * @returns {string} The converted string.
    */
   uint8ToString(data) {
-    return String.fromCharCode(...data);
+    const chunk_size = 8192;
+    if(data.length <= chunk_size) return String.fromCharCode(...data);
+    const chunks = [];
+    const codes = [];
+    for(const byte of data) {
+      codes.push(byte);
+      if(codes.length === chunk_size) {
+        chunks.push(String.fromCharCode(...codes));
+        codes.length = 0;
+      }
+    }
+    if(codes.length) chunks.push(String.fromCharCode(...codes));
+    return chunks.join('');
   }
 
   /**
@@ -168,12 +220,13 @@ class PRDC_JSLAB_LIB_CONVERSION {
   }
 
   /**
-   * Combines two uint8 values into an int16 value.
+   * Decodes a big-endian signed 16-bit field.
    * @param {number} part1 - The first uint8 value.
    * @param {number} part2 - The second uint8 value.
-   * @returns {number} The combined int16 value.
+   * @returns {number} Signed value, or NaN if a byte is missing.
    */
   uint8sToInt16(part1, part2) {
+    if(part1 == null || part2 == null) return NaN;
     part1 &= 0xFF;
     part2 &= 0xFF;
 
@@ -182,14 +235,15 @@ class PRDC_JSLAB_LIB_CONVERSION {
   }
 
   /**
-   * Combines four uint8 values into an int32 value.
+   * Decodes a big-endian signed 32-bit field.
    * @param {number} part1 - The first uint8 value.
    * @param {number} part2 - The second uint8 value.
    * @param {number} part3 - The third uint8 value.
    * @param {number} part4 - The fourth uint8 value.
-   * @returns {number} The combined int32 value.
+   * @returns {number} Signed value, or NaN if a byte is missing.
    */
   uint8sToInt32(part1, part2, part3, part4) {
+    if(part1 == null || part2 == null || part3 == null || part4 == null) return NaN;
     part1 &= 0xFF;
     part2 &= 0xFF;
     part3 &= 0xFF;
@@ -200,23 +254,23 @@ class PRDC_JSLAB_LIB_CONVERSION {
   }
 
   /**
-   * Converts four uint8 values into a floating-point number.
+   * Decodes a little-endian IEEE 754 single-precision field.
    * @param {number} part1 - The first uint8 value.
    * @param {number} part2 - The second uint8 value.
    * @param {number} part3 - The third uint8 value.
    * @param {number} part4 - The fourth uint8 value.
-   * @returns {number} The floating-point number.
+   * @returns {number} Floating-point value, or NaN if a byte is missing.
    */
   uint8sToFloat(part1, part2, part3, part4) {
-    // Combine the Uint8 values into a 32-bit integer
-    let combinedValue = (part4 << 24) | (part3 << 16) | (part2 << 8) | part1;
-
-    // Interpret the integer as a float without using Math.pow
-    let sign = (combinedValue & 0x80000000) ? -1 : 1;
-    let exponent = ((combinedValue >> 23) & 0xFF) - 127;
-    let mantissa = (combinedValue & 0x7FFFFF | 0x800000) / (1 << 23);
-
-    return sign * mantissa * (2 ** exponent);
+    if(part1 == null || part2 == null || part3 == null || part4 == null) return NaN;
+    const bits = ((part4 & 0xFF) << 24) | ((part3 & 0xFF) << 16) |
+      ((part2 & 0xFF) << 8) | (part1 & 0xFF);
+    const sign = bits < 0 ? -1 : 1;
+    const exponent = (bits >>> 23) & 0xFF;
+    const fraction = bits & 0x7FFFFF;
+    if(exponent === 0) return sign * fraction * (2 ** -149);
+    if(exponent === 0xFF) return fraction ? NaN : sign * Infinity;
+    return sign * (0x800000 + fraction) * (2 ** (exponent - 150));
   }
 
   /**
@@ -239,14 +293,17 @@ class PRDC_JSLAB_LIB_CONVERSION {
   }
 
   /**
-   * Converts milliseconds to a time string in mm:ss format.
+   * Formats a finite duration as minutes and seconds, with a leading minus sign when needed.
    * @param {number} ms - The time in milliseconds.
    * @returns {string} The time string.
    */
   ms2time(ms) {
-    const min = Math.floor((ms / 1000 / 60) << 0);
-    const sec = Math.floor((ms / 1000) % 60);
-    return ('0' + min).slice(-2) + ':' + ('0' + sec).slice(-2);
+    const duration = +ms;
+    if(!Number.isFinite(duration)) throw new RangeError('Duration must be finite.');
+    const seconds = Math.floor(Math.abs(duration) / 1000);
+    const minutes = Math.floor(seconds / 60);
+    const sign = duration < 0 && seconds > 0 ? '-' : '';
+    return sign + String(minutes).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
   }
 
   /**
@@ -345,14 +402,12 @@ class PRDC_JSLAB_LIB_CONVERSION {
    * @returns {Object} An object with keys as flag names and values indicating the presence (1) or absence (0) of each flag.
    */
   getBitFlags(map, name_column, val) {
-    var flags = {};
-    var keys = Object.keys(map);
-    var bits = [...Array(keys.length)].map(function(x, i) {
-      return val >> i & 1;
-    });
-    keys.forEach(function(key) {
-      flags[map[key][name_column]] = bits[key];
-    });
+    const flags = {};
+    const value = val >>> 0;
+    for(const key of Object.keys(map)) {
+      const bit = Number(key);
+      flags[map[key][name_column]] = Number.isInteger(bit) && bit >= 0 && bit < 32 ? (value >>> bit) & 1 : undefined;
+    }
     return flags;
   }
 
@@ -361,17 +416,15 @@ class PRDC_JSLAB_LIB_CONVERSION {
    * @param {Object} enum_object - The enumeration object to search.
    * @param {string} prop - The property name to match.
    * @param {*} val - The property value to match.
-   * @returns {number} The enumeration key as a number, or the index if not found.
+   * @returns {number} The numeric key of the first match, or -1 if no match exists.
    */
   getEnumVal(enum_object, prop, val) {
-    var enteries = Object.entries(enum_object);
-    var idx = enteries.findIndex(function(f) {
-      return f[1][prop] == val;
-    });
-    if(idx > 0) {
-      return Number(enteries[idx][0]);
+    for(const key of Object.keys(enum_object)) {
+      if(enum_object[key][prop] == val) {
+        return Number(key);
+      }
     }
-    return idx;
+    return -1;
   }
 
   /**
@@ -404,26 +457,24 @@ class PRDC_JSLAB_LIB_CONVERSION {
    * @returns {string} A string of hexadecimal values.
    */
   arrayToHexStr(A, prefix = true) {
-    var A_uint8 = new Uint8Array(A);
-    var len = A.length;
-    var A_hex = Array(len);
-    for(let i = 0; i < len; i++) {
-      A_hex[i] = A_uint8[i].toString(16).toUpperCase().padStart(2, '0');
+    const length = A.length;
+    if(!length) return '';
+    const bytes = A instanceof Uint8Array ? A : new Uint8Array(A);
+    const parts = new Array(length);
+    for(let i = 0; i < length; i++) {
+      parts[i] = PRDC_JSLAB_LIB_CONVERSION.#hex_bytes[bytes[i]];
     }
-    if(prefix) {
-      return '0x' + A_hex.join(' 0x');
-    } else {
-      return A_hex.join(' ');
-    }
+    return prefix ? '0x' + parts.join(' 0x') : parts.join(' ');
   }
 
   /**
    * Converts an array of numbers to an ASCII string.
    * @param {Array<number>} array - The array of numbers to convert.
+   * @param {*} A
    * @returns {string} The ASCII string representation of the array.
    */
   arrayToASCII(A) {
-    return String.fromCharCode(...A);
+    return this.uint8ToString(A);
   }
 
   /**
@@ -437,7 +488,7 @@ class PRDC_JSLAB_LIB_CONVERSION {
     for(var i = 1, len = objects.length; i < len; i++) {
       o = objects[i];
 
-      if(!this.isObject(o)) {
+      if(!this.jsl.inter.format.isObject(o)) {
         continue;
       }
 
@@ -477,22 +528,22 @@ class PRDC_JSLAB_LIB_CONVERSION {
   }
 
   /**
-   * Checks if a value has been updated and updates the last value if it has.
+   * Stores a changed value and treats repeated NaN samples as unchanged.
    * @param {Object} data - An object containing the current value and the last value.
    * @returns {boolean} True if the value has been updated; false otherwise.
    */
   checkValueUpdate(data) {
-    if(data.value != data.last_value) {
-      data.last_value = data.value;
-      return true;
-    } else {
-      return false;
-    }
+    const current = data.value;
+    const previous = data.last_value;
+    if(current == previous || Object.is(current, previous)) return false;
+    data.last_value = current;
+    return true;
   }
 
   /**
    * Resets the value and last value properties of an object.
    * @param {Object} data - The object whose value and last value properties will be reset.
+   * @returns {void}
    */
   resetValue(data) {
     data.last_value = undefined;
@@ -523,16 +574,27 @@ class PRDC_JSLAB_LIB_CONVERSION {
   }
 
   /**
-   * Converts file data from a given path to a blob URL.
-   * @param {string} file_path_in - Relative path from the application's base path to the file.
-   * @returns {string} A blob URL representing the file's data.
+   * Creates a blob URL for a file and releases it when the workspace is cleared.
+   * @param {string} file_path_in Absolute path, workspace-relative path or application-relative path.
+   * @returns {string|false} Blob URL, or false if the file could not be read.
    */
   data2blobUrl(file_path_in) {
-    var file_path = file_path_in;
-    if(!this.jsl.inter.fs.existsSync(file_path_in)) {
-      file_path = this.jsl.app_path + '\\' + file_path_in;
+    const { env } = this.jsl.inter;
+    let data = env.readFileSync(file_path_in);
+    if(data === false && !env.pathIsAbsolute(file_path_in)) {
+      data = env.readFileSync(env.pathJoin(this.jsl.app_path, file_path_in));
     }
-    return URL.createObjectURL(new Blob([this.jsl.inter.fs.readFileSync(file_path)]));
+    if(data === false) return false;
+    const url = URL.createObjectURL(new Blob([data]));
+    if(!this._blob_urls) {
+      const urls = this._blob_urls = [];
+      this.jsl.addForCleanup(urls, () => {
+        this._blob_urls = undefined;
+        for(const url of urls) URL.revokeObjectURL(url);
+      });
+    }
+    this._blob_urls.push(url);
+    return url;
   }
 
   /**
@@ -573,14 +635,14 @@ class PRDC_JSLAB_LIB_CONVERSION {
    */
   simpleObj2Csv(data, delimiter = ',') {
     const keys = Object.keys(data);
-    let csv_content = keys.join(delimiter) + '\n';
+    const { format } = this.jsl.inter;
+    const escape = value => format.csvEscapeCell(value, delimiter);
+    let csv_content = keys.map(escape).join(delimiter) + '\n';
 
-    const maxEntries = Math.max(...keys.map(function(key) {
-      return data[key].length;
-    }));
+    const maxEntries = keys.reduce((max, key) => Math.max(max, data[key].length), 0);
     for(let i = 0; i < maxEntries; i++) {
       let row = keys.map(function(key) {
-        return (i < data[key].length) ? data[key][i] : '';
+        return (i < data[key].length) ? escape(data[key][i]) : '';
       }).join(delimiter);
       csv_content += row + '\n';
     }
@@ -598,10 +660,12 @@ class PRDC_JSLAB_LIB_CONVERSION {
     if(!Array.isArray(data)) {
       return '';
     }
+    const { format } = this.jsl.inter;
+    const escape = value => format.csvEscapeCell(value, delimiter);
     let csv_content = '';
     data.forEach(function(row_in) {
       var row = Array.isArray(row_in) ? row_in : [row_in];
-      csv_content += row.join(delimiter) + '\n';
+      csv_content += row.map(escape).join(delimiter) + '\n';
     });
     return csv_content;
   }
@@ -615,11 +679,18 @@ class PRDC_JSLAB_LIB_CONVERSION {
     if(latex == null) {
       return "";
     }
-    const latexToHtml = (input) => this.latexToHtml(input);
-    let s = String(latex);
+    const escaped = String(latex).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return this._formatLatexHtml(escaped);
+  }
 
-    // Escape HTML from user input (we will add our own <sub>/<sup>/<br> tags later)
-    s = s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  /**
+   * Formats an already escaped LaTeX expression or group.
+   * @param {string} escaped Escaped input text.
+   * @returns {string} Formatted HTML and Unicode.
+   */
+  _formatLatexHtml(escaped) {
+    const latexToHtml = input => this._formatLatexHtml(input ?? '');
+    let s = escaped;
 
     // Strip math delimiters
     s = s.replace(/^\s*\$\$?/, "").replace(/\$\$?\s*$/, "");
@@ -631,25 +702,37 @@ class PRDC_JSLAB_LIB_CONVERSION {
     s = s.replace(/\\[,\s!;:]/g, " "); // \, \; \: \! etc -> space
     s = s.replace(/\s+/g, " ").trim();
 
+    // Match braces once per pass, including balanced groups inside incomplete ones.
+    function closingBraceLookup(str) {
+      let ends;
+      return open => {
+        if(!ends) {
+          ends = new Map();
+          const pending = [];
+          for(let index = 0; index < str.length; index++) {
+            if(str[index] === "{") {
+              pending.push(index);
+            } else if(str[index] === "}" && pending.length) {
+              ends.set(pending.pop(), index);
+            }
+          }
+        }
+        return ends.get(open);
+      };
+    }
+
     // Helper: replace \cmd{...} with balanced braces
     function replaceOneArgCommand(str, cmd, wrapFn) {
+      const closingBrace = closingBraceLookup(str);
+      const prefix = "\\" + cmd + "{";
       let out = "";
       for(let i = 0; i < str.length; i++) {
-        if(str.startsWith("\\" + cmd + "{", i)) {
-          const start = i + cmd.length + 2; // after "\cmd{"
-          let j = start, depth = 1;
-          while(j < str.length && depth > 0) {
-            if(str[j] === "{") {
-              depth++;
-            } else if(str[j] === "}") {
-              depth--;
-            }
-            j++;
-          }
-          if(depth === 0) {
-            const inner = str.slice(start, j - 1);
-            out += wrapFn(inner);
-            i = j - 1;
+        if(str.startsWith(prefix, i)) {
+          const start = i + prefix.length - 1;
+          const end = closingBrace(start);
+          if(end !== undefined) {
+            out += wrapFn(str.slice(start + 1, end));
+            i = end;
             continue;
           }
         }
@@ -660,40 +743,15 @@ class PRDC_JSLAB_LIB_CONVERSION {
 
     // Helper: replace \frac{a}{b} (two args)
     function replaceFrac(str, wrapFn) {
+      const closingBrace = closingBraceLookup(str);
       let out = "";
       for(let i = 0; i < str.length; i++) {
         if(str.startsWith("\\frac{", i)) {
-          const aStart = i + 6;
-          let j = aStart, depth = 1;
-          while(j < str.length && depth > 0) {
-            if(str[j] === "{") {
-              depth++;
-            } else if(str[j] === "}") {
-              depth--;
-            }
-            j++;
-          }
-          if(depth !== 0 || str[j] !== "{") {
-            out += str[i];
-            continue;
-          }
-          const a = str.slice(aStart, j - 1);
-
-          const bStart = j + 1;
-          let k = bStart;
-          depth = 1;
-          while(k < str.length && depth > 0) {
-            if(str[k] === "{") {
-              depth++;
-            } else if(str[k] === "}") {
-              depth--;
-            }
-            k++;
-          }
-          if(depth === 0) {
-            const b = str.slice(bStart, k - 1);
-            out += wrapFn(a, b);
-            i = k - 1;
+          const first_end = closingBrace(i + 5);
+          const second_end = first_end === undefined ? undefined : closingBrace(first_end + 1);
+          if(second_end !== undefined) {
+            out += wrapFn(str.slice(i + 6, first_end), str.slice(first_end + 2, second_end));
+            i = second_end;
             continue;
           }
         }
@@ -753,6 +811,7 @@ class PRDC_JSLAB_LIB_CONVERSION {
 
     // Sup/sub parsing with balanced braces
     function applySubSup(str) {
+      const closingBrace = closingBraceLookup(str);
       let out = "";
       for(let i = 0; i < str.length; i++) {
         const ch = str[i];
@@ -762,22 +821,14 @@ class PRDC_JSLAB_LIB_CONVERSION {
 
           // group: ^{...} or _{...}
           if(str[j] === "{") {
-            j++;
-            let start = j, depth = 1;
-            while(j < str.length && depth > 0) {
-              if(str[j] === "{") {
-                depth++;
-              } else if(str[j] === "}") {
-                depth--;
-              }
-              j++;
-            }
-            if(depth === 0) {
-              const inner = str.slice(start, j - 1);
+            const end = closingBrace(j);
+            if(end !== undefined) {
+              const inner = str.slice(j + 1, end);
               out += `<${tag}>${latexToHtml(inner)}</${tag}>`;
-              i = j - 1;
+              i = end;
               continue;
             }
+            j = str.length;
           }
 
           // single token: ^2 or _n

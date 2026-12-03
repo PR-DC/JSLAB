@@ -5,6 +5,8 @@
  * info@pr-dc.com
  */
 
+const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
+
 /**
  * Class for JSLAB render submodule.
  */
@@ -26,20 +28,7 @@ class PRDC_JSLAB_LIB_RENDER {
    * @returns {Function} The debounced function.
    */
   debounceIn(func, wait) {
-    var timeout;
-    let last_args;
-
-    return function(...args) {
-      var context = this;
-      last_args = args;
-      var later = function() {
-        timeout = null;
-      };
-      if(!timeout) {
-        timeout = setTimeout(later, wait);
-        func.apply(context, last_args);
-      }
-    };
+    return this._debounce(func, wait, true, false);
   }
 
   /**
@@ -49,29 +38,7 @@ class PRDC_JSLAB_LIB_RENDER {
    * @returns {Function} The debounced function.
    */
   debounceInOut(func, wait) {
-    var timeout;
-    var hit = false;
-    let last_args;
-
-    return function(...args) {
-      var context = this;
-      last_args = args;
-      var later = function() {
-        if(hit) {
-          hit = false;
-          func.apply(context, last_args);
-          setTimeout(later, wait);
-        } else {
-          timeout = null;
-        }
-      };
-      if(!timeout) {
-        timeout = setTimeout(later, wait);
-        func.apply(context, last_args);
-      } else {
-        hit = true;
-      }
-    };
+    return this._debounce(func, wait, true, true);
   }
 
   /**
@@ -81,19 +48,122 @@ class PRDC_JSLAB_LIB_RENDER {
    * @returns {Function} The debounced function.
    */
   debounceOut(func, wait) {
-    var timeout;
-    let last_args;
+    return this._debounce(func, wait, false, true);
+  }
 
-    return function(...args) {
-      var context = this;
-      last_args = args;
-      var later = function() {
-        timeout = null;
-        func.apply(context, last_args);
-      };
-      if(!timeout) {
-        timeout = setTimeout(later, wait);
+  /**
+   * Keeps one active draw, one timer and at most one trailing call per render callback.
+   * @param {Function} func Callback to run.
+   * @param {number} wait Cooldown in milliseconds.
+   * @param {boolean} leading Whether to run at the start of a burst.
+   * @param {boolean} trailing Whether to retain the latest call during a burst.
+   * @returns {Function} Callback that can be reused after workspace cleanup.
+   */
+  _debounce(func, wait, leading, trailing) {
+    if(wait > 0x7fffffff) throw new RangeError('Render cooldown exceeds 2147483647 milliseconds.');
+    const { jsl } = this;
+    const { execution, setTimeout: schedule = setTimeout, clearTimeout: cancel = clearTimeout } = jsl.inter || {};
+    let burst;
+
+    const report = async (state, error) => {
+      if(state.generation !== execution?.generation) return;
+      try {
+        const evaluator = jsl.inter?.eval;
+        if(evaluator) await evaluator.reportAsyncError(error);
+        else console.error(error);
+      } catch(report_error) {
+        console.error(report_error);
       }
+    };
+    const invoke = (state, receiver, args, scheduled) => {
+      try {
+        const result = Reflect.apply(func, receiver, args);
+        const completion = PRDC_JSLAB_EXECUTION.callbackCompletion(result, jsl._Promise || Promise);
+        if(completion) {
+          state.running = true;
+          const settled = () => {
+            state.running = false;
+            if(jsl.ready && !jsl.no_stats && state.generation === execution?.generation) {
+              jsl._scheduleActivityWorkspaceRefresh();
+            }
+            try {
+              finish(state);
+            } catch(error) {
+              void report(state, error);
+            }
+          };
+          void completion.then(settled, error => {
+            settled();
+            return report(state, error);
+          });
+        }
+      } catch(error) {
+        if(!scheduled) throw error;
+        void report(state, error);
+      }
+    };
+
+    const release = state => {
+      if(burst !== state) return;
+      burst = undefined;
+      state.args = state.receiver = undefined;
+      state.unregister?.();
+      if(state.timer !== undefined) cancel(state.timer);
+    };
+    const finish = state => {
+      if(burst !== state || state.running || state.timer !== undefined) return;
+      if(state.generation === execution?.generation && state.args) scheduleTick(state);
+      else release(state);
+    };
+    const scheduleTick = state => {
+      try {
+        const timer = schedule(() => {
+          if(burst !== state) return;
+          state.timer = undefined;
+          if(state.running && state.generation === execution?.generation) return;
+          if(state.generation !== execution?.generation || !state.args) {
+            release(state);
+            return;
+          }
+          const { receiver, args } = state;
+          state.args = state.receiver = undefined;
+          // A leading callback keeps its cooldown when trailing user code reenters.
+          if(leading && !scheduleTick(state)) return;
+          invoke(state, receiver, args, true);
+          finish(state);
+        }, wait);
+        if(burst !== state) {
+          if(timer !== undefined) cancel(timer);
+          return false;
+        }
+        state.timer = timer;
+        if(state.generation !== execution?.generation) {
+          release(state);
+          return false;
+        }
+        return true;
+      } catch(error) {
+        release(state);
+        throw error;
+      }
+    };
+    return function(...args) {
+      const generation = execution?.generation;
+      if(burst && burst.generation !== generation) release(burst);
+      if(burst) {
+        if(trailing) {
+          burst.args = args;
+          burst.receiver = this;
+        }
+        return;
+      }
+      const state = burst = { generation };
+      state.unregister = jsl.addForCleanup?.(state, () => release(state));
+      if(!leading) {
+        state.args = args;
+        state.receiver = this;
+      }
+      if(scheduleTick(state) && leading) invoke(state, this, args, false);
     };
   }
 }

@@ -1258,7 +1258,7 @@ From the repository root, start JSLAB with agent access enabled:
 npm start -- --mcp
 \end{lstlisting}
 
-For an installed desktop application, pass \texttt{--mcp} to its executable. Agent access is disabled when this argument is absent. The browser version does not support this desktop bridge.
+For an installed desktop application, pass \texttt{--mcp} to its executable. In an already running desktop session, open \textbf{Settings} and click \textbf{Connect MCP} to share your workspace. Click \textbf{Disconnect MCP} to end sharing while keeping the workspace open. Sharing is off by default and applies only to the current desktop session. The browser version does not support this desktop bridge.
 
 JSLAB creates a session descriptor named \texttt{jslab-mcp-<pid>.json} in the operating system temporary directory. The descriptor contains a random authentication token and the port of a bridge listening exclusively on \texttt{127.0.0.1}. JSLAB removes its descriptor during normal shutdown. Treat the descriptor as a local credential and do not commit or share it.
 
@@ -1409,9 +1409,9 @@ Results contain bounded textual previews rather than a lossless serialization of
 
 The server exposes \texttt{jslab://agent-guide} from \href{../AGENTS.md}{AGENTS.md} and \texttt{jslab://mcp-guide} from this documentation section. Agents should start with session status, consult \texttt{get\_help} for unfamiliar functions, execute small steps, and inspect output and figures before continuing.
 
-Enabling access authorizes code execution with the desktop user's existing JSLAB permissions, including file, process, network and device access. The loopback bridge authenticates each request and rejects browser-origin requests. MCP is an interface to the existing runtime, not an additional execution sandbox. Close the shared session and restart without \texttt{--mcp} to disable access.
+Enabling access authorizes code execution with the desktop user's existing JSLAB permissions, including file, process, network and device access. The loopback bridge authenticates each request and rejects browser-origin requests. MCP is an interface to the existing runtime, not an additional execution sandbox. Use \textbf{Disconnect MCP} in \textbf{Settings} to disable access.
 
-If no session is found, check that JSLAB was started with \texttt{--mcp} under the same user and temporary-directory environment as the adapter. If multiple sessions are found, select one explicitly. If a selected session has exited, restart JSLAB and update its PID or descriptor path. Stale descriptors from crashes are ignored during automatic discovery.
+If no session is found, check that MCP sharing is enabled and that JSLAB uses the same user and temporary-directory environment as the adapter. If multiple sessions are found, select one explicitly. If a selected session has exited, restart JSLAB and update its PID or descriptor path. Stale descriptors from crashes are ignored during automatic discovery.
 
 
 
@@ -1611,6 +1611,8 @@ If no session is found, check that JSLAB was started with \texttt{--mcp} under t
   \item \texttt{force\_run} \texttt{<Boolean>}: If true, forces the script to run even if stop conditions are met.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Runs a script from a specified path, optionally focusing on specific lines and controlling output visibility.
 
 \vspace{5mm}
@@ -1625,6 +1627,8 @@ If no session is found, check that JSLAB was started with \texttt{--mcp} under t
 \noindent \codeBlock{\texttt{clearStorage()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Clears the application's local storage.
 
 \vspace{5mm}
@@ -1636,6 +1640,8 @@ If no session is found, check that JSLAB was started with \texttt{--mcp} under t
   \item \texttt{new\_path} \texttt{<string>}: The path to save.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Saves a path to the application's list of saved paths.
 
 \vspace{5mm}
@@ -1646,6 +1652,8 @@ If no session is found, check that JSLAB was started with \texttt{--mcp} under t
 \begin{itemize}
   \item \texttt{saved\_path} \texttt{<string>}: The path to remove.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Removes a previously saved path from the application's list of saved paths.
 
@@ -1764,12 +1772,13 @@ Compatible with MATLAB \textasciigrave{}isfolder\textasciigrave{}.
 Supports typed queries: \textasciigrave{}'var'\textasciigrave{}, \textasciigrave{}'file'\textasciigrave{}, \textasciigrave{}'dir'|'folder'\textasciigrave{}, \textasciigrave{}'builtin'\textasciigrave{}.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{which(name)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{which(name, option)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{name} \texttt{<string>}: File/module name.
+  \item \texttt{option} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<string>}: Resolved absolute path, or false if not found.
@@ -1814,6 +1823,8 @@ Compatible with MATLAB/Octave \textasciigrave{}whos\textasciigrave{}.
   \item \texttt{new\_path} \texttt{<string>}: The new path to set as the current working directory.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Changes the current working directory to the specified path.
 
 \vspace{5mm}
@@ -1828,11 +1839,15 @@ Compatible with MATLAB/Octave \textasciigrave{}whos\textasciigrave{}.
 \noindent \codeBlock{\texttt{updateWorkspace()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Updates the workspace display based on the current state.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{updateFileBrowser()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Updates the file browser display based on the current state.
 
@@ -1860,6 +1875,8 @@ and \textasciigrave{}diary('<file>')\textasciigrave{} enables logging to the spe
   \item \texttt{msg} \texttt{<string>}: The error message to display.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Displays an error message.
 
 \vspace{5mm}
@@ -1870,6 +1887,8 @@ and \textasciigrave{}diary('<file>')\textasciigrave{} enables logging to the spe
 \begin{itemize}
   \item \texttt{msg} \texttt{<string>}: The message to display.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Displays a general message.
 
@@ -1882,6 +1901,8 @@ and \textasciigrave{}diary('<file>')\textasciigrave{} enables logging to the spe
   \item \texttt{msg} \texttt{<string>}: The message to display.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Displays a general message with monospaced font.
 
 \vspace{5mm}
@@ -1892,6 +1913,8 @@ and \textasciigrave{}diary('<file>')\textasciigrave{} enables logging to the spe
 \begin{itemize}
   \item \texttt{msg} \texttt{<string>}: The warning message to display.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Displays a warning message.
 
@@ -1904,11 +1927,15 @@ and \textasciigrave{}diary('<file>')\textasciigrave{} enables logging to the spe
   \item \texttt{filepath} \texttt{<string>}: Path to the file to be opened in the editor.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Opens a specified file in an editor or opens the editor to a default or previously specified file.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{assistant()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Opens the Assistant chat window.
 
@@ -1922,7 +1949,7 @@ and \textasciigrave{}diary('<file>')\textasciigrave{} enables logging to the spe
   \item \texttt{options} \texttt{<Object>}: Parameters, simulation settings, run and animation options.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Simulate operation result.
+\noindent \textbf{Returns:} \texttt{<Promise.<(Object|false)>>}: Simulate operation result or false after workspace cancellation.
 
 \noindent Opens the Simulate window and optionally loads a .jslmo project or imports a .mo file.
 
@@ -1964,6 +1991,8 @@ and \textasciigrave{}diary('<file>')\textasciigrave{} enables logging to the spe
 \begin{itemize}
   \item \texttt{filename} \texttt{<string>}: Name of the example file to open.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Opens a specified example script in the editor window.
 
@@ -2048,6 +2077,8 @@ and \textasciigrave{}diary('<file>')\textasciigrave{} enables logging to the spe
   \item \texttt{args} \texttt{<string>}: Variables to save. If omitted or 'all', saves all workspace variables.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Saves specified variables to a file using workspace serializer.
 
 \vspace{5mm}
@@ -2058,6 +2089,8 @@ and \textasciigrave{}diary('<file>')\textasciigrave{} enables logging to the spe
 \begin{itemize}
   \item \texttt{args} \texttt{<*>}: A single filename or a scope and filename to specify where to load the variables.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}:
 
 \noindent Loads variables from a specified file into the specified scope or the default script context.
 Supports current JSLAB workspace format and legacy plain JSON object files.
@@ -2076,80 +2109,173 @@ Supports current JSLAB workspace format and legacy plain JSON object files.
 \noindent Retrieves completion suggestions based on the current context and input.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{keys()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{keys(object)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{object} \texttt{<*>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Returns enumerable own property names, matching the DevTools helper.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{values()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{values(object)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{object} \texttt{<*>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Returns enumerable own property values, matching the DevTools helper.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{copy()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{copy(object)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{object} \texttt{<*>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Copies a bounded textual representation to the system clipboard.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{inspect()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{inspect(object)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{object} \texttt{<*>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Displays a value as an expandable console object.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{queryObjects()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{queryObjects(constructor)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{constructor} \texttt{<function>}: Class or constructor function to search for.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array.<Object>>}: Matching workspace objects.
 
 \noindent Finds reachable workspace objects constructed by the supplied class.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{getEventListeners()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{getEventListeners(object)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{object} \texttt{<*>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Returns listeners installed through monitorEvents().
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{monitorEvents()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{monitorEvents(object, [events])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
-\noindent Logs selected EventTarget events until unmonitorEvents() is called.
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{object} \texttt{<EventTarget>}: Event source.
+  \item \texttt{events} \texttt{<string>}: Event types or group names.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<EventTarget>}: The event source.
+
+\noindent Logs selected EventTarget events until unmonitored or the workspace is cleaned up.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{unmonitorEvents()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{unmonitorEvents(object, [events])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{object} \texttt{<EventTarget>}: Event source.
+  \item \texttt{events} \texttt{<string>}: Event types or group names, with all monitored events removed by default.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<EventTarget>}: The event source.
 
 \noindent Stops event logging installed by monitorEvents().
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{dirxml()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{dirxml(object)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{object} \texttt{<*>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Displays XML/HTML markup when available.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{monitor()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{monitor(func)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{func} \texttt{<function>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Logs calls to a function referenced directly by a workspace variable.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{unmonitor()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{unmonitor(func)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{func} \texttt{<function>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Stops call logging installed by monitor().
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{debugFunction()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{debugFunction(func)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{func} \texttt{<function>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Breaks when a workspace function is called; \textasciigrave{}debug\textasciigrave{} remains JSLAB's debug flag.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{undebug()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{undebug(func)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{func} \texttt{<function>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Removes a breakpoint wrapper installed by debugFunction().
 
@@ -2215,7 +2341,7 @@ Supports current JSLAB workspace format and legacy plain JSON object files.
 \noindent \codeBlock{\texttt{checkForUpdate()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
-\noindent \textbf{Returns:} \texttt{<boolean>}: True if there is available update; otherwise, false.
+\noindent \textbf{Returns:} \texttt{<Promise.<(boolean|undefined)>>}: Whether an update exists, or undefined if the check reports an error.
 
 \noindent Checks if there is available update
 
@@ -2228,17 +2354,23 @@ Supports current JSLAB workspace format and legacy plain JSON object files.
   \item \texttt{module} \texttt{<string>}: The module to unrequire.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Unloads a previously required module from the cache.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{resetApp()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Resets app.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{resetSandbox()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Resets the sandbox environment to its initial state.
 
@@ -2260,6 +2392,8 @@ Supports current JSLAB workspace format and legacy plain JSON object files.
   \item \texttt{show\_output} \texttt{<boolean>}: Whether to show output in the command window.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Installs a module located at the specified path.
 
 \vspace{5mm}
@@ -2271,6 +2405,8 @@ Supports current JSLAB workspace format and legacy plain JSON object files.
   \item \texttt{obj} \texttt{<Object>}: The object to be registered for cleanup.
   \item \texttt{fun} \texttt{<function>}: The function to execute during cleanup.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<function>}: Removes the registration after the resource closes.
 
 \noindent Registers an object for cleanup with a specified cleanup function.
 
@@ -2438,6 +2574,8 @@ MATLAB-compatible alias for documentation search.
   \item \texttt{name} \texttt{<string>}: The name of the source to locate.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Opens the source file and navigates to the specified line based on the provided name.
 
 \vspace{5mm}
@@ -2448,6 +2586,8 @@ MATLAB-compatible alias for documentation search.
 \begin{itemize}
   \item \texttt{name} \texttt{<string>}: The name of the function.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Showing graph of function.
 
@@ -2600,8 +2740,8 @@ MATLAB-compatible alias for documentation search.
   \item \texttt{x} \texttt{<Array>}: X coordinates.
   \item \texttt{y} \texttt{<Array>}: Y coordinates.
   \item \texttt{z} \texttt{<Array>}: Data values.
-  \item \texttt{xq} \texttt{<Array>}: Query X coordinates.
-  \item \texttt{yq} \texttt{<Array>}: Query Y coordinates.
+  \item \texttt{xq} \texttt{<Array>}: Query X coordinates in output column order.
+  \item \texttt{yq} \texttt{<Array>}: Query Y coordinates in output row order.
   \item \texttt{method} \texttt{<string>}: Interpolation method.
   \item \texttt{opts\_in} \texttt{<Object>}: Optional settings.
 \end{itemize}
@@ -2674,6 +2814,8 @@ Returns an array of solutions (can be empty or multiple).
   \item \texttt{opts.allowMissing} \texttt{<boolean>}: If true, allow lower fill ratio.
   \item \texttt{opts.minFillIfMissing} \texttt{<number>}: Minimum filled ratio when allowMissing is true.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Finds x values where z(x, y0) == z0 on a rectilinear grid.
 If z is a flat array, the function tries to rebuild a grid automatically.
@@ -3049,7 +3191,7 @@ If \textasciigrave{}A\textasciigrave{} is an array of roots, computes the polyno
 
 \noindent Finds the minimum value in an array of numbers, which can include both real numbers and complex numbers.
 Complex numbers are represented as objects with 'real' and 'imag' properties.
-The comparison follows Octave's rules:
+When complex values are present, the comparison follows Octave's rules:
 1. Compare magnitudes (absolute values) of the numbers.
 2. If magnitudes are equal, compare real parts.
 3. If real parts are equal, compare imaginary parts.
@@ -3067,7 +3209,7 @@ The comparison follows Octave's rules:
 
 \noindent Finds the maximum value in an array of numbers, which can include both real numbers and complex numbers.
 Complex numbers are represented as objects with 'real' and 'imag' properties.
-The comparison follows Octave's rules:
+When complex values are present, the comparison follows Octave's rules:
 1. Compare magnitudes (absolute values) of the numbers.
 2. If magnitudes are equal, compare real parts.
 3. If real parts are equal, compare imaginary parts.
@@ -3193,8 +3335,10 @@ The function receives copied arguments and must not depend on caller closures.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{fn} \texttt{<function>}: A function that returns a boolean value; when false, the loop exits.
+  \item \texttt{fn} \texttt{<function>}: Iteration callback. A truthy result stops the loop. A Promise is awaited before deciding.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Executes a given function in a non-blocking while loop.
 
@@ -3207,6 +3351,8 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{fn} \texttt{<function>}: Function to schedule once.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Handles nbrun.
 
 \vspace{5mm}
@@ -3217,6 +3363,8 @@ The function receives copied arguments and must not depend on caller closures.
 \begin{itemize}
   \item \texttt{fn} \texttt{<function>}: Next callback.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Handles nbnext.
 
@@ -3229,9 +3377,9 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{ms} \texttt{<number>}: Delay in milliseconds.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Promise.<void>>}: Delay.
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}: Resolves when the delay elapses.
 
-\noindent Handles wait mseconds.
+\noindent Waits for a timer and rejects with AbortError if the workspace cancels it.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{waitSeconds(seconds)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -3242,9 +3390,9 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{seconds} \texttt{<number>}: Delay.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Promise.<void>>}: Delay.
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}: Resolves after the delay or rejects with AbortError on workspace cancellation.
 
-\noindent Handles wait seconds.
+\noindent Waits for a delay measured in seconds.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{waitMinutes(minutes)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -3255,9 +3403,9 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{minutes} \texttt{<number>}: Delay.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Promise.<void>>}: Delay.
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}: Resolves after the delay or rejects with AbortError on workspace cancellation.
 
-\noindent Handles wait minutes.
+\noindent Waits for a delay measured in minutes.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{clearIntervalIf(timeout)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -3291,14 +3439,14 @@ The function receives copied arguments and must not depend on caller closures.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{id} \texttt{<number>}: timeout id.
-  \item \texttt{fun} \texttt{<number>}: timeout function.
-  \item \texttt{dt} \texttt{<number>}: timeout dt.
+  \item \texttt{id} \texttt{<number>}: Existing timeout handle.
+  \item \texttt{fun} \texttt{<function>}: Callback to schedule.
+  \item \texttt{dt} \texttt{<number>}: Delay in milliseconds.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<number>}: timeout id.
+\noindent \textbf{Returns:} \texttt{<number>}: New handle if the workspace is still current.
 
-\noindent Reset timeout
+\noindent Replaces a pending timeout with a new one in the current workspace.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{initWorker(path)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -3350,20 +3498,26 @@ The function receives copied arguments and must not depend on caller closures.
 \noindent Retrieves the platform-specific path separator character.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{isAbsolutePath()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{isAbsolutePath([path])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
-\noindent \textbf{Returns:} \texttt{<boolean>}: True if the current path is absolute, false otherwise.
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Path to check, defaulting to the current workspace directory.
+\end{itemize}
 
-\noindent Determines if the current path is absolute.
+\noindent \textbf{Returns:} \texttt{<boolean>}: Whether the path is absolute.
+
+\noindent Checks whether a path is absolute on the current host.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{pathJoin(paths)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{pathJoin(paths, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{paths} \texttt{<string>}: The path segments to join.
+  \item \texttt{args} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<string>}: The combined path.
@@ -3428,12 +3582,12 @@ The function receives copied arguments and must not depend on caller closures.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{path} \texttt{<string>}: The path or sequence of paths to resolve.
+  \item \texttt{path} \texttt{<string>}: Path to resolve.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<string>}: - The resolved absolute path.
 
-\noindent Resolves a sequence of path segments into an absolute path using the environment's path resolver.
+\noindent Resolves a path against the current workspace directory.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{pathRelative(from, to)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -3490,13 +3644,14 @@ The function receives copied arguments and must not depend on caller closures.
 \noindent Generates a unique filesystem path by appending a number to the input path if the original path exists.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{getUniqueFilename(path, ext)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{getUniqueFilename(path, ext, filename)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{path} \texttt{<string>}: The original file path.
   \item \texttt{ext} \texttt{<string>}: The original file extension.
+  \item \texttt{filename} \texttt{<string>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<string>}: A unique folder path.
@@ -3575,16 +3730,16 @@ The function receives copied arguments and must not depend on caller closures.
 \noindent Returns media source id for a specified window in the renderer process.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{startWindowVideoRecording(wid, opts)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{startWindowVideoRecording(wid, [opts])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{wid} \texttt{<string>}: The window ID.
-  \item \texttt{opts} \texttt{<Object>}: Optional settings.
+  \item \texttt{opts} \texttt{<Object>}: Recording options.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Object>}: - Returns recorder object if there is window; otherwise, false.
+\noindent \textbf{Returns:} \texttt{<Promise.<(MediaRecorder|false)>>}: Recorder or false if the window is unavailable or startup is cancelled.
 
 \noindent Starts video recording of the window.
 
@@ -3597,6 +3752,8 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{wid} \texttt{<number>}: Identifier for the window to close.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Closes the specified window.
 
 \vspace{5mm}
@@ -3607,6 +3764,8 @@ The function receives copied arguments and must not depend on caller closures.
 \begin{itemize}
   \item \texttt{wid} \texttt{<number>}: Identifier for the window to close.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Closes the specified window.
 
@@ -3818,7 +3977,7 @@ The function receives copied arguments and must not depend on caller closures.
 \noindent Sets the fullscreen state of the specified window.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{setWindowTitle(wid, left, top)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{setWindowTitle(wid, left, top, title)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -3826,6 +3985,7 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{wid} \texttt{<number>}: The ID of the window.
   \item \texttt{left} \texttt{<number>}: The new left position of the window.
   \item \texttt{top} \texttt{<number>}: The new top position of the window.
+  \item \texttt{title} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<boolean>}: - Returns false if the window ID is invalid.
@@ -3873,20 +4033,36 @@ The function receives copied arguments and must not depend on caller closures.
 \noindent Prints window to PDF format.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{openDocumentation()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{openDocumentation(query)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{query} \texttt{<string>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Opens window with documentation
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{openDoc()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{openDoc(query)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{query} \texttt{<string>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Opens window with documentation
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{openDiscourse()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Opens window with discourse
 
@@ -3972,17 +4148,17 @@ The function receives copied arguments and must not depend on caller closures.
 \noindent Current active figure ID.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{figure(id)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{figure([fid])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{id} \texttt{<Number>}: Identifier for the figure.
+  \item \texttt{fid} \texttt{<number>}: Figure identifier.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Number>}: The identifier of the opened or updated figure.
 
-\noindent Opens or updates a figure with specified options.
+\noindent Opens or focuses a figure, using an available identifier when omitted.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{getFigure(fid)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -4181,16 +4357,16 @@ The function receives copied arguments and must not depend on caller closures.
 \noindent Retrieves the media source id of a specified figure.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{startFigureVideoRecording(fid, opts)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{startFigureVideoRecording(fid, [opts])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{fid} \texttt{<number>}: The ID of the figure.
-  \item \texttt{opts} \texttt{<Object>}: Optional settings.
+  \item \texttt{opts} \texttt{<Object>}: Recording options.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Object>}: - Returns recorder object or false if the figure ID is invalid.
+\noindent \textbf{Returns:} \texttt{<Promise.<(MediaRecorder|false)>>}: Recorder startup result, or false if the figure ID is invalid.
 
 \noindent Starts video recording of a specified figure.
 
@@ -4217,6 +4393,8 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{type} \texttt{<string>}: The type of object to close ('figure' or 'window').
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Closes a figure or window by its identifier.
 
 \vspace{5mm}
@@ -4228,29 +4406,36 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{fid} \texttt{<String>}: The figure identifier.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
+
 \noindent Opens a dialog for saving a figure in various formats.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{saveFigure(fid, figure\_path, size)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{saveFigure(fid, figure\_target, [size])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{fid} \texttt{<String>}: The figure identifier.
-  \item \texttt{figure\_path} \texttt{<String>}: The path where the figure should be saved.
-  \item \texttt{size} \texttt{<Array>}: Optional dimensions [width, height] to use if saving as a PDF.
+  \item \texttt{figure\_target} \texttt{<string>}: Export path or save-dialog target.
+  \item \texttt{size} \texttt{<Array>}: Optional PDF dimensions as width and height.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Saves a figure to a specified path in various formats.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{legend(label)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{legend(label, state)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{label} \texttt{<String>}: The label for the x-axis.
+  \item \texttt{state} \texttt{<*>}:
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the label for the x-axis of the active figure.
 
@@ -4263,6 +4448,8 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{label} \texttt{<String>}: The label for the x-axis.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets the label for the x-axis of the active figure.
 
 \vspace{5mm}
@@ -4273,6 +4460,8 @@ The function receives copied arguments and must not depend on caller closures.
 \begin{itemize}
   \item \texttt{label} \texttt{<String>}: The label for the y-axis.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the label for the y-axis of the active figure.
 
@@ -4285,6 +4474,8 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{label} \texttt{<String>}: The label for the z-axis.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets the label for the z-axis of the active figure.
 
 \vspace{5mm}
@@ -4295,6 +4486,8 @@ The function receives copied arguments and must not depend on caller closures.
 \begin{itemize}
   \item \texttt{label} \texttt{<String>}: The title text.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the title of the active figure.
 
@@ -4307,6 +4500,8 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{lim} \texttt{<String>}: x limits.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets the xlim of the active figure.
 
 \vspace{5mm}
@@ -4318,6 +4513,8 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{lim} \texttt{<String>}: y limits.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets the ylim of the active figure.
 
 \vspace{5mm}
@@ -4328,6 +4525,8 @@ The function receives copied arguments and must not depend on caller closures.
 \begin{itemize}
   \item \texttt{lim} \texttt{<String>}: z limits.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the zlim of the active figure.
 
@@ -4341,6 +4540,8 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{elevation} \texttt{<number>}: The elevation angle.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Adjusts the view based on azimuth and elevation angles.
 
 \vspace{5mm}
@@ -4351,6 +4552,8 @@ The function receives copied arguments and must not depend on caller closures.
 \begin{itemize}
   \item \texttt{factor} \texttt{<number>}: The zoom factor.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Adjusts the zoom based on zoom factor.
 
@@ -4363,6 +4566,8 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{style} \texttt{<Object>}: The style configuration to apply to the axis.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Applies the specified style to the active figure's plot axis.
 
 \vspace{5mm}
@@ -4374,6 +4579,8 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{filename} \texttt{<String>}: The name of the file where the figure should be printed.
   \item \texttt{options} \texttt{<Object>}: Printing options.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Prints the currently active figure to a file.
 
@@ -4401,6 +4608,8 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{N} \texttt{<number>}: The data length or index for updating the plot.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Updates plot data by delegating to the \textasciigrave{}update\textasciigrave{} method.
 
 \vspace{5mm}
@@ -4412,11 +4621,15 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{data} \texttt{<Object>}: Trace update object(s) to apply to the active plot.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Updates plot data by id by delegating to the \textasciigrave{}updateById\textasciigrave{} method.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{hideFigureMenu()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Hides figure menu.
 
@@ -4424,19 +4637,21 @@ The function receives copied arguments and must not depend on caller closures.
 \noindent \codeBlock{\texttt{showFigureMenu()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Shows figure menu.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{loadJsonFigure(file\_path, id)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{loadJsonFigure(fid, [file\_path])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{file\_path} \texttt{<String>}: Absolute or relative path to the JSON file of figure.
-  \item \texttt{id} \texttt{<Number>}: Identifier for the figure.
+  \item \texttt{fid} \texttt{<number>}: Identifier for the figure.
+  \item \texttt{file\_path} \texttt{<string>}: Absolute or relative path to the JSON file.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Number>}: The identifier of the opened or updated figure.
+\noindent \textbf{Returns:} \texttt{<Promise.<(number|false)>>}: Figure identifier or cancellation.
 
 \noindent Loads figure from JSON file
 
@@ -4470,12 +4685,12 @@ The function receives copied arguments and must not depend on caller closures.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{tic} \texttt{<number>}: The start time in milliseconds from which to calculate elapsed time. If omitted, uses the last time recorded by \textasciigrave{}tic()\textasciigrave{}.
+  \item \texttt{tic} \texttt{<number>}: Start timestamp in seconds.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<number>}: The elapsed time in seconds.
 
-\noindent Calculates the wall-clock time elapsed since a specified start time or the last call to \textasciigrave{}tic()\textasciigrave{}, in seconds.
+\noindent Calculates elapsed time since a specified timestamp or the last read of \textasciigrave{}tic\textasciigrave{}.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{tocms([tic])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -4483,12 +4698,12 @@ The function receives copied arguments and must not depend on caller closures.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{tic} \texttt{<number>}: The start time in milliseconds from which to calculate elapsed time. If omitted, uses the last time recorded by \textasciigrave{}tic()\textasciigrave{}.
+  \item \texttt{tic} \texttt{<number>}: Start timestamp in seconds.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<number>}: The elapsed time in milliseconds.
 
-\noindent Calculates the wall-clock time elapsed since a specified start time or the last call to \textasciigrave{}tic()\textasciigrave{}, in seconds.
+\noindent Calculates elapsed time since a specified timestamp or the last read of \textasciigrave{}tic\textasciigrave{}.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{getTimestamp()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -4496,7 +4711,7 @@ The function receives copied arguments and must not depend on caller closures.
 
 \noindent \textbf{Returns:} \texttt{<number>}: The current Unix timestamp as an integer.
 
-\noindent Gets the current Unix timestamp adjusted for a specified timezone.
+\noindent Gets the current Unix timestamp in milliseconds.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{getTime()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -4554,6 +4769,8 @@ The function receives copied arguments and must not depend on caller closures.
 \begin{itemize}
   \item \texttt{tz} \texttt{<String>}: The timezone identifier (e.g., "America/New\_York", "Europe/Paris") to be set for all time-related operations.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the timezone to be used for time calculations and formatting. This method allows the application to adjust displayed times according to a specific timezone.
 
@@ -4733,8 +4950,10 @@ The function receives copied arguments and must not depend on caller closures.
 \begin{itemize}
   \item \texttt{A} \texttt{<Array>}: The target array.
   \item \texttt{indices} \texttt{<Array.<number>>}: The indices at which to set values.
-  \item \texttt{B} \texttt{<Array>}: The array of values to set.
+  \item \texttt{B} \texttt{<*>}: An array of values or a single value to assign at every index.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets a subset of array elements based on provided indices.
 
@@ -4745,9 +4964,11 @@ The function receives copied arguments and must not depend on caller closures.
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{A} \texttt{<Array>}: The target array to modify.
-  \item \texttt{b} \texttt{<Array.<boolean>>}: A boolean array indicating which elements to set (true = set, false = skip).
-  \item \texttt{B} \texttt{<Array>}: The array of values to set at the indices determined by \textasciigrave{}b\textasciigrave{}.
+  \item \texttt{b} \texttt{<ArrayLike.<(boolean|number)>>}: A mask selecting elements with nonzero or true values.
+  \item \texttt{B} \texttt{<*>}: An array of values or a single value to assign wherever the mask selects.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets a subset of array elements based on provided boolean indices.
 
@@ -4772,7 +4993,7 @@ The function receives copied arguments and must not depend on caller closures.
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{A} \texttt{<Array>}: The source array.
-  \item \texttt{b} \texttt{<Array.<boolean>>}: A boolean array indicating which elements to retrieve.
+  \item \texttt{b} \texttt{<ArrayLike.<(boolean|number)>>}: A mask selecting elements with nonzero or true values.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Array>}: An array containing the retrieved elements.
@@ -4952,7 +5173,7 @@ The function receives copied arguments and must not depend on caller closures.
 \noindent Creates an n-dimensional array.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{createFilledArray(length, val, [dimensions])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{createFilledArray(length, val, [dimensions], rest)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -4960,6 +5181,7 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{length} \texttt{<number>}: The size of the first dimension.
   \item \texttt{val} \texttt{<*>}: The value to fill the array with.
   \item \texttt{dimensions} \texttt{<number>}: Sizes of subsequent dimensions.
+  \item \texttt{rest} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Array>}: The filled n-dimensional array.
@@ -4976,6 +5198,8 @@ The function receives copied arguments and must not depend on caller closures.
   \item \texttt{A} \texttt{<Array>}: The array to fill.
   \item \texttt{length} \texttt{<number>}: The number of elements to fill.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Fills the array with a specific value.
 
@@ -5046,17 +5270,17 @@ The function receives copied arguments and must not depend on caller closures.
 \noindent Scales an array by a scalar.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{linspace(x1, x2, [N])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{linspace(x1, x2, [rows])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{x1} \texttt{<number>}: The start value.
   \item \texttt{x2} \texttt{<number>}: The end value.
-  \item \texttt{N} \texttt{<number>}: The number of points.
+  \item \texttt{rows} \texttt{<number>}: The number of points.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Array.<number>>}: The linearly spaced vector.
+\noindent \textbf{Returns:} \texttt{<Array.<number>>}: The linearly spaced vector, containing only the end value when one point is requested.
 
 \noindent Creates a linearly spaced vector.
 
@@ -5167,12 +5391,12 @@ The function receives copied arguments and must not depend on caller closures.
 \begin{itemize}
   \item \texttt{x} \texttt{<Array.<number>>}: The first input vector or flat array.
   \item \texttt{y} \texttt{<Array.<number>>}: The second input vector or flat array.
-  \item \texttt{cols} \texttt{<number>}: Optional number of columns to reshape the inputs into matrices.
+  \item \texttt{cols} \texttt{<number>}: Number of columns when the inputs store matrices in column-major order.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<number>}: The resulting dot product, either as a scalar or a matrix.
+\noindent \textbf{Returns:} \texttt{<number>}: The vector dot product, or one dot product per column.
 
-\noindent Calculates the dot product of two vectors or matrices.
+\noindent Calculates the dot product of two vectors or of corresponding matrix columns.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{lZero(e)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -5193,12 +5417,12 @@ The function receives copied arguments and must not depend on caller closures.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{arr} \texttt{<Array.<boolean>>}: The input array of boolean values.
+  \item \texttt{arr} \texttt{<ArrayLike.<(boolean|number)>>}: The mask to read.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Array.<number>>}: An array of indices corresponding to \textasciigrave{}true\textasciigrave{} values in the input array.
+\noindent \textbf{Returns:} \texttt{<Array.<number>>}: The indices with truthy values in the mask.
 
-\noindent Converts a boolean array into an array of indices where the values are \textasciigrave{}true\textasciigrave{}.
+\noindent Converts a boolean or numeric mask into an array of selected indices.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{average(arr)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -5700,8 +5924,8 @@ If multiple operands are arrays, they must be of the same length.
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{A} \texttt{<Array>}: The array to reshape.
-  \item \texttt{rows} \texttt{<number>}: The number of rows in the new shape.
-  \item \texttt{cols} \texttt{<number>}: The number of columns in the new shape.
+  \item \texttt{rows} \texttt{<number>}: Number of rows, or the workspace \textasciigrave{}\_\textasciigrave{} selector to infer it.
+  \item \texttt{cols} \texttt{<number>}: Number of columns, or the workspace \textasciigrave{}\_\textasciigrave{} selector to infer it.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Array>}: The reshaped array.
@@ -5717,7 +5941,7 @@ If multiple operands are arrays, they must be of the same length.
   \item \texttt{A} \texttt{<Array.<number>>}: The array to search.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Array>}: An array containing the max value and its index.
+\noindent \textbf{Returns:} \texttt{<Array>}: The maximum and its first index, or [NaN, -1] if there is no maximum.
 
 \noindent Finds the maximum element in the array and its index, excluding NaN values.
 
@@ -5730,7 +5954,7 @@ If multiple operands are arrays, they must be of the same length.
   \item \texttt{A} \texttt{<Array.<number>>}: The array to search.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Array>}: An array containing the min value and its index.
+\noindent \textbf{Returns:} \texttt{<Array>}: The minimum and its first index, or [NaN, -1] if there is no minimum.
 
 \noindent Finds the minimum element in the array and its index, excluding NaN values.
 
@@ -5745,7 +5969,7 @@ If multiple operands are arrays, they must be of the same length.
 
 \noindent \textbf{Returns:} \texttt{<Array>}: An array containing the sorted values and their original indices.
 
-\noindent Sorts the array in ascending order with indices, excluding NaN values.
+\noindent Sorts the array in ascending order with indices, placing NaN values last.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{weightedSum(ret, w1, v1, w2, v2)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -5759,6 +5983,8 @@ If multiple operands are arrays, they must be of the same length.
   \item \texttt{w2} \texttt{<number>}: Weight for the second vector.
   \item \texttt{v2} \texttt{<Array.<number>>}: The second vector.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Computes the weighted sum of two vectors and stores the result in the \textasciigrave{}ret\textasciigrave{} array.
 
@@ -5988,19 +6214,19 @@ If multiple operands are arrays, they must be of the same length.
 \noindent Calculates the gradient color between two colors based on a percentage.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{rgb2hex(r, g, b)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{rgb2hex(r, [g], [b])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{r} \texttt{<number>}: The red color value (0-255).
-  \item \texttt{g} \texttt{<number>}: The green color value (0-255).
-  \item \texttt{b} \texttt{<number>}: The blue color value (0-255).
+  \item \texttt{r} \texttt{<number>}: Red channel or RGB triplet.
+  \item \texttt{g} \texttt{<number>}: Green channel.
+  \item \texttt{b} \texttt{<number>}: Blue channel.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Array.<number>>}: The HEX representation of the color.
+\noindent \textbf{Returns:} \texttt{<string>}: Hexadecimal color code.
 
-\noindent Converts RGB color values to HEX.
+\noindent Converts an RGB triplet to hex. When all channels are at most 1, the triplet uses normalized channels.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{rgbToHsl(r, g, b)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -6057,6 +6283,8 @@ If multiple operands are arrays, they must be of the same length.
 \begin{itemize}
   \item \texttt{msg} \texttt{<string>}: The text message to be spoken.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Converts text to speech using the Web Speech API.
 
@@ -6207,9 +6435,9 @@ If multiple operands are arrays, they must be of the same length.
   \item \texttt{part2} \texttt{<number>}: The second uint8 value.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<number>}: The combined int16 value.
+\noindent \textbf{Returns:} \texttt{<number>}: Signed value, or NaN if a byte is missing.
 
-\noindent Combines two uint8 values into an int16 value.
+\noindent Decodes a big-endian signed 16-bit field.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{uint8sToInt32(part1, part2, part3, part4)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -6223,9 +6451,9 @@ If multiple operands are arrays, they must be of the same length.
   \item \texttt{part4} \texttt{<number>}: The fourth uint8 value.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<number>}: The combined int32 value.
+\noindent \textbf{Returns:} \texttt{<number>}: Signed value, or NaN if a byte is missing.
 
-\noindent Combines four uint8 values into an int32 value.
+\noindent Decodes a big-endian signed 32-bit field.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{uint8sToFloat(part1, part2, part3, part4)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -6239,9 +6467,9 @@ If multiple operands are arrays, they must be of the same length.
   \item \texttt{part4} \texttt{<number>}: The fourth uint8 value.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<number>}: The floating-point number.
+\noindent \textbf{Returns:} \texttt{<number>}: Floating-point value, or NaN if a byte is missing.
 
-\noindent Converts four uint8 values into a floating-point number.
+\noindent Decodes a little-endian IEEE 754 single-precision field.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{uint16ToInt16(num)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -6280,7 +6508,7 @@ If multiple operands are arrays, they must be of the same length.
 
 \noindent \textbf{Returns:} \texttt{<string>}: The time string.
 
-\noindent Converts milliseconds to a time string in mm:ss format.
+\noindent Formats a finite duration as minutes and seconds, with a leading minus sign when needed.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{dec2bin(x)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -6403,7 +6631,7 @@ If multiple operands are arrays, they must be of the same length.
   \item \texttt{val} \texttt{<*>}: The property value to match.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<number>}: The enumeration key as a number, or the index if not found.
+\noindent \textbf{Returns:} \texttt{<number>}: The numeric key of the first match, or -1 if no match exists.
 
 \noindent Retrieves the enumeration value based on a property match.
 
@@ -6436,12 +6664,13 @@ If multiple operands are arrays, they must be of the same length.
 \noindent Converts an array of numbers to a string of hexadecimal values, optionally prefixed with "0x".
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{arrayToASCII(array)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{arrayToASCII(array, A)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{array} \texttt{<Array.<number>>}: The array of numbers to convert.
+  \item \texttt{A} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<string>}: The ASCII string representation of the array.
@@ -6500,7 +6729,7 @@ If multiple operands are arrays, they must be of the same length.
 
 \noindent \textbf{Returns:} \texttt{<boolean>}: True if the value has been updated; false otherwise.
 
-\noindent Checks if a value has been updated and updates the last value if it has.
+\noindent Stores a changed value and treats repeated NaN samples as unchanged.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{resetValue(data)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -6510,6 +6739,8 @@ If multiple operands are arrays, they must be of the same length.
 \begin{itemize}
   \item \texttt{data} \texttt{<Object>}: The object whose value and last value properties will be reset.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Resets the value and last value properties of an object.
 
@@ -6537,12 +6768,12 @@ If multiple operands are arrays, they must be of the same length.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{file\_path\_in} \texttt{<string>}: Relative path from the application's base path to the file.
+  \item \texttt{file\_path\_in} \texttt{<string>}: Absolute path, workspace-relative path or application-relative path.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<string>}: A blob URL representing the file's data.
+\noindent \textbf{Returns:} \texttt{<string>}: Blob URL, or false if the file could not be read.
 
-\noindent Converts file data from a given path to a blob URL.
+\noindent Creates a blob URL for a file and releases it when the workspace is cleared.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{trbl2xy(cont\_width, cont\_height, width, height, top, right, bottom, left)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -6620,6 +6851,8 @@ Each key in the object represents a column in the CSV. This function handles une
   \item \texttt{width} \texttt{<number>}: Canvas width.
   \item \texttt{height} \texttt{<number>}: Canvas height.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Reads and draws an audio sample in the realm that owns the analyser and canvas.
 
@@ -6725,6 +6958,8 @@ Each key in the object represents a column in the CSV. This function handles une
   \item \texttt{callback} \texttt{<function>}: The function to execute when a gamepad connects.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Registers a callback function to be called when a gamepad is connected.
 
 \vspace{5mm}
@@ -6735,6 +6970,8 @@ Each key in the object represents a column in the CSV. This function handles une
 \begin{itemize}
   \item \texttt{callback} \texttt{<function>}: The function to execute when a gamepad disconnects.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Registers a callback function to be called when a gamepad is disconnected.
 
@@ -6785,7 +7022,7 @@ Each key in the object represents a column in the CSV. This function handles une
   \item \texttt{device\_id} \texttt{<string>}: The unique identifier of the webcam device to use.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Promise.<WebcamResult>>}: An object containing the window instance, video element, and media stream.
+\noindent \textbf{Returns:} \texttt{<Promise.<(WebcamResult|false)>>}: Preview resources, or false if startup was stopped.
 
 \noindent Opens a new window to display the webcam feed from the specified device.
 
@@ -6799,6 +7036,8 @@ Each key in the object represents a column in the CSV. This function handles une
   \item \texttt{frameCallback} \texttt{<function>}: Callback invoked with each frame's image data buffer.
   \item \texttt{editCallback} \texttt{<function>}: Optional callback to edit each frame before processing.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Initiates webcam video capture.
 
@@ -6814,9 +7053,9 @@ Each key in the object represents a column in the CSV. This function handles une
 \noindent \codeBlock{\texttt{showDesktopSources()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
-\noindent \textbf{Returns:} \texttt{<void>}:
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}: Completion of discovery and display.
 
-\noindent Displays the available desktop sources by generating and injecting HTML elements for each source.
+\noindent Displays desktop source previews without blocking the workspace during discovery.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{desktopCapture(opts, frameCallback, [editCallback])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -6828,6 +7067,8 @@ Each key in the object represents a column in the CSV. This function handles une
   \item \texttt{frameCallback} \texttt{<function>}: Callback invoked with each frame's image data buffer.
   \item \texttt{editCallback} \texttt{<function>}: Optional callback to edit each frame before processing.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<(Object|false)>>}: Capture controls or false if startup was stopped.
 
 \noindent Initiates desktop screen capture.
 
@@ -6844,7 +7085,7 @@ Each key in the object represents a column in the CSV. This function handles une
   \item \texttt{editCallback} \texttt{<function>}: Optional callback to edit each frame before processing.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Object>}: An object containing control functions and resources for the capture session.
+\noindent \textbf{Returns:} \texttt{<Promise.<(Object|false)>>}: Capture controls and resources, or false if startup was stopped.
 
 \noindent Captures media frames based on the provided options.
 
@@ -6857,7 +7098,7 @@ Each key in the object represents a column in the CSV. This function handles une
   \item \texttt{device\_id} \texttt{<string>}: The camera device ID.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Promise.<Array.<Object>>>}: Supported resolutions.
+\noindent \textbf{Returns:} \texttt{<Promise.<Array.<Object>>>}: Supported resolutions found before the scan completed or stopped.
 
 \noindent Gets supported camera resolutions for a specific device.
 
@@ -6871,21 +7112,22 @@ Each key in the object represents a column in the CSV. This function handles une
   \item \texttt{fftSize} \texttt{<number>}: FFT size for analysis.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Object>}: Controls to stop or reset the waveform.
+\noindent \textbf{Returns:} \texttt{<Promise.<(Object|false)>>}: Waveform controls or false if startup was stopped.
 
 \noindent Displays an audio waveform on the canvas.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{startVideoRecording(source, [opts])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{startVideoRecording(source, [opts], [startup\_signal])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{source} \texttt{<HTMLCanvasElement>}: Canvas element, webcam deviceId, or desktop sourceId to capture.
   \item \texttt{opts} \texttt{<Object>}: Optional settings: type ('canvas' | 'webcam' | 'desktop'), fps, mimeType, and videoBitsPerSecond.
+  \item \texttt{startup\_signal} \texttt{<AbortSignal>}: Optional source window lifetime during media acquisition.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<MediaRecorder>}: - MediaRecorder that streams the capture and provides a helper to stop and save.
+\noindent \textbf{Returns:} \texttt{<Promise.<(MediaRecorder|false)>>}: Recorder with a stop-and-save helper, or false if startup did not complete.
 
 \noindent Records video from the specified canvas element, webcam deviceId, or desktop sourceId and returns a MediaRecorder augmented with an async stopRecording() that finalizes and saves the file.
 
@@ -6943,14 +7185,14 @@ Each key in the object represents a column in the CSV. This function handles une
 \noindent Checks if there is a USB device connected using a CH340 chip.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{connectSerialPorts(port, [baudrate], [opts])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{connectSerialPorts(port\_path, [baudrate], [opts\_in])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{port} \texttt{<string>}: Port path.
+  \item \texttt{port\_path} \texttt{<string>}: Port path.
   \item \texttt{baudrate} \texttt{<number>}: Baud rate.
-  \item \texttt{opts} \texttt{<object>}: Additional options.
+  \item \texttt{opts\_in} \texttt{<Object>}: Additional serial port options.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<SerialPort>}: The opened SerialPort instance.
@@ -6969,7 +7211,7 @@ Each key in the object represents a column in the CSV. This function handles une
 \noindent \codeBlock{\texttt{chooseSerialOptions()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
-\noindent \textbf{Returns:} \texttt{<Promise.<(string|false)>>}:
+\noindent \textbf{Returns:} \texttt{<Promise.<Array>>}: Selected port and baud rate, or two false values on cancellation.
 
 \noindent Opens a window to choose serial options.
 
@@ -7004,12 +7246,13 @@ Each key in the object represents a column in the CSV. This function handles une
 
 \subsection{file\_system}
 \vspace{5mm}
-\noindent \codeBlock{\texttt{readFile(file\_path)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{readFile(file\_path, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{file\_path} \texttt{<string>}: Path to the file.
+  \item \texttt{args} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Buffer>}: The content of the file or false in case of an error.
@@ -7026,18 +7269,19 @@ Each key in the object represents a column in the CSV. This function handles une
   \item \texttt{range} \texttt{<Array>}: Character range [start, end]
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<string>}: - Extracted substring
+\noindent \textbf{Returns:} \texttt{<string>}: Extracted substring or false if the file could not be read.
 
 \noindent Extract substring from file using range
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{writeFile(file\_path, data)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{writeFile(file\_path, data, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{file\_path} \texttt{<string>}: The path to the file where data will be written.
   \item \texttt{data} \texttt{<Buffer>}: The data to write to the file.
+  \item \texttt{args} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<boolean>}: Returns true if the file was written successfully, false if an error occurred.
@@ -7058,12 +7302,13 @@ Each key in the object represents a column in the CSV. This function handles une
 \noindent Deletes a specified file synchronously.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{readDir(folder)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{readDir(folder, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{folder} \texttt{<string>}: The path to the directory.
+  \item \texttt{args} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Array.<string>>}: An array of filenames or false in case of an error.
@@ -7076,12 +7321,12 @@ Each key in the object represents a column in the CSV. This function handles une
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{file\_path} \texttt{<string>}: The path to the file that should be deleted.
+  \item \texttt{file\_path} \texttt{<string>}: The directory path.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<boolean>}: Returns true if the file was deleted successfully, false if an error occurred.
+\noindent \textbf{Returns:} \texttt{<boolean>}: Whether the removal succeeded.
 
-\noindent Deletes a specified file synchronously.
+\noindent Deletes a directory and its contents synchronously.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{moveFile(source, destination)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -7092,6 +7337,8 @@ Each key in the object represents a column in the CSV. This function handles une
   \item \texttt{source} \texttt{<string>}: The path to the source file.
   \item \texttt{destination} \texttt{<string>}: The path to the destination file.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<boolean>}: Whether the file was moved.
 
 \noindent Moves a file from source to destination.
 
@@ -7105,16 +7352,18 @@ Each key in the object represents a column in the CSV. This function handles une
   \item \texttt{destination} \texttt{<string>}: The path to the destination file.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<boolean>}: Whether the file was copied.
+
 \noindent Copies a file from source to destination.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{filesInFolder(folder, ext)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{filesInFolder(folder, [ext])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{folder} \texttt{<string>}: Path to the folder.
-  \item \texttt{ext} \texttt{<string>}: File extension filter.
+  \item \texttt{ext} \texttt{<string>}: File extension filter. The default lists filenames containing a dot.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Array.<string>>}: Array of file paths matching the extension in the specified folder.
@@ -7130,7 +7379,7 @@ Each key in the object represents a column in the CSV. This function handles une
   \item \texttt{folder} \texttt{<string>}: Path to the folder.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Array.<string>>}: Array of file names.
+\noindent \textbf{Returns:} \texttt{<Array.<string>>}: Array of file names or false when a directory cannot be read.
 
 \noindent Lists all files in a specified folder
 
@@ -7143,22 +7392,22 @@ Each key in the object represents a column in the CSV. This function handles une
   \item \texttt{options} \texttt{<Object>}: Configuration options for the dialog.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<string>}: The selected file path(s) or an empty array if canceled.
+\noindent \textbf{Returns:} \texttt{<string>}: Selected paths or an empty array after cancellation.
 
-\noindent Opens a dialog for the user to choose a file, synchronously.
+\noindent Opens a file picker, using an asynchronous picker when required by the host.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{chooseFolder(options)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{chooseFolder([options\_in])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{options} \texttt{<Object>}: Configuration options for the dialog.
+  \item \texttt{options\_in} \texttt{<Object>}: Picker configuration.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<string>}: The selected folder path(s) or an empty array if canceled.
+\noindent \textbf{Returns:} \texttt{<string>}: Selected paths or an empty array after cancellation.
 
-\noindent Opens a dialog for the user to choose a folder, synchronously.
+\noindent Opens a directory picker, using an asynchronous picker when required by the host.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{getDefaultPath(type)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -7181,6 +7430,8 @@ Each key in the object represents a column in the CSV. This function handles une
 \begin{itemize}
   \item \texttt{filepath} \texttt{<string>}: Path to the folder.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Opens the specified folder in the system's file manager.
 
@@ -7221,6 +7472,8 @@ This method delegates the directory creation task to the environment's makeDirec
   \item \texttt{filepath} \texttt{<string>}: Path to the directory.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Opens the specified directory in the system's file manager. Alias for \textasciigrave{}openFolder\textasciigrave{}.
 
 \vspace{5mm}
@@ -7231,6 +7484,8 @@ This method delegates the directory creation task to the environment's makeDirec
 \begin{itemize}
   \item \texttt{filepath} \texttt{<string>}: Path to the folder.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Shows the specified folder in the system's file manager. Alias for \textasciigrave{}openFolder\textasciigrave{}.
 
@@ -7243,11 +7498,15 @@ This method delegates the directory creation task to the environment's makeDirec
   \item \texttt{filepath} \texttt{<string>}: Path to the directory.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Shows the specified directory in the system's file manager. Alias for \textasciigrave{}openDir\textasciigrave{}.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{openProgramFolder()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Opens the program's root folder in the system's file manager.
 
@@ -7260,6 +7519,8 @@ This method delegates the directory creation task to the environment's makeDirec
   \item \texttt{filepath} \texttt{<string>}: Path to the file.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Shows the specified file in its containing folder within the system's file manager.
 
 \vspace{5mm}
@@ -7271,21 +7532,24 @@ This method delegates the directory creation task to the environment's makeDirec
   \item \texttt{filepath} \texttt{<string>}: Path to the file.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Shows the specified file in its containing directory within the system's file manager. Alias for \textasciigrave{}showFileInFolder\textasciigrave{}.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{readcsv(filePath, delimiter)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{readcsv(filePath, delimiter, [hasHeader])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{filePath} \texttt{<string>}: Path to the CSV file.
   \item \texttt{delimiter} \texttt{<string>}: Delimiter used in the CSV file (e.g., ',', ';', '\textbackslash\{\}t').
+  \item \texttt{hasHeader} \texttt{<boolean>}:
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Array.<Object>>}: - Parsed CSV data as an array of objects.
+\noindent \textbf{Returns:} \texttt{<Array.<(Object|Array.<string>)>>}: Parsed rows or false if the file could not be read.
 
-\noindent Reads a CSV file and returns a promise that resolves with the parsed data.
+\noindent Reads a CSV file as trimmed strings, including quoted fields.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{checkFile(file)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -7295,6 +7559,8 @@ This method delegates the directory creation task to the environment's makeDirec
 \begin{itemize}
   \item \texttt{file} \texttt{<string>}: The path to the file to check.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Checks if the specified file exists.
 
@@ -7307,6 +7573,8 @@ This method delegates the directory creation task to the environment's makeDirec
   \item \texttt{file} \texttt{<string>}: The path to the file to check.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Checks if the specified file exists.
 
 \vspace{5mm}
@@ -7318,6 +7586,8 @@ This method delegates the directory creation task to the environment's makeDirec
   \item \texttt{directory} \texttt{<string>}: The path to the directory to check.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Checks if the specified directory exists.
 
 \vspace{5mm}
@@ -7328,6 +7598,8 @@ This method delegates the directory creation task to the environment's makeDirec
 \begin{itemize}
   \item \texttt{directory} \texttt{<string>}: The path to the directory to check.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Checks if the specified directory exists.
 
@@ -7341,6 +7613,8 @@ This method delegates the directory creation task to the environment's makeDirec
   \item \texttt{dest} \texttt{<string>}: The destination directory path.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}: False if the source or target could not be copied.
+
 \noindent Recursively copies a directory from the source path to the destination path.
 
 \vspace{5mm}
@@ -7352,6 +7626,8 @@ This method delegates the directory creation task to the environment's makeDirec
   \item \texttt{src} \texttt{<string>}: The source folder path.
   \item \texttt{dest} \texttt{<string>}: The destination folder path.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Copies a folder from the source path to the destination path.
 
@@ -7365,6 +7641,8 @@ This method delegates the directory creation task to the environment's makeDirec
   \item \texttt{dest} \texttt{<string>}: The destination directory path.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Copies a directory from the source path to the destination path.
 
 \vspace{5mm}
@@ -7377,7 +7655,9 @@ This method delegates the directory creation task to the environment's makeDirec
   \item \texttt{dest} \texttt{<string>}: The destination directory path.
 \end{itemize}
 
-\noindent Copies a 7z archive from the source path to the destination path, extracts it, and removes the archive.
+\noindent \textbf{Returns:} \texttt{<void>}: False if extraction fails.
+
+\noindent Extracts a 7z archive into the destination directory.
 
 
 \subsection{system}
@@ -7411,6 +7691,8 @@ This method delegates the directory creation task to the environment's makeDirec
   \item \texttt{args} \texttt{<*>}: Command arguments.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Executes a system command.
 
 \vspace{5mm}
@@ -7422,10 +7704,12 @@ This method delegates the directory creation task to the environment's makeDirec
   \item \texttt{args} \texttt{<*>}: Command arguments.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Executes a system command.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{spawnTerminal(args, onData, onExit)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{spawnTerminal(args, [onData], [onExit])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -7435,7 +7719,7 @@ This method delegates the directory creation task to the environment's makeDirec
   \item \texttt{onExit} \texttt{<function>}: Callback invoked when the terminal exits.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<PRDC\_JSLAB\_SYSTEM\_TERMINAL>}: Terminal wrapper instance.
+\noindent \textbf{Returns:} \texttt{<PRDC\_JSLAB\_SYSTEM\_TERMINAL>}: Terminal wrapper or false if startup failed.
 
 \noindent Spawns a new PTY-backed terminal session and registers it locally.
 
@@ -7443,7 +7727,7 @@ This method delegates the directory creation task to the environment's makeDirec
 \noindent \codeBlock{\texttt{getTaskList()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
-\noindent \textbf{Returns:} \texttt{<Array>}: An array containing the tasklist output or [false, []] if an error occurred.
+\noindent \textbf{Returns:} \texttt{<string>}: The task list output, or false on failure.
 
 \noindent Retrieves a list of all running tasks on the system.
 
@@ -7467,7 +7751,7 @@ and the second element is an array of process IDs if the program is running.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{pid} \texttt{<number>}: The process ID of the process to kill.
+  \item \texttt{pid} \texttt{<number>}: Positive process ID as an integer or decimal string.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<string>}: The output of the kill command as a string, or false if an error occurred.
@@ -7592,7 +7876,7 @@ and the second element is an array of process IDs if the program is running.
 
 \noindent \textbf{Returns:} \texttt{<boolean>}: True if the latitude and/or longitude values have been updated; false otherwise.
 
-\noindent Checks if the latitude and longitude values have been updated.
+\noindent Checks for changed coordinates, treating repeated NaN values as unchanged.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{latLonAlt2cartesian(lat, lon, alt)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -7628,7 +7912,7 @@ and the second element is an array of process IDs if the program is running.
 \noindent Transforms a local offset (dx, dy, dz) relative to a specified latitude, longitude, and altitude to a new latitude, longitude, and altitude.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{eastNorthUpTransform(position, dx, dy, dz)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{eastNorthUpTransform(position, dx, dy, dz, pos)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -7637,6 +7921,7 @@ and the second element is an array of process IDs if the program is running.
   \item \texttt{dx} \texttt{<number>}: Local x offset in meters.
   \item \texttt{dy} \texttt{<number>}: Local y offset in meters.
   \item \texttt{dz} \texttt{<number>}: Local z offset in meters.
+  \item \texttt{pos} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Object>}: Object containing the transformed latitude, longitude, and altitude.
@@ -7653,7 +7938,7 @@ and the second element is an array of process IDs if the program is running.
   \item \texttt{to\_cartesian} \texttt{<Cesium.Cartesian3>}: The Cartesian coordinates of the target point.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Object>}: An object containing the calculated heading (in radians from North, positive East) and pitch (in radians from the local horizontal, positive Up).
+\noindent \textbf{Returns:} \texttt{<Object>}: Heading in radians from North and pitch in radians above the horizontal. Both are NaN for coincident points.
 
 \noindent Calculates the heading (yaw) and pitch angles from a starting Cartesian point to a target Cartesian point.
 The angles are calculated in the local East-North-Up (ENU) frame of the starting point.
@@ -7770,6 +8055,8 @@ The MSL altitude is first converted to Ellipsoid altitude using the EGM96 geoid 
   \item \texttt{timeout} \texttt{<number>}: The timeout in milliseconds for the ping command.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}: Whether a reply was received before workspace cleanup.
+
 \noindent Executes a ping command to check if an IP address is reachable.
 
 \vspace{5mm}
@@ -7781,6 +8068,8 @@ The MSL altitude is first converted to Ellipsoid altitude using the EGM96 geoid 
   \item \texttt{host} \texttt{<string>}: The IP address or hostname to ping.
   \item \texttt{timeout} \texttt{<number>}: The timeout in milliseconds for the ping command.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<boolean>}: Whether the host sent an echo reply.
 
 \noindent Executes a ping command synchronized to check if an IP address is reachable.
 
@@ -7794,6 +8083,8 @@ The MSL altitude is first converted to Ellipsoid altitude using the EGM96 geoid 
   \item \texttt{min\_port} \texttt{<number>}: The minimum port number in the range.
   \item \texttt{max\_port} \texttt{<number>}: The maximum port number in the range.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<(number|false)>>}: First confirmed unused port, or false when no port can be confirmed.
 
 \noindent Finds the first unused port within a specified range, checking sequentially from \textasciigrave{}port\textasciigrave{} to \textasciigrave{}max\_port\textasciigrave{}.
 
@@ -7827,7 +8118,7 @@ The MSL altitude is first converted to Ellipsoid altitude using the EGM96 geoid 
 \noindent Creates a TCP client for communication with a specified host and port.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{tcpServer(host, port, onConnectCallback)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{tcpServer(host, port, onConnectCallback, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -7835,6 +8126,7 @@ The MSL altitude is first converted to Ellipsoid altitude using the EGM96 geoid 
   \item \texttt{host} \texttt{<string>}: The hostname or IP address.
   \item \texttt{port} \texttt{<number>}: The port number.
   \item \texttt{onConnectCallback} \texttt{<function>}: A callback function that is called when the connection is successfully established.
+  \item \texttt{args} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<PRDC\_JSLAB\_TCP\_SERVER>}: An instance of the TCP server.
@@ -7890,12 +8182,13 @@ The MSL altitude is first converted to Ellipsoid altitude using the EGM96 geoid 
 
 \subsection{format}
 \vspace{5mm}
-\noindent \codeBlock{\texttt{getContentType(filePath)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{getContentType(filePath, file\_path)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{filePath} \texttt{<string>}: The path to the file.
+  \item \texttt{file\_path} \texttt{<string>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<string>}: The corresponding MIME type.
@@ -8154,7 +8447,7 @@ Throws when a duplicate name is found.
 
 \noindent \textbf{Returns:} \texttt{<number>}: Comparison result.
 
-\noindent Compares mixed values for stable sorting.
+\noindent Compares null and undefined first, then numbers and dates, then case-insensitive text.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{buildSortedIndices(length, getter, [direction])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -8264,7 +8557,7 @@ Throws when a duplicate name is found.
 
 \noindent \textbf{Returns:} \texttt{<string>}: Detected delimiter.
 
-\noindent Detects CSV delimiter from the first non-empty line.
+\noindent Detects CSV delimiter from the first non-empty record.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{parseCsvScalar(text, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -8475,7 +8768,7 @@ Throws when a duplicate name is found.
 
 \noindent \textbf{Returns:} \texttt{<number>}: The normalized angle.
 
-\noindent Normalizes an angle to the range of -180 to 180 degrees.
+\noindent Normalizes an angle to the range [-180, 180) degrees.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{normalizeAngle360(angle)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -8488,7 +8781,7 @@ Throws when a duplicate name is found.
 
 \noindent \textbf{Returns:} \texttt{<number>}: The normalized angle.
 
-\noindent Normalizes an angle to the range of 0 to 360 degrees.
+\noindent Normalizes an angle to the range [0, 360) degrees.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{normalizeLat(latitude, precision)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -9119,20 +9412,41 @@ timetable(times, \{ A: colA, B: colB \})
 
 \subsection{geometry}
 \vspace{5mm}
-\noindent \codeBlock{\texttt{spaceSearch()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{spaceSearch(args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{args} \texttt{<*>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<PRDC\_JSLAB\_GEOMETRY\_SPACE\_SEARCH>}:
 
 \noindent Creates an instance of PRDC\_JSLAB\_GEOMETRY\_SPACE\_SEARCH.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{boundaryFollow2D()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{boundaryFollow2D(args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{args} \texttt{<*>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<PRDC\_JSLAB\_GEOMETRY\_BOUNDARY\_FOLLOW\_2D>}:
 
 \noindent Creates an instance of PRDC\_JSLAB\_GEOMETRY\_BOUNDARY\_FOLLOW\_2D.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{boundaryFollow3D()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{boundaryFollow3D(args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{args} \texttt{<*>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<PRDC\_JSLAB\_GEOMETRY\_BOUNDARY\_FOLLOW\_3D>}:
 
 \noindent Creates an instance of PRDC\_JSLAB\_GEOMETRY\_BOUNDARY\_FOLLOW\_3D.
 
@@ -9331,7 +9645,7 @@ P2 - The point in P2i corresponding to the minimal distance.
   \item \texttt{b} \texttt{<Array.<number>>}: The target unit vector.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Array.<Array.<number>>>}: - The resulting rotation matrix.
+\noindent \textbf{Returns:} \texttt{<Array.<number>>}: The rotation matrix in column-major order.
 
 \noindent Generates a rotation matrix to rotate from vector a to vector b.
 
@@ -9414,7 +9728,7 @@ P2 - The point in P2i corresponding to the minimal distance.
 \noindent Creates a rectangular planes in 3D space, oriented by a normal vector [u, v, w].
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{createLines3D(x1i, y1i, z1i, x2i, y2i, z2i)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{createLines3D(x1i, y1i, z1i, x2i, y2i, z2i, opts)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -9425,6 +9739,7 @@ P2 - The point in P2i corresponding to the minimal distance.
   \item \texttt{x2i} \texttt{<Array.<number>>}: X2 coordinates of lines.
   \item \texttt{y2i} \texttt{<Array.<number>>}: Y2 coordinates of lines.
   \item \texttt{z2i} \texttt{<Array.<number>>}: Z2 coordinates of lines.
+  \item \texttt{opts} \texttt{<Object>}: Options for the operation.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Object>}: - lines object.
@@ -9432,7 +9747,7 @@ P2 - The point in P2i corresponding to the minimal distance.
 \noindent Creates a lines in 3D space.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{createPoints3D(xi, yi, zi)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{createPoints3D(xi, yi, zi, opts)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -9440,6 +9755,7 @@ P2 - The point in P2i corresponding to the minimal distance.
   \item \texttt{xi} \texttt{<Array.<number>>}: X coordinates of points.
   \item \texttt{yi} \texttt{<Array.<number>>}: Y coordinates of points.
   \item \texttt{zi} \texttt{<Array.<number>>}: Z coordinates of points.
+  \item \texttt{opts} \texttt{<Object>}: Options for the operation.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Object>}: - points object.
@@ -9447,7 +9763,7 @@ P2 - The point in P2i corresponding to the minimal distance.
 \noindent Creates a points in 3D space.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{createText3D(xi, yi, zi)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{createText3D(xi, yi, zi, texti, dxi, dyi, dzi, opts)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -9455,6 +9771,11 @@ P2 - The point in P2i corresponding to the minimal distance.
   \item \texttt{xi} \texttt{<Array.<number>>}: X coordinates of points.
   \item \texttt{yi} \texttt{<Array.<number>>}: Y coordinates of points.
   \item \texttt{zi} \texttt{<Array.<number>>}: Z coordinates of points.
+  \item \texttt{texti} \texttt{<*>}:
+  \item \texttt{dxi} \texttt{<*>}:
+  \item \texttt{dyi} \texttt{<*>}:
+  \item \texttt{dzi} \texttt{<*>}:
+  \item \texttt{opts} \texttt{<Object>}: Options for the operation.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Object>}: - points object.
@@ -9529,6 +9850,8 @@ P2 - The point in P2i corresponding to the minimal distance.
   \item \texttt{vertices} \texttt{<Array.<Array.<number>>>}: Array of vertex coordinates.
   \item \texttt{faces} \texttt{<Array.<Array.<number>>>}: Array of face indices.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Writes geometry data to an OFF file.
 
@@ -9993,13 +10316,14 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
   \item \texttt{Kp} \texttt{<number>}: Proportional gain.
   \item \texttt{Ki} \texttt{<number>}: Integral gain.
   \item \texttt{Kd} \texttt{<number>}: Derivative gain.
-  \item \texttt{Tf} \texttt{<number>}: Derivative filter time constant. Use a positive value for a proper derivative controller.
+  \item \texttt{Tf} \texttt{<number>}: Derivative filter time constant. A positive value makes a continuous derivative controller proper.
   \item \texttt{Ts} \texttt{<number>}: Sample time of the returned transfer function.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Object>}: Controller transfer function.
 
 \noindent Builds a parallel-form PID with optional first-order derivative roll-off.
+Discrete controllers use backward Euler for integral and derivative terms.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{place(A, B, [poles])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -10117,7 +10441,7 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
 \noindent Minimizes an unconstrained function using a coordinate descent-like Powell algorithm.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{optimNelderMead(f, x0, [parameters], [parameters.maxIterations], [parameters.nonZeroDelta], [parameters.zeroDelta], [parameters.minErrorDelta], [parameters.minTolerance], [parameters.rho], [parameters.chi], [parameters.psi], [parameters.sigma], [parameters.history])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{optimNelderMead(f, x0, [parameters], [parameters.maxIterations], [parameters.nonZeroDelta], [parameters.zeroDelta], [parameters.minErrorDelta], [parameters.minTolerance], [parameters.rho], [parameters.chi], [parameters.psi], [parameters.sigma], [parameters.history], args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -10135,6 +10459,7 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
   \item \texttt{parameters.psi} \texttt{<number>}: Contraction coefficient.
   \item \texttt{parameters.sigma} \texttt{<number>}: Reduction coefficient.
   \item \texttt{parameters.history} \texttt{<Array.<Object>>}: Optional array to store the history of simplex states for analysis.
+  \item \texttt{args} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Object>}: An object containing:
@@ -10144,7 +10469,7 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
 \noindent Performs optimization using the Nelder-Mead algorithm.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{optimConjugateGradient(f, initial, [params], [params.maxIterations], [params.history])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{optimConjugateGradient(f, initial, [params], [params.maxIterations], [params.history], args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -10154,6 +10479,7 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
   \item \texttt{params} \texttt{<Object>}: Optional parameters to control the optimization process.
   \item \texttt{params.maxIterations} \texttt{<number>}: Maximum number of iterations to perform.
   \item \texttt{params.history} \texttt{<Array.<Object>>}: Optional array to store the history of optimization steps for analysis.
+  \item \texttt{args} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Object>}: An object containing:
@@ -10164,7 +10490,7 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
 \noindent Performs optimization using the Conjugate Gradient method.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{optimGradientDescent(f, initial, [params], [params.maxIterations], [params.learnRate], [params.history])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{optimGradientDescent(f, initial, [params], [params.maxIterations], [params.learnRate], [params.history], args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -10175,6 +10501,7 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
   \item \texttt{params.maxIterations} \texttt{<number>}: Maximum number of iterations to perform.
   \item \texttt{params.learnRate} \texttt{<number>}: Learning rate or step size for each iteration.
   \item \texttt{params.history} \texttt{<Array.<Object>>}: Optional array to store the history of optimization steps for analysis.
+  \item \texttt{args} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Object>}: An object containing:
@@ -10185,7 +10512,7 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
 \noindent Performs optimization using the Gradient Descent method.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{optimGradientDescentLineSearch(f, initial, [params], [params.maxIterations], [params.learnRate], [params.c1], [params.c2], [params.history])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{optimGradientDescentLineSearch(f, initial, [params], [params.maxIterations], [params.learnRate], [params.c1], [params.c2], [params.history], args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -10198,6 +10525,7 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
   \item \texttt{params.c1} \texttt{<number>}: Parameter for the Armijo condition in Wolfe Line Search.
   \item \texttt{params.c2} \texttt{<number>}: Parameter for the curvature condition in Wolfe Line Search.
   \item \texttt{params.history} \texttt{<Array.<Object>>}: Optional array to store the history of optimization steps for analysis, including line search details.
+  \item \texttt{args} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Object>}: An object containing:
@@ -10208,7 +10536,7 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
 \noindent Performs optimization using the Gradient Descent method with Wolfe Line Search.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{optimBisect(f, a, b, [parameters], [parameters.maxIterations], [parameters.tolerance])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{optimBisect(f, a, b, [parameters], [parameters.maxIterations], [parameters.tolerance], args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -10219,6 +10547,7 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
   \item \texttt{parameters} \texttt{<Object>}: Optional parameters to control the root-finding process.
   \item \texttt{parameters.maxIterations} \texttt{<number>}: Maximum number of iterations to perform.
   \item \texttt{parameters.tolerance} \texttt{<number>}: Tolerance for convergence. The method stops when the interval width is below this value.
+  \item \texttt{args} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<number>}: The root found within the interval [a, b].
@@ -10226,7 +10555,7 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
 \noindent Performs root finding using the Bisection method.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{fminsearch(f, x0, [parameters], [parameters.maxIterations], [parameters.nonZeroDelta], [parameters.zeroDelta], [parameters.minErrorDelta], [parameters.minTolerance], [parameters.rho], [parameters.chi], [parameters.psi], [parameters.sigma], [parameters.history])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{fminsearch(f, x0, [parameters], [parameters.maxIterations], [parameters.nonZeroDelta], [parameters.zeroDelta], [parameters.minErrorDelta], [parameters.minTolerance], [parameters.rho], [parameters.chi], [parameters.psi], [parameters.sigma], [parameters.history], args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -10244,6 +10573,7 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
   \item \texttt{parameters.psi} \texttt{<number>}: Contraction coefficient.
   \item \texttt{parameters.sigma} \texttt{<number>}: Reduction coefficient.
   \item \texttt{parameters.history} \texttt{<Array.<Object>>}: Optional array to store the history of simplex states for analysis.
+  \item \texttt{args} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Object>}: An object containing:
@@ -10261,7 +10591,7 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
   \item \texttt{func} \texttt{<function>}: The function to minimize. Should accept a single number and return a number.
   \item \texttt{a} \texttt{<number>}: The lower bound of the interval.
   \item \texttt{b} \texttt{<number>}: The upper bound of the interval.
-  \item \texttt{tol} \texttt{<number>}: The tolerance for convergence (optional).
+  \item \texttt{tol} \texttt{<number>}: Absolute tolerance in the units of the search interval.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Object>}: An object containing:
@@ -10271,14 +10601,17 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
 \noindent Finds the minimum of a univariate function within a specified interval using a bracketing method.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{rcmiga(problem, opts)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{rcmiga(problem, opts, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{problem} \texttt{<Object>}: The optimization problem definition.
   \item \texttt{opts} \texttt{<Object>}: Configuration options for the algorithm.
+  \item \texttt{args} \texttt{<*>}:
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<PRDC\_JSLAB\_OPTIM\_RCMIGA>}:
 
 \noindent Creates an instance of PRDC\_JSLAB\_LIB\_OPTIM\_RCMIGA.
 
@@ -10294,7 +10627,7 @@ and the respective angular frequencies. Absent crossover frequencies are NaN.
   \item \texttt{type} \texttt{<String>}: Type of presentation.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Promise.<Window>>}: Resolves to the window context of the opened presentation.
+\noindent \textbf{Returns:} \texttt{<Promise.<(Window|false)>>}: Presentation window context or false if opening was cancelled.
 
 \noindent Opens an existing presentation in a new window and returns its context.
 In the opened presentation, press Ctrl+S to toggle the slide controls.
@@ -10312,7 +10645,7 @@ drag it to move it, and drag any corner to resize it.
   \item \texttt{type} \texttt{<String>}: Type of presentation.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Promise.<Window>>}: Resolves to the window context of the editor window.
+\noindent \textbf{Returns:} \texttt{<Promise.<(Window|false)>>}: Editor window context or false if opening was cancelled.
 
 \noindent Opens the presentation editor for the specified project and returns its context.
 The preview uses the same runtime controls as openPresentation,
@@ -10327,6 +10660,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{file\_path} \texttt{<String>}: Absolute or relative path to the presentation directory.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Updates generated presentation internal files to the latest JSLAB runtime.
 
 \vspace{5mm}
@@ -10340,6 +10675,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{open\_editor} \texttt{<Boolean>}: If true, automatically opens the new project in the editor.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Creates a new presentation project on disk and optionally opens it in the editor.
 
 \vspace{5mm}
@@ -10350,6 +10687,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \begin{itemize}
   \item \texttt{file\_path} \texttt{<String>}: Path to the presentation directory to be archived.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Packages an existing presentation directory into a ZIP archive beside it.
 
@@ -10362,6 +10701,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{file\_path} \texttt{<String>}: Path to the presentation directory to be archived.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Converts an existing presentation to standalone presentation.
 
 \vspace{5mm}
@@ -10372,6 +10713,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \begin{itemize}
   \item \texttt{file\_path} \texttt{<String>}: Path to the presentation directory.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Restores a standalone-cleaned presentation back to the normal server-backed form.
 
@@ -10384,6 +10727,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{file\_path} \texttt{<String>}: Path to the presentation directory.
   \item \texttt{run\_make\_standalone} \texttt{<Boolean>}: Whether to run makeStandalonePresentation method or not.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Converts an presentation to PDF format.
 
@@ -10399,7 +10744,7 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{opts\_in} \texttt{<Object>}: Extra plotting options
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Promise.<\{extrems: Array.<String>, context: Object\}>>}:
+\noindent \textbf{Returns:} \texttt{<Promise.<(\{extrems: Array.<String>, context: Object\}|false)>>}: The rendered diagram or false if its window closes.
 
 \noindent Plots beam diagrams.
 
@@ -10429,9 +10774,9 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{options.onError} \texttt{<function>}: Callback for frame rendering errors.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Controller with play(), pause(), seek(index), setSpeed(speed), setLoop(loop) and dispose().
+\noindent \textbf{Returns:} \texttt{<Promise.<(Object|false)>>}: Playback controller or false if the figure closed during setup.
 
-\noindent Adds reusable animation controls to an existing figure and renders its first sample.
+\noindent Adds reusable animation controls once the figure and its current plot are ready.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{isVisible(el)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -10482,6 +10827,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{fun} \texttt{<function>}: The function to invoke each time the slider emits \textasciigrave{}input\textasciigrave{} or \textasciigrave{}change\textasciigrave{}.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Attaches \textasciigrave{}input\textasciigrave{} and \textasciigrave{}change\textasciigrave{} listeners to a slider and forwards events to a callback.
 
 \vspace{5mm}
@@ -10494,6 +10841,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{fun} \texttt{<function>}: Callback executed with \textasciigrave{}this\textasciigrave{} bound to the element that triggered the event.
   \item \texttt{validator} \texttt{<function>}: Optional predicate that must return \textasciigrave{}true\textasciigrave{} for the callback to fire.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Fires a callback when an input loses focus or the user presses Enter, with optional delegation.
 
@@ -10508,6 +10857,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{validator} \texttt{<function>}: Optional predicate to approve or reject the change.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Detects actual value changes in an input and invokes a callback after validation.
 
 \vspace{5mm}
@@ -10521,6 +10872,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{validator} \texttt{<function>}: Optional predicate to approve or reject the change.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Like \textasciigrave{}onInputChange\textasciigrave{} but triggers only while the element remains focused (active input).
 
 \vspace{5mm}
@@ -10532,6 +10885,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{el\_or\_sel} \texttt{<string>}: The input element or selector identifying it.
   \item \texttt{val} \texttt{<string>}: The value to assign and remember as the “set” value.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Programmatically sets an input’s value and records it as the baseline for change tracking.
 
@@ -10545,6 +10900,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{val} \texttt{<string>}: The new value to write and store as the baseline.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Updates an input’s value only if it is different from the current content, and records it.
 
 \vspace{5mm}
@@ -10556,6 +10913,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{el\_or\_sel} \texttt{<string>}: The input element or selector identifying it.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Restores an input to the value previously stored with \textasciigrave{}setInputValue\textasciigrave{}.
 
 \vspace{5mm}
@@ -10566,6 +10925,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \begin{itemize}
   \item \texttt{el\_or\_sel} \texttt{<string>}: The input element or selector identifying it.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Adds or removes the \textasciigrave{}changed\textasciigrave{} CSS class based on whether the current value differs from the stored baseline.
 
@@ -10592,6 +10953,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{val} \texttt{<string>}: The value to assign before flashing the warning.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets an input’s value and temporarily applies a \textasciigrave{}warning\textasciigrave{} class for visual feedback.
 
 \vspace{5mm}
@@ -10605,7 +10968,9 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{ms} \texttt{<number>}: The number of milliseconds to keep the class before removal.
 \end{itemize}
 
-\noindent Adds a CSS class to an element for a specified duration, then removes it.
+\noindent \textbf{Returns:} \texttt{<void>}:
+
+\noindent Applies a CSS class temporarily, restarting its timer on repeat calls.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{onResize(el\_or\_sel, cb)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -10619,7 +10984,7 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 
 \noindent \textbf{Returns:} \texttt{<ResizeObserver>}: The observer instance, or \textasciigrave{}undefined\textasciigrave{} if the element is not found.
 
-\noindent Observes an element’s size changes and reports each new \textasciigrave{}contentRect\textasciigrave{} to a callback.
+\noindent Reports element size changes, retaining the latest while an async callback runs.
 
 
 \subsection{Matrix}
@@ -10689,8 +11054,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{rows} \texttt{<number>}: New number of rows.
-  \item \texttt{cols} \texttt{<number>}: New number of columns.
+  \item \texttt{rows} \texttt{<number>}: New number of rows or the workspace inference symbol.
+  \item \texttt{cols} \texttt{<number>}: New number of columns or the workspace inference symbol.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<PRDC\_JSLAB\_MATRIX>}: The reshaped matrix.
@@ -10744,8 +11109,13 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \noindent Computes the trace of the matrix (sum of diagonal elements).
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{norm()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{norm([p])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{p} \texttt{<number>}:
+\end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<number>}: The Frobenius norm.
 
@@ -10956,12 +11326,14 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \noindent Creates a clone of the current matrix.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{index(args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{index(args, rows\_in, cols\_in)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{args} \texttt{<number>}: Row and column indices.
+  \item \texttt{rows\_in} \texttt{<*>}:
+  \item \texttt{cols\_in} \texttt{<*>}:
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Array>}: The selected elements.
@@ -10976,6 +11348,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \begin{itemize}
   \item \texttt{args} \texttt{<*>}: Indices and values to set.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets a subset of the matrix elements.
 
@@ -11307,9 +11681,9 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \noindent \codeBlock{\texttt{toMatrix()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
-\noindent \textbf{Returns:} \texttt{<Object>}: A matrix representation of the vector.
+\noindent \textbf{Returns:} \texttt{<Object>}: A three-row, one-column matrix containing the vector components.
 
-\noindent Converts the vector to a matrix.
+\noindent Converts the vector to a column matrix.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{toColMatrix()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -11369,6 +11743,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \begin{itemize}
   \item \texttt{value} \texttt{<*>}: The new value to assign to the symbolic variable.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the value of the symbolic variable.
 
@@ -11709,12 +12085,13 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \noindent Filled table copy.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{variableTypes([max\_scan\_rows])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{variableTypes([max\_scan\_rows], [max\_variables])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{max\_scan\_rows} \texttt{<number>}: Max rows to inspect per variable.
+  \item \texttt{max\_variables} \texttt{<number>}: Max columns to inspect.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Object.<string, string>>}:
@@ -11754,8 +12131,13 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \noindent Returns summary object.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{getInspectorColumns()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{getInspectorColumns([max\_columns])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{max\_columns} \texttt{<number>}: Maximum visible columns, including row metadata.
+\end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Array.<Object>>}:
 
@@ -11918,20 +12300,17 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \noindent Converts timetable to row objects.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{getInspectorColumns()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{getInspectorColumns([max\_columns])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{max\_columns} \texttt{<number>}: Maximum visible columns, including row metadata.
+\end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Array.<Object>>}:
 
 \noindent Returns inspector column definitions.
-
-\vspace{5mm}
-\noindent \codeBlock{\texttt{getInspectorRows()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
-
-
-\noindent \textbf{Returns:} \texttt{<Array.<Object>>}:
-
-\noindent Returns inspector row payload.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{setCell(row\_index, column\_name, value)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -12224,12 +12603,13 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \noindent Filled table copy.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{variableTypes([max\_scan\_rows])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{variableTypes([max\_scan\_rows], [max\_variables])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{max\_scan\_rows} \texttt{<number>}: Max rows to inspect per variable.
+  \item \texttt{max\_variables} \texttt{<number>}: Max columns to inspect.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Object.<string, string>>}:
@@ -12259,6 +12639,14 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \noindent \textbf{Returns:} \texttt{<Object>}:
 
 \noindent Returns summary object.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{getInspectorRows()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Returns:} \texttt{<Array.<Object>>}:
+
+\noindent Returns inspector row payload.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{getCell(row\_index, column\_name)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -12492,7 +12880,7 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \noindent \codeBlock{\texttt{close()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
-\noindent \textbf{Returns:} \texttt{<Promise>}: - Resolves when the window is closed.
+\noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}: Whether the window closed.
 
 \noindent Closes the current window.
 
@@ -12513,15 +12901,15 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \noindent Returns media source id for this window.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{startVideoRecording(opts)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{startVideoRecording([opts])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{opts} \texttt{<Object>}: Optional settings.
+  \item \texttt{opts} \texttt{<Object>}: Recording options.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Object>}: - Returns recorder object.
+\noindent \textbf{Returns:} \texttt{<Promise.<(MediaRecorder|false)>>}: Recorder or false if the window is unavailable or startup is cancelled.
 
 \noindent Starts video recording of this window.
 
@@ -12534,7 +12922,9 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{script\_path} \texttt{<string>}: The script's URL.
 \end{itemize}
 
-\noindent Appends a script to the document head.
+\noindent \textbf{Returns:} \texttt{<void>}:
+
+\noindent Appends a script to the document head of a ready, open window.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{addLinkStylesheet(stylesheet\_path)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -12545,11 +12935,15 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{stylesheet\_path} \texttt{<string>}: The stylesheet's URL.
 \end{itemize}
 
-\noindent Appends a stylesheet link to the document head.
+\noindent \textbf{Returns:} \texttt{<void>}:
+
+\noindent Appends a stylesheet link to the document head of a ready, open window.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{addUI()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Loads the UI script.
 
@@ -12559,11 +12953,15 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \noindent \codeBlock{\texttt{init()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
+
 \noindent Initializes figure.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{focus()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Brings the figure window to the foreground.
 
@@ -12633,15 +13031,15 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \noindent Retrieves the media source id of the figure.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{startVideoRecording(opts)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{startVideoRecording([opts])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{opts} \texttt{<Object>}: Optional settings.
+  \item \texttt{opts} \texttt{<Object>}: Recording options.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Object>}: - Returns recorder object.
+\noindent \textbf{Returns:} \texttt{<Promise.<(MediaRecorder|false)>>}: Recorder or false if the figure is unavailable or startup is cancelled.
 
 \noindent Starts video recording of the figure.
 
@@ -12657,24 +13055,31 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \noindent \codeBlock{\texttt{hideMenu()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Hides figure menu.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{showMenu()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Shows figure menu.
 
 
 \subsection{Plot}
 \vspace{5mm}
-\noindent \codeBlock{\texttt{legend(label)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{legend(label, state)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{label} \texttt{<String>}: Label text for the x-axis.
+  \item \texttt{state} \texttt{<*>}:
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the label for the x-axis of the plot.
 
@@ -12687,6 +13092,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{label} \texttt{<String>}: Label text for the x-axis.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets the label for the x-axis of the plot.
 
 \vspace{5mm}
@@ -12697,6 +13104,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \begin{itemize}
   \item \texttt{label} \texttt{<String>}: Label text for the y-axis.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the label for the y-axis of the plot.
 
@@ -12709,6 +13118,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{label} \texttt{<String>}: Label text for the z-axis.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets the label for the z-axis of the plot.
 
 \vspace{5mm}
@@ -12719,6 +13130,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \begin{itemize}
   \item \texttt{label} \texttt{<String>}: Title text for the plot.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the title of the plot.
 
@@ -12731,6 +13144,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{lim} \texttt{<String>}: Limits for the x-axis.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets the limits for the x-axis of the plot.
 
 \vspace{5mm}
@@ -12742,6 +13157,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{lim} \texttt{<String>}: Limits for the y-axis.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets the limits for the y-axis of the plot.
 
 \vspace{5mm}
@@ -12752,6 +13169,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \begin{itemize}
   \item \texttt{lim} \texttt{<String>}: Limits for the z-axis.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the limits for the z-axis of the plot.
 
@@ -12765,6 +13184,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{elevation} \texttt{<number>}: The elevation angle.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Adjusts the view based on azimuth and elevation angles.
 
 \vspace{5mm}
@@ -12775,6 +13196,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \begin{itemize}
   \item \texttt{factor} \texttt{<number>}: The zoom factor.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Adjusts the zoom based on factor.
 
@@ -12787,6 +13210,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{style} \texttt{<Object>}: The style configuration to set for the axis.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets the axis style value and updates the plot layout if the plot is ready.
 
 \vspace{5mm}
@@ -12797,6 +13222,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \begin{itemize}
   \item \texttt{data} \texttt{<Array>}: Data for the plot.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<(void|boolean)>>}: Reload completion when drawing has started.
 
 \noindent Sets the plot data from JSON.
 
@@ -12810,7 +13237,9 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{options} \texttt{<Object>}: Options for the print job.
 \end{itemize}
 
-\noindent Adds a print job to the queue and prints it if the system is ready.
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
+
+\noindent Prints the plot after its first draw, unless it is removed while waiting.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{update(traces, N)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -12821,6 +13250,8 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{traces} \texttt{<Object>}: The trace data to be updated in the plot.
   \item \texttt{N} \texttt{<number>}: The data length or index for updating the plot.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Updates plot data by delegating to the \textasciigrave{}updateData\textasciigrave{} method.
 
@@ -12833,47 +13264,60 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
   \item \texttt{data} \texttt{<Object>}: Trace update object(s) addressed by \textasciigrave{}id\textasciigrave{}.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Updates plot data by delegating to the \textasciigrave{}updateDataById\textasciigrave{} method.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{remove()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Removes the plot from the figure, cleaning up any resources associated with it.
 
 
 \subsection{freecad\_link}
 \vspace{5mm}
-\noindent \codeBlock{\texttt{start(exe, options)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{start([exe], [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{exe} \texttt{<string>}: The executable path of FreeCAD.
-  \item \texttt{options} \texttt{<Object>}: Configuration options such as port and host.
+  \item \texttt{exe} \texttt{<string>}: The local FreeCAD executable to start if needed.
+  \item \texttt{options} \texttt{<Object>}: Connection and timeout options.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Starts the FreeCAD application and establishes a TCP connection for remote procedure calls.
 Attempts to start FreeCAD if it's not running and connects to its TCP server.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{findServer()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{findServer([deadline])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{deadline} \texttt{<number>}: Monotonic timestamp at which to stop probing.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Attempts to locate the FreeCAD TCP server within the network, respecting the startup timeout.
 Checks if the TCP server is reachable by sending a 'PING' command.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{send(message, timeout)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{send(message, [timeout])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{message} \texttt{<string>}: The message to send.
-  \item \texttt{timeout} \texttt{<number>}: Timeout in milliseconds to wait for a response.
+  \item \texttt{timeout} \texttt{<number>}: Timeout in milliseconds.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Buffer>}: - The response from the server or false if the request times out.
+\noindent \textbf{Returns:} \texttt{<Promise.<(string|false)>>}: The complete response, or false when the request cannot complete.
 
 \noindent Sends a message to the FreeCAD TCP server and waits for a response.
 Manages the TCP communication by ensuring message integrity and handling timeouts.
@@ -12901,12 +13345,16 @@ Splits the message by '|' and checks for error or data messages.
   \item \texttt{message} \texttt{<string>}: The message received from FreeCAD.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Displays a message from FreeCAD in the JSLAB interface.
 Parses and displays messages specifically tagged as 'MSG' from FreeCAD.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{quit()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Closes the FreeCAD application gracefully.
 Sends a quit command and handles the termination of the TCP connection.
@@ -12921,6 +13369,8 @@ Sends a quit command and handles the termination of the TCP connection.
   \item \texttt{timeout} \texttt{<number>}: Timeout in milliseconds to wait for a response.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Opens a specified file in FreeCAD.
 Sends a command to open a file and handles responses to confirm file access.
 
@@ -12933,6 +13383,8 @@ Sends a command to open a file and handles responses to confirm file access.
   \item \texttt{filePath} \texttt{<string>}: The path of the file to be imported.
   \item \texttt{timeout} \texttt{<number>}: Timeout in milliseconds to wait for a response.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Imports a file into the current FreeCAD document.
 Sends an import command and handles responses to confirm the import operation.
@@ -12947,6 +13399,8 @@ Sends an import command and handles responses to confirm the import operation.
   \item \texttt{timeout} \texttt{<number>}: Timeout in milliseconds to wait for a response.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Creates a new document in FreeCAD, optionally specifying a filename.
 Sends a command to create a new document and handles the document creation response.
 
@@ -12958,6 +13412,8 @@ Sends a command to create a new document and handles the document creation respo
 \begin{itemize}
   \item \texttt{timeout} \texttt{<number>}: Timeout in milliseconds to wait for a response.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Saves the current document in FreeCAD.
 Sends a save command and handles responses to confirm the save operation.
@@ -12972,6 +13428,8 @@ Sends a save command and handles responses to confirm the save operation.
   \item \texttt{timeout} \texttt{<number>}: Timeout in milliseconds to wait for a response.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Saves the current document in FreeCAD under a new filename.
 Sends a save as command and handles responses to confirm the operation.
 
@@ -12983,6 +13441,8 @@ Sends a save as command and handles responses to confirm the operation.
 \begin{itemize}
   \item \texttt{timeout} \texttt{<number>}: Timeout in milliseconds to wait for a response.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Closes the current document in FreeCAD.
 Sends a close command and handles responses to confirm the document closure.
@@ -12996,6 +13456,8 @@ Sends a close command and handles responses to confirm the document closure.
   \item \texttt{command} \texttt{<string>}: The command to be evaluated in FreeCAD.
   \item \texttt{timeout} \texttt{<number>}: Timeout in milliseconds to wait for a response.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Executes a command in FreeCAD and returns the evaluation result.
 Sends an evaluate command with the specified command string.
@@ -13011,6 +13473,8 @@ Sends an evaluate command with the specified command string.
   \item \texttt{timeout} \texttt{<number>}: Timeout in milliseconds to wait for a response.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Runs a script in FreeCAD with optional parameters.
 Sends a script command along with parameters and handles the script execution response.
 
@@ -13023,6 +13487,8 @@ Sends a script command along with parameters and handles the script execution re
   \item \texttt{timeout} \texttt{<number>}: Timeout in milliseconds to wait for a response.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Retrieves the area of the selected object in FreeCAD.
 Sends a measure area command and parses the response to extract the area value.
 
@@ -13034,6 +13500,8 @@ Sends a measure area command and parses the response to extract the area value.
 \begin{itemize}
   \item \texttt{timeout} \texttt{<number>}: Timeout in milliseconds to wait for a response.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Retrieves the volume of the selected object in FreeCAD.
 Sends a measure volume command and parses the response to extract the volume value.
@@ -13048,6 +13516,8 @@ Sends a measure volume command and parses the response to extract the volume val
 \begin{itemize}
   \item \texttt{exe} \texttt{<string>}: Path to the executable to be run, defaults to the OpenModelica compiler if not provided.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Starts the interaction with an external executable by initializing the necessary environment and parameters.
 Launches the executable with the appropriate command-line arguments for interaction via ZMQ.
@@ -13064,8 +13534,7 @@ Waits for a port file to be created to establish the ZMQ communication.
 
 \noindent \textbf{Returns:} \texttt{<Promise.<any>>}: - A promise that resolves with the parsed result of the expression evaluation.
 
-\noindent Sends an expression to be evaluated by the external executable through the ZMQ connection and waits for the result.
-Parses the response using a dedicated expression parser.
+\noindent Sends an expression in request order and parses the compiler's reply.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{ModelicaSystem(filename, modelname, [libraries], [command\_line\_options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -13079,12 +13548,16 @@ Parses the response using a dedicated expression parser.
   \item \texttt{command\_line\_options} \texttt{<string>}: Additional command-line options for the simulation.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}:
+
 \noindent Initializes and configures a Modelica system with the specified parameters and libraries.
 Loads necessary files and prepares the environment for simulation.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{BuildModelicaModel()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}:
 
 \noindent Builds the Modelica model by sending the appropriate build command and parsing the resulting XML file.
 
@@ -13094,11 +13567,13 @@ Loads necessary files and prepares the environment for simulation.
 
 \noindent \textbf{Returns:} \texttt{<string>}: - The path to the working directory.
 
-\noindent Retrieves the working directory used for temporary files and simulations.
+\noindent Retrieves the working directory used for temporary files and simulations until the session closes.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{xmlparse()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<boolean>}:
 
 \noindent Parses the XML file generated by the Modelica compiler to extract simulation parameters and variables.
 
@@ -13110,6 +13585,8 @@ Loads necessary files and prepares the environment for simulation.
 \begin{itemize}
   \item \texttt{scalar} \texttt{<Object>}: The scalar variable to process.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Processes a scalar variable from the XML file and categorizes it based on its properties.
 
@@ -13226,6 +13703,8 @@ Loads necessary files and prepares the environment for simulation.
   \item \texttt{args} \texttt{<string>}: A single parameter assignment (e.g., "param=5") or an array of assignments.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets simulation parameters based on the provided arguments.
 
 \vspace{5mm}
@@ -13236,6 +13715,8 @@ Loads necessary files and prepares the environment for simulation.
 \begin{itemize}
   \item \texttt{args} \texttt{<string>}: A single simulation option assignment (e.g., "stepSize=0.01") or an array of assignments.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets simulation options based on the provided arguments.
 
@@ -13248,6 +13729,8 @@ Loads necessary files and prepares the environment for simulation.
   \item \texttt{args} \texttt{<string>}: A single linearization option assignment or an array of assignments.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets linearization options based on the provided arguments.
 
 \vspace{5mm}
@@ -13259,11 +13742,15 @@ Loads necessary files and prepares the environment for simulation.
   \item \texttt{args} \texttt{<string>}: A single input assignment (e.g., "input1=10") or an array of assignments.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets input variables based on the provided arguments.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{createcsvData()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Creates a CSV file containing input data for the simulation.
 
@@ -13276,6 +13763,8 @@ Loads necessary files and prepares the environment for simulation.
   \item \texttt{resultfile} \texttt{<string>}: The name of the result file to generate.
   \item \texttt{sim\_flags} \texttt{<string>}: Additional simulation flags.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Runs the simulation with optional result file and simulation flags.
 
@@ -13357,6 +13846,8 @@ Loads necessary files and prepares the environment for simulation.
   \item \texttt{structname} \texttt{<string>}: The structure name (e.g., 'continuous', 'parameter').
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Creates valid variable names by replacing invalid characters and categorizes them based on the structure name.
 
 \vspace{5mm}
@@ -13377,8 +13868,10 @@ Handles various formats including single and nested lists, records, and single e
 \noindent \codeBlock{\texttt{close()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
+
 \noindent Closes the current session safely by cleaning up resources such as temporary files and network connections.
-Terminates any active processes and removes temporary port files.
+Terminates the compiler and removes its temporary port file and build directories.
 
 
 \subsection{excel\_link}
@@ -13407,6 +13900,8 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{visible} \texttt{<boolean>}: Whether the application window is visible.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Starts the spreadsheet application.
 
 \vspace{5mm}
@@ -13417,6 +13912,8 @@ Terminates any active processes and removes temporary port files.
 \begin{itemize}
   \item \texttt{visible} \texttt{<boolean>}: Whether the application window is visible.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Changes the spreadsheet application visibility.
 
@@ -13429,6 +13926,8 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{save} \texttt{<boolean>}: Whether to save changes before closing.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Closes the current spreadsheet.
 
 \vspace{5mm}
@@ -13439,6 +13938,8 @@ Terminates any active processes and removes temporary port files.
 \begin{itemize}
   \item \texttt{save} \texttt{<boolean>}: Whether to save changes before quitting.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Quits the spreadsheet application and closes the link.
 
@@ -13485,6 +13986,8 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{sheet} \texttt{<number>}: One-based sheet index.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Removes a sheet selected by its one-based index.
 
 \vspace{5mm}
@@ -13496,6 +13999,8 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{sheet} \texttt{<number>}: One-based sheet index.
   \item \texttt{name} \texttt{<string>}: New sheet name.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Changes a sheet name.
 
@@ -13510,6 +14015,8 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{row} \texttt{<number>}: One-based row index or indexes.
   \item \texttt{data} \texttt{<*>}: One value, a broadcast value, or one value per cell.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Writes data to one or more spreadsheet cells.
 
@@ -13539,6 +14046,8 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{width} \texttt{<number>}: Width value or values in millimetres.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Changes one or more column widths in millimetres.
 
 \vspace{5mm}
@@ -13552,11 +14061,15 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{height} \texttt{<number>}: Height value or values in millimetres.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Changes one or more row heights in millimetres.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{save()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Saves the current spreadsheet.
 
@@ -13568,6 +14081,8 @@ Terminates any active processes and removes temporary port files.
 \begin{itemize}
   \item \texttt{file\_path} \texttt{<string>}: Absolute or workspace-relative spreadsheet path.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Saves the current spreadsheet to a new file.
 
@@ -13598,6 +14113,8 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{visible} \texttt{<boolean>}: Whether the application window is visible.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Starts the spreadsheet application.
 
 \vspace{5mm}
@@ -13608,6 +14125,8 @@ Terminates any active processes and removes temporary port files.
 \begin{itemize}
   \item \texttt{visible} \texttt{<boolean>}: Whether the application window is visible.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Changes the spreadsheet application visibility.
 
@@ -13620,6 +14139,8 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{save} \texttt{<boolean>}: Whether to save changes before closing.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Closes the current spreadsheet.
 
 \vspace{5mm}
@@ -13630,6 +14151,8 @@ Terminates any active processes and removes temporary port files.
 \begin{itemize}
   \item \texttt{save} \texttt{<boolean>}: Whether to save changes before quitting.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Quits the spreadsheet application and closes the link.
 
@@ -13676,6 +14199,8 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{sheet} \texttt{<number>}: One-based sheet index.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Removes a sheet selected by its one-based index.
 
 \vspace{5mm}
@@ -13687,6 +14212,8 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{sheet} \texttt{<number>}: One-based sheet index.
   \item \texttt{name} \texttt{<string>}: New sheet name.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Changes a sheet name.
 
@@ -13701,6 +14228,8 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{row} \texttt{<number>}: One-based row index or indexes.
   \item \texttt{data} \texttt{<*>}: One value, a broadcast value, or one value per cell.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Writes data to one or more spreadsheet cells.
 
@@ -13730,6 +14259,8 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{width} \texttt{<number>}: Width value or values in millimetres.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Changes one or more column widths in millimetres.
 
 \vspace{5mm}
@@ -13743,11 +14274,15 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{height} \texttt{<number>}: Height value or values in millimetres.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
+
 \noindent Changes one or more row heights in millimetres.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{save()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Saves the current spreadsheet.
 
@@ -13759,6 +14294,8 @@ Terminates any active processes and removes temporary port files.
 \begin{itemize}
   \item \texttt{file\_path} \texttt{<string>}: Absolute or workspace-relative spreadsheet path.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}:
 
 \noindent Saves the current spreadsheet to a new file.
 
@@ -13773,28 +14310,36 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{callback} \texttt{<function>}: The function to be called when an error occurs.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets the callback function to handle error events.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{setKeepAlive([enable], [initialDelay])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{setKeepAlive([enable], [initialDelay], args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{enable} \texttt{<boolean>}: Whether to enable keep-alive.
   \item \texttt{initialDelay} \texttt{<number>}: Delay in milliseconds before the first keep-alive probe is sent.
+  \item \texttt{args} \texttt{<*>}:
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Enables or disables keep-alive functionality on the underlying socket.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{setNoDelay([noDelay])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{setNoDelay([noDelay], args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{noDelay} \texttt{<boolean>}: Whether to disable the Nagle algorithm.
+  \item \texttt{args} \texttt{<*>}:
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Disables the Nagle algorithm, allowing data to be sent immediately.
 
@@ -13805,8 +14350,10 @@ Terminates any active processes and removes temporary port files.
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{timeout} \texttt{<number>}: Timeout in milliseconds.
-  \item \texttt{callback} \texttt{<function>}: Optional callback triggered on timeout.
+  \item \texttt{callback} \texttt{<function>}: Optional one-shot callback. Renewing with the same callback preserves its pending registration.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the socket timeout for inactivity.
 
@@ -13819,20 +14366,23 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{N} \texttt{<number>}: The number of bytes to read. Reads all available bytes if not specified.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Buffer>}: The data read from the buffer.
+\noindent \textbf{Returns:} \texttt{<Array>}: The data read from the buffer.
 
 \noindent Reads a specified number of bytes from the buffer.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{write(data)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{write(data, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{data} \texttt{<Buffer>}: The data to send over the TCP connection.
+  \item \texttt{args} \texttt{<*>}: Optional encoding and completion callback.
 \end{itemize}
 
-\noindent Writes data to the TCP connection if the client is active.
+\noindent \textbf{Returns:} \texttt{<boolean>}: Socket backpressure signal for callback-based or active writes.
+
+\noindent Writes data to the active connection or queues callback-based writes while connecting.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{availableBytes()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -13846,7 +14396,17 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{close()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Closes the TCP connection and cleans up resources.
+
+\vspace{5mm}
+\noindent \code{\texttt{buffer}}{\color{jsl-gray}\vspace{2mm}\hrule}\vspace{4mm}
+
+
+\noindent \textbf{Type:} \texttt{<Unknown>}
+
+\noindent Exposes the unread bytes as a live array for direct buffer access.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{setOnData(callback)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -13854,8 +14414,10 @@ Terminates any active processes and removes temporary port files.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{callback} \texttt{<function>}: Incoming data handler.
+  \item \texttt{callback} \texttt{<function>}: Incoming data handler. Returned promises are awaited before delivering more data.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Changes incoming delivery from buffering to callback mode.
 
@@ -13867,8 +14429,10 @@ Terminates any active processes and removes temporary port files.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{callback} \texttt{<function>}: Function called when data is received.
+  \item \texttt{callback} \texttt{<function>}: Receives a socket and data. Returned promises are awaited per socket.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the callback function to handle incoming data events.
 
@@ -13878,8 +14442,10 @@ Terminates any active processes and removes temporary port files.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{callback} \texttt{<function>}: Function called when an error occurs.
+  \item \texttt{callback} \texttt{<function>}: Receives the socket and error. Listener failures receive a null socket.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the callback function to handle error events.
 
@@ -13892,17 +14458,22 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{callback} \texttt{<function>}: Function called when a socket disconnects.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets the callback function to handle disconnection events.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{write(socket, data)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{write(socket, data, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{socket} \texttt{<Object>}: The socket to write data to.
   \item \texttt{data} \texttt{<Buffer>}: The data to send over the TCP connection.
+  \item \texttt{args} \texttt{<*>}: Optional encoding and completion callback.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<boolean>}: Socket backpressure signal when active.
 
 \noindent Writes data to a specific TCP connection.
 
@@ -13910,18 +14481,36 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{close()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Closes the TCP server and all active connections.
 
 
 \subsection{udp\_client}
 \vspace{5mm}
-\noindent \codeBlock{\texttt{write(data)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{setOnError(callback)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{callback} \texttt{<function>}: Receives the native socket error.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
+
+\noindent Sets a callback for asynchronous UDP socket errors.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{write(data, [callback])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{data} \texttt{<Buffer>}: The data to send over the UDP connection.
+  \item \texttt{callback} \texttt{<function>}: Called when the datagram has been sent or fails.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sends data over the UDP connection if the client is active.
 
@@ -13929,10 +14518,25 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{close()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Closes the UDP connection and cleans up resources.
 
 
 \subsection{udp\_server}
+\vspace{5mm}
+\noindent \codeBlock{\texttt{setOnError(callback)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{callback} \texttt{<function>}: Receives the native socket error.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
+
+\noindent Sets a callback for asynchronous UDP socket errors.
+
 \vspace{5mm}
 \noindent \codeBlock{\texttt{read([N])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
@@ -13958,7 +14562,17 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{close()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Closes the UDP server and releases any resources.
+
+\vspace{5mm}
+\noindent \code{\texttt{buffer}}{\color{jsl-gray}\vspace{2mm}\hrule}\vspace{4mm}
+
+
+\noindent \textbf{Type:} \texttt{<Unknown>}
+
+\noindent Exposes the unread bytes as a live array for direct buffer access.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{setOnData(callback)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -13966,8 +14580,10 @@ Terminates any active processes and removes temporary port files.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{callback} \texttt{<function>}: Incoming data handler.
+  \item \texttt{callback} \texttt{<function>}: Incoming data handler. Returned promises are awaited before delivering more data.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Changes incoming delivery from buffering to callback mode.
 
@@ -13979,8 +14595,10 @@ Terminates any active processes and removes temporary port files.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{callback} \texttt{<function>}: The function to call when a message is received.
+  \item \texttt{callback} \texttt{<function>}: Receives a message. Returned promises are awaited before delivering the next message.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets a callback function to handle incoming messages.
 
@@ -13993,7 +14611,9 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{data} \texttt{<any>}: The data to send.
 \end{itemize}
 
-\noindent Sends a message to the connected peer.
+\noindent \textbf{Returns:} \texttt{<void>}:
+
+\noindent Sends a message to the connected peer. A signaling write queue overflow ends the call.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{toggleAudio(mute)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -14003,6 +14623,8 @@ Terminates any active processes and removes temporary port files.
 \begin{itemize}
   \item \texttt{mute} \texttt{<boolean>}: If true, mutes the audio; otherwise, unmutes.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Toggles the local audio track on or off.
 
@@ -14015,13 +14637,17 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{disable} \texttt{<boolean>}: If true, disables the video; otherwise, enables it.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Toggles the local video track on or off.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{endCall()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
-\noindent Ends the call by closing peer connections and media streams.
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}: Completion when closing the preview.
+
+\noindent Ends the call and releases its connections, media streams and preview window.
 
 
 \subsection{mathjs}
@@ -18196,8 +18822,16 @@ Terminates any active processes and removes temporary port files.
 
 \subsection{rcmiga}
 \vspace{5mm}
-\noindent \codeBlock{\texttt{run()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{run(parallel\_context, parallel\_setup\_fun)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{parallel\_context} \texttt{<*>}:
+  \item \texttt{parallel\_setup\_fun} \texttt{<*>}:
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Executes the optimization process.
 
@@ -18205,11 +18839,15 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{checkInputs()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Validates the input parameters and options.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{creationFcn()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Creates the initial population.
 
@@ -18217,11 +18855,15 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{selectionFcn()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Selects individuals from the population.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{crossoverFcn()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Performs crossover between selected parents.
 
@@ -18229,11 +18871,15 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{mutationFcn()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Mutates individuals in the population.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{createPlotFcn()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Initializes the plotting function.
 
@@ -18241,11 +18887,15 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{plotFcn()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Updates the graphical plot with current optimization status.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{displayPlot()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Renders the optimization plot.
 
@@ -18253,11 +18903,15 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{buttonCallback()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Handles button events to stop the optimization process.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{outputFcn()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Manages the output display based on configuration.
 
@@ -18265,11 +18919,15 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{displayOutput()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Displays the current state of optimization.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{creationMixedUniform()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Creates the initial population with mixed uniform distribution.
 
@@ -18277,11 +18935,15 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{binaryTournamentSelection()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Performs binary tournament selection of parents.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{laplaceMixedCrossover()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<*>}:
 
 \noindent Executes Laplace mixed crossover to generate offspring.
 
@@ -18289,11 +18951,15 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{powerMixedMutation()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<*>}:
+
 \noindent Applies power mixed mutation to selected individuals.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{gaussianMutation()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Applies Gaussian mutation to selected individuals.
 
@@ -18301,11 +18967,15 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{integerRestriction()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Ensures integer constraints are met for specific variables.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{checkBounds()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Checks and enforces variable bounds within the population.
 
@@ -18321,17 +18991,28 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{initPopulation()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Initializes the population for the optimization process.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{initState()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Initializes the internal state of the algorithm.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{updateState()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{updateState([parallel])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{parallel} \texttt{<PRDC\_JSLAB\_PARALLEL>}: Worker pool for the evaluations.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Updates the current state of the algorithm based on evaluations.
 
@@ -18339,23 +19020,41 @@ Terminates any active processes and removes temporary port files.
 \noindent \codeBlock{\texttt{updatePenalty()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Updates penalty values based on constraint violations.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{evalFitnessFcn()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{evalFitnessFcn([parallel])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{parallel} \texttt{<PRDC\_JSLAB\_PARALLEL>}: Worker pool for the evaluation.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Evaluates the fitness function for the current population.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{evalConstraintsFcn()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{evalConstraintsFcn([parallel])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{parallel} \texttt{<PRDC\_JSLAB\_PARALLEL>}: Worker pool for the evaluation.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}:
 
 \noindent Evaluates constraint functions for the current population.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{normConstraintsFcn()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Normalizes constraint values to maintain consistent scaling.
 
@@ -18386,6 +19085,8 @@ Terminates any active processes and removes temporary port files.
 \begin{itemize}
   \item \texttt{keepCache} \texttt{<boolean>}: Whether cached evaluations are retained.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Clears evaluation logs and optionally their feasibility cache.
 
@@ -18425,6 +19126,8 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{keepCache} \texttt{<boolean>}: Whether cached evaluations are retained.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Clears evaluation logs and optionally their feasibility cache.
 
 
@@ -18447,6 +19150,8 @@ Terminates any active processes and removes temporary port files.
   \item \texttt{lon} \texttt{<number>}: Longitude.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets the center of the map to the specified latitude and longitude.
 This will update the internal state and move the Leaflet map if it is ready.
 
@@ -18458,6 +19163,8 @@ This will update the internal state and move the Leaflet map if it is ready.
 \begin{itemize}
   \item \texttt{zoom} \texttt{<number>}: The zoom level.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the zoom level of the map.
 This will update the internal state and adjust the Leaflet map if it is ready.
@@ -18499,7 +19206,9 @@ This will update the internal state and adjust the Leaflet map if it is ready.
   \item \texttt{pitch} \texttt{<number>}: Pitch in degrees.
 \end{itemize}
 
-\noindent Sets the camera view to the specified latitude, longitude, and height.
+\noindent \textbf{Returns:} \texttt{<void>}:
+
+\noindent Sets the camera view immediately or saves it for the next viewer initialization.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{addEntity(data)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -18510,13 +19219,15 @@ This will update the internal state and adjust the Leaflet map if it is ready.
   \item \texttt{data} \texttt{<Object>}: The data representing the entity to add.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<PRDC\_JSLAB\_GEOGRAPHY\_MAP\_3D\_ENTITY>}: The newly created map entity.
+\noindent \textbf{Returns:} \texttt{<PRDC\_JSLAB\_GEOGRAPHY\_MAP\_3D\_ENTITY>}: The new entity or null when the map is closed.
 
 \noindent Adds a new entity to the 3D map.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{removeAllEntities()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Removes all entities from the 3D map viewer.
 
@@ -18529,6 +19240,8 @@ This will update the internal state and adjust the Leaflet map if it is ready.
   \item \texttt{entity} \texttt{<Object>}: The entity to fly to.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Animates the camera to fly to the specified entity.
 
 
@@ -18539,8 +19252,10 @@ This will update the internal state and adjust the Leaflet map if it is ready.
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{callback} \texttt{<function>}: Function to execute when data is received.
+  \item \texttt{callback} \texttt{<function>}: Receives gamepad data. While a returned promise is pending, only the latest sample is kept.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the callback function to handle incoming gamepad data.
 
@@ -18553,6 +19268,8 @@ This will update the internal state and adjust the Leaflet map if it is ready.
   \item \texttt{callback} \texttt{<function>}: Function to execute on connection.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets the callback function for gamepad connection events.
 
 \vspace{5mm}
@@ -18564,11 +19281,15 @@ This will update the internal state and adjust the Leaflet map if it is ready.
   \item \texttt{callback} \texttt{<function>}: Function to execute on disconnection.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Sets the callback function for gamepad disconnection events.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{close()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Cleans up the gamepad instance and stops data reading.
 
@@ -18583,15 +19304,17 @@ This will update the internal state and adjust the Leaflet map if it is ready.
 \noindent Retrieves the number of logical processors available.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{workerFunction([context], work\_function\_str, [setup\_function\_str])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{workerFunction([context], [setup\_function\_str], [initialization])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{context} \texttt{<Object>}: Optional context to pass to the work\_function.
-  \item \texttt{work\_function\_str} \texttt{<function>}: The work function to execute.
-  \item \texttt{setup\_function\_str} \texttt{<function>}: Optional setup function to execute on init.
+  \item \texttt{context} \texttt{<Object>}: Values installed in each worker.
+  \item \texttt{setup\_function\_str} \texttt{<string>}: Setup function expression run before the worker accepts jobs.
+  \item \texttt{initialization} \texttt{<string>}: Host initialization code for the worker.
 \end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<string>}:
 
 \noindent Generates the worker's internal script.
 
@@ -18606,16 +19329,20 @@ This will update the internal state and adjust the Leaflet map if it is ready.
   \item \texttt{setup\_function\_str} \texttt{<function>}: Optional setup function to execute on init.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Initializes the worker pool with the specified number of workers.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{assignTasksToWorkers()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Assigns tasks from the queue to available workers.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{run(context, [setup\_function], args, work\_function, reset\_workers)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{run(context, [setup\_function], args, work\_function, [reset\_workers])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
@@ -18624,12 +19351,13 @@ This will update the internal state and adjust the Leaflet map if it is ready.
   \item \texttt{setup\_function} \texttt{<function>}: Optional setup function to execute on init.
   \item \texttt{args} \texttt{<Array>}: Arguments to pass to the work\_function.
   \item \texttt{work\_function} \texttt{<function>}: The work function to execute.
-  \item \texttt{reset\_workers} \texttt{<boolean>}: Wether to reset all workers or not.
+  \item \texttt{reset\_workers} \texttt{<boolean>}: Whether to reset the worker pool before submission.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Promise>}: - Resolves with the result of the work\_function.
+\noindent \textbf{Returns:} \texttt{<Promise>}: Resolves with the result of the work function or rejects if submission or execution fails.
 
 \noindent Enqueues a task to be executed by the worker pool.
+Worker functions and methods receive copied arguments and run without access to caller closures.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{parfor(start, end, [step], [num\_workers], [context], [setup\_function], work\_function, reset\_workers)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -18650,10 +19378,14 @@ This will update the internal state and adjust the Leaflet map if it is ready.
 \noindent \textbf{Returns:} \texttt{<Promise.<Array>>}: - A promise that resolves to an array of results.
 
 \noindent Executes a parallel for loop by dividing the iteration range among workers.
+Worker functions and methods run without access to caller closures.
+A failed chunk cancels the remaining chunks of this range.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{terminate()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Terminates all workers and resets the worker pool.
 
@@ -18868,6 +19600,8 @@ This will update the internal state and adjust the Leaflet map if it is ready.
 \vspace{5mm}
 \noindent \codeBlock{\texttt{checkLoaded()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Checks if the symbolic libraries are loaded. Throws an error if not.
 
@@ -19095,6 +19829,8 @@ This will update the internal state and adjust the Leaflet map if it is ready.
   \item \texttt{expr} \texttt{<PRDC\_JSLAB\_SYMBOLIC\_MATH\_SYMBOL>}: The expression to display in LaTeX format.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Displays the LaTeX representation of a symbolic expression.
 
 \vspace{5mm}
@@ -19106,11 +19842,15 @@ This will update the internal state and adjust the Leaflet map if it is ready.
   \item \texttt{expr} \texttt{<PRDC\_JSLAB\_SYMBOLIC\_MATH\_SYMBOL>}: The expression to convert to a LaTeX string.
 \end{itemize}
 
+\noindent \textbf{Returns:} \texttt{<void>}:
+
 \noindent Displays the LaTeX string of a symbolic expression.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{clear()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
+
+\noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Clears all symbolic variables and resets the symbolic math environment.
 

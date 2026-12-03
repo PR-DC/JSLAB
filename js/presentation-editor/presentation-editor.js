@@ -30,6 +30,9 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_CODE_TAB {
 
   /**
    * Initializes an instance of the PRDC_JSLAB_PRESENTATION_EDITOR class.
+   * @param {*} editor
+   * @param {*} name
+   * @param {*} file
    */
   constructor(editor, name, file) {
     var obj = this;
@@ -155,6 +158,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_CODE_TAB {
 
   /**
    * On code changed
+   * @returns {void}
    */
   codeChanged() {
     this.tab.classList.add("changed");
@@ -168,6 +172,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_CODE_TAB {
 
   /**
    * Activates this tab and shows code
+   * @returns {void}
    */
   show() {
     $(".CodeMirror").hide();
@@ -183,6 +188,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_CODE_TAB {
   /**
    * Save code
    * @param {Number} timeout_ms
+   * @returns {Promise<void>}
    */
   async save(timeout_ms = 10000) {
     var code = this.code_editor.getValue();
@@ -232,6 +238,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_CODE_TAB {
 
   /**
    * Opens search dialog in the code editor.
+   * @returns {void}
    */
   openSearchDialog() {
     this.code_editor.execCommand('showSearchDialog');
@@ -240,6 +247,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_CODE_TAB {
   /**
    * Sets file path for code
    * @param {String} file_path - Absolute path to the code file
+   * @returns {void}
    */
   setPath(file_path) {
     const { fs } = this.editor.platform;
@@ -262,6 +270,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Initializes an instance of the PRDC_JSLAB_PRESENTATION_EDITOR class.
+   * @param {*} platform
    */
   constructor(platform) {
     super();
@@ -307,6 +316,11 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
     this.drop_slide_index = undefined;
     this.drop_slide_after = false;
     this.close_requested = false;
+    this.thumbnail_view_closed = false;
+    window.addEventListener('pagehide', event => {
+      this.thumbnail_view_closed = !event.persisted;
+      this.cancelThumbnailRenderWork();
+    });
     this.initThumbnailWorkers();
     if(this.slide_notes_body) {
       this.slide_notes_body.addEventListener('input', function() {
@@ -535,6 +549,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Initializes hidden webviews used for parallel thumbnail capture.
+   * @returns {void}
    */
   initThumbnailWorkers() {
     this.thumb_workers = [{
@@ -561,9 +576,11 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Binds runtime events for a hidden thumbnail worker.
    * @param {Object} worker
+   * @returns {void}
    */
   bindThumbnailWorker(worker) {
     worker.view.addEventListener('ipc-message', (e) => {
+      if(this.thumbnail_view_closed || !e.args?.[0]) return;
       if(e.args[0].ready !== undefined) {
         worker.ready = true;
         this.thumb_ready = this.getReadyThumbnailWorkers().length > 0;
@@ -632,6 +649,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Shows close confirmation dialog.
+   * @returns {void}
    */
   showCloseDialog() {
     this.close_requested = true;
@@ -640,6 +658,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Hides close confirmation dialog.
+   * @returns {void}
    */
   hideCloseDialog() {
     this.close_requested = false;
@@ -648,6 +667,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Requests presentation editor close.
+   * @returns {void}
    */
   requestClose() {
     if(this.hasUnsavedChanges()) {
@@ -660,6 +680,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Completes close request in the main process.
+   * @returns {void}
    */
   confirmCloseWindow() {
     const { host: ipcRenderer } = this.platform;
@@ -686,6 +707,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Handles close dialog buttons.
    * @param {string} choice Selected dialog action.
+   * @returns {Promise<void>}
    */
   async closeDialogButton(choice) {
     if(this.reload_answer) {
@@ -714,6 +736,8 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Sets file path for presentation editor
    * @param {String} file_path - Absolute path to the presentation directory.
+   * @param {string} url
+   * @returns {void}
    */
   setPath(file_path, url) {
     const { fs, path } = this.platform;
@@ -773,6 +797,8 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Saves code and triggers frame update
+   * @param {*} [target_slide]
+   * @returns {Promise<void>}
    */
   async saveCode(target_slide = this.current_slide) {
     var html_changed = this.isTabChanged(this.html_editor);
@@ -843,16 +869,12 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Resets thumbnail rendering state.
+   * @param {boolean} [clear_list]
+   * @returns {void}
    */
   resetThumbnails(clear_list = false) {
     this.thumb_ready = false;
-    this.thumb_render_token += 1;
-    if(this.thumb_render_timer) {
-      clearTimeout(this.thumb_render_timer);
-      this.thumb_render_timer = undefined;
-    }
-    this.thumb_render_in_flight = false;
-    this.thumb_rerun_requested = false;
+    this.cancelThumbnailRenderWork();
     this.thumb_dirty_indexes = new Set();
     this.full_thumb_refresh_on_ready = true;
     this.pending_thumb_render_indexes = undefined;
@@ -869,6 +891,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Updates slide count UI and thumbnail placeholders.
    * @param {Number} total_slides
+   * @returns {void}
    */
   updateSlidesCount(total_slides) {
     this.setSlidesCount(total_slides);
@@ -878,6 +901,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Updates slide count UI without rebuilding thumbnails.
    * @param {Number} total_slides
+   * @returns {void}
    */
   setSlidesCount(total_slides) {
     this.total_slides = total_slides;
@@ -918,6 +942,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Builds the thumbnail list.
+   * @returns {void}
    */
   buildThumbnails() {
     if(this.slide_thumbnails.childElementCount == this.total_slides) {
@@ -937,6 +962,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Renumbers thumbnail indices and labels.
+   * @returns {void}
    */
   renumberThumbnails() {
     this.slide_thumbnails.querySelectorAll('.slide-thumb').forEach(function(item, index) {
@@ -959,6 +985,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
    * Sets a thumbnail loading state.
    * @param {Number} index
    * @param {Boolean} loading
+   * @returns {void}
    */
   setThumbnailLoading(index, loading) {
     var item = this.getThumbnailItem(index);
@@ -971,6 +998,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
    * Marks supplied thumbnails as dirty and pending re-render.
    * @param {Number|Number[]} indexes
    * @param {Boolean} clear_image
+   * @returns {void}
    */
   markThumbnailDirty(indexes, clear_image = false) {
     indexes = this.normalizeThumbnailIndexes(indexes);
@@ -989,6 +1017,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Marks every thumbnail as dirty.
    * @param {Boolean} clear_image
+   * @returns {void}
    */
   markAllThumbnailsDirty(clear_image = false) {
     this.markThumbnailDirty(this.getThumbnailRange(0), clear_image);
@@ -1068,6 +1097,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
    * Stores a thumbnail image in the signature cache.
    * @param {Number} index
    * @param {String} data_url
+   * @returns {void}
    */
   cacheThumbnailImage(index, data_url) {
     if(!data_url) {
@@ -1101,6 +1131,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Requests full thumbnail rendering.
+   * @returns {void}
    */
   requestAllThumbnailRender() {
     this.markAllThumbnailsDirty();
@@ -1110,6 +1141,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Requests thumbnail rendering for the supplied slide indices.
    * @param {Number|Number[]} indexes
+   * @returns {void}
    */
   requestThumbnailRender(indexes) {
     indexes = this.normalizeThumbnailIndexes(indexes);
@@ -1132,6 +1164,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Sets active thumbnail styling.
    * @param {Number} index
+   * @returns {void}
    */
   setActiveThumbnail(index) {
     var items = this.slide_thumbnails.querySelectorAll('.slide-thumb');
@@ -1205,8 +1238,10 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Schedules throttled thumbnail rendering.
    * @param {Boolean} immediate
+   * @returns {void}
    */
   scheduleThumbnailRender(immediate = false) {
+    if(this.thumbnail_view_closed) return;
     if(this.thumb_render_timer) {
       clearTimeout(this.thumb_render_timer);
     }
@@ -1223,6 +1258,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Cancels scheduled or in-flight thumbnail render work.
+   * @returns {void}
    */
   cancelThumbnailRenderWork() {
     this.thumb_render_token += 1;
@@ -1235,8 +1271,10 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Runs thumbnail rendering for dirty items in UI-priority order.
+   * @returns {Promise<void>}
    */
   async runThumbnailRenderLoop() {
+    if(this.thumbnail_view_closed) return;
     if(!this.getReadyThumbnailWorkers().length &&
         !this.thumb_dirty_indexes.has(this.current_slide)) {
       return;
@@ -1265,6 +1303,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
    * Renders slide thumbnails from the hidden preview webview.
    * @param {Number} token
    * @param {Number[]} indexes
+   * @returns {Promise<void>}
    */
   async renderSlideThumbnails(token, indexes) {
     indexes = this.applyCachedThumbnailImages(indexes);
@@ -1279,6 +1318,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
       }
     }
     var workers = this.getReadyThumbnailWorkers();
+    if(token !== this.thumb_render_token) return;
     if(!workers.length) {
       return;
     }
@@ -1329,17 +1369,19 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
    * or the runtime has not settled on the requested slide yet.
    * @param {Number} index
    * @param {Number} token
+   * @param {*} worker
    * @returns {Promise<Electron.NativeImage>}
    */
   async captureThumbnailImage(index, token, worker) {
     var last_image;
     for(var attempt = 0; attempt < 6; attempt++) {
+      if(token !== this.thumb_render_token) throw new Error('Thumbnail capture canceled.');
       var prepared = await this.prepareThumbnailCapture(index, worker);
-      var prepared_index = prepared.current_slide;
-      worker.current_slide = prepared_index;
       if(token != this.thumb_render_token) {
         throw new Error('Thumbnail capture canceled.');
       }
+      var prepared_index = prepared.current_slide;
+      worker.current_slide = prepared_index;
       if(prepared_index != index) {
         await new Promise(resolve => setTimeout(resolve, 40));
         continue;
@@ -1359,7 +1401,8 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
       }
       last_image = image;
 
-      await this.waitForThumbnailStability(worker);
+      await this.waitForThumbnailStability(worker, token);
+      if(token !== this.thumb_render_token) throw new Error('Thumbnail capture canceled.');
       var stable_image = await worker.view.capturePage();
       if(token != this.thumb_render_token) {
         throw new Error('Thumbnail capture canceled.');
@@ -1369,7 +1412,8 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
         continue;
       }
       last_image = stable_image;
-      await this.waitForThumbnailStability(worker);
+      await this.waitForThumbnailStability(worker, token);
+      if(token !== this.thumb_render_token) throw new Error('Thumbnail capture canceled.');
       var final_image = await worker.view.capturePage();
       if(token != this.thumb_render_token) {
         throw new Error('Thumbnail capture canceled.');
@@ -1398,7 +1442,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
    * @returns {Promise<Boolean>}
    */
   async captureActiveThumbnailFromMainPreview(index, token) {
-    if(index != this.current_slide) {
+    if(index != this.current_slide || token !== this.thumb_render_token) {
       return false;
     }
     try {
@@ -1406,11 +1450,12 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
       if(token != this.thumb_render_token) {
         throw new Error('Thumbnail capture canceled.');
       }
-      await this.waitForMainPreviewStability();
+      await this.waitForMainPreviewStability(token);
       if(token != this.thumb_render_token) {
         throw new Error('Thumbnail capture canceled.');
       }
       var image = await this.webview.capturePage();
+      if(token !== this.thumb_render_token || index !== this.current_slide) return false;
       if(typeof image.isEmpty == 'function' && image.isEmpty()) {
         return false;
       }
@@ -1476,11 +1521,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
       if(slide && typeof presentation._waitForSlideAssets == 'function') {
         await withTimeout(presentation._waitForSlideAssets(slide), 1500);
       }
-      await new Promise(resolve => {
-        requestAnimationFrame(function() {
-          requestAnimationFrame(resolve);
-        });
-      });
+      await ${this._thumbnailPaintWaitSource()};
       return { current_slide: presentation.current_slide, ready: true };
     })();`);
   }
@@ -1495,7 +1536,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   async captureThumbnailFallback(index, token, worker) {
     try {
       var prepared = await this.prepareThumbnailCapture(index, worker);
-      if(prepared && typeof prepared.current_slide == 'number') {
+      if(token === this.thumb_render_token && prepared && typeof prepared.current_slide == 'number') {
         worker.current_slide = prepared.current_slide;
       }
     } catch(err) {}
@@ -1503,12 +1544,13 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
       throw new Error('Thumbnail capture canceled.');
     }
     try {
-      await this.waitForThumbnailStability(worker);
+      await this.waitForThumbnailStability(worker, token);
     } catch(err) {}
     if(token != this.thumb_render_token) {
       throw new Error('Thumbnail capture canceled.');
     }
     var image = await worker.view.capturePage();
+    if(token !== this.thumb_render_token) return undefined;
     if(typeof image.isEmpty == 'function' && image.isEmpty()) {
       return undefined;
     }
@@ -1517,28 +1559,40 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Waits for the hidden thumbnail webview to settle before another capture.
+   * @param {*} worker
+   * @param {number} token Active thumbnail render identifier.
    * @returns {Promise<void>}
    */
-  async waitForThumbnailStability(worker) {
+  async waitForThumbnailStability(worker, token) {
     await new Promise(resolve => setTimeout(resolve, 80));
-    await worker.view.executeJavaScript(`new Promise(resolve => {
-      requestAnimationFrame(function() {
-        requestAnimationFrame(resolve);
-      });
-    });`);
+    if(token === this.thumb_render_token) await worker.view.executeJavaScript(this._thumbnailPaintWaitSource());
   }
 
   /**
    * Waits briefly for the main preview to settle before capture.
+   * @param {number} token Active thumbnail render identifier.
    * @returns {Promise<void>}
    */
-  async waitForMainPreviewStability() {
+  async waitForMainPreviewStability(token) {
     await new Promise(resolve => setTimeout(resolve, 80));
-    await this.webview.executeJavaScript(`new Promise(resolve => {
-      requestAnimationFrame(function() {
-        requestAnimationFrame(resolve);
-      });
-    });`);
+    if(token === this.thumb_render_token) await this.webview.executeJavaScript(this._thumbnailPaintWaitSource());
+  }
+
+  /**
+   * Builds a bounded paint wait for a preview whose frames may be throttled.
+   * @returns {string} Promise expression executed within a preview.
+   */
+  _thumbnailPaintWaitSource() {
+    return `new Promise(resolve => {
+      let frame;
+      const finish = () => {
+        clearTimeout(timer);
+        cancelAnimationFrame(frame);
+        resolve();
+      };
+      const timer = setTimeout(finish, 300);
+      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(finish); });
+    })`;
   }
 
   /**
@@ -1564,6 +1618,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
    * Falls back to legacy presentation runtimes that do not expose
    * prepareSlideForCapture().
    * @param {Number} index
+   * @param {*} worker
    * @returns {Promise<number>}
    */
   async prepareThumbnailCapture(index, worker) {
@@ -1653,11 +1708,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
           await withTimeout(presentation._waitForSlideAssets(presentation.slides[${index}]), 1500);
         } catch(err) {}
       }
-      await new Promise(resolve => {
-        requestAnimationFrame(function() {
-          requestAnimationFrame(resolve);
-        });
-      });
+      await ${this._thumbnailPaintWaitSource()};
       var ready = true;
       if(presentation.slides && presentation.slides[${index}] &&
           typeof presentation._isSlideReadyForCapture == 'function') {
@@ -1674,6 +1725,8 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
    * Stores rendered thumbnail image.
    * @param {Number} index
    * @param {String} data_url
+   * @param {boolean} [update_cache]
+   * @returns {void}
    */
   setThumbnailImage(index, data_url, update_cache = true) {
     var item = this.getThumbnailItem(index);
@@ -1695,6 +1748,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
    * Inserts a thumbnail placeholder.
    * @param {Number} index
    * @param {String} data_url
+   * @returns {void}
    */
   insertThumbnail(index, data_url = '') {
     var item = this.createThumbnailItem(index, data_url);
@@ -1707,6 +1761,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
    * Duplicates a thumbnail item.
    * @param {Number} source_index
    * @param {Number} insert_index
+   * @returns {void}
    */
   duplicateThumbnail(source_index, insert_index) {
     var source_item = this.getThumbnailItem(source_index);
@@ -1721,6 +1776,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
    * Moves a thumbnail item.
    * @param {Number} from_index
    * @param {Number} to_index
+   * @returns {void}
    */
   moveThumbnail(from_index, to_index) {
     var item = this.slide_thumbnails.querySelector('.slide-thumb[data-index="' + from_index + '"]');
@@ -1736,6 +1792,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Removes a thumbnail item.
    * @param {Number} index
+   * @returns {void}
    */
   removeThumbnail(index) {
     var item = this.getThumbnailItem(index);
@@ -1748,6 +1805,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Clears drag-and-drop thumbnail state.
+   * @returns {void}
    */
   clearThumbnailDropState() {
     this.drag_slide_index = undefined;
@@ -1808,6 +1866,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Sets current thumbnail drop target.
    * @param {Object} data
+   * @returns {void}
    */
   setThumbnailDropState(data) {
     this.drop_slide_index = data.index;
@@ -1970,6 +2029,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Updates the editor notes panel for the active slide.
    * @param {Number} index
+   * @returns {void}
    */
   updateSlideNotes(index = this.current_slide) {
     if(!this.slide_notes || !this.slide_notes_body) {
@@ -2218,6 +2278,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Reloads both views and restores the current slide afterwards.
    * @param {Number} target_slide
+   * @returns {void}
    */
   reloadViews(target_slide) {
     var render_indexes = this.getThumbnailRange(0);
@@ -2243,6 +2304,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
    * @param {Object} data
    * @param {String[]} blocks
    * @param {Number} active_index
+   * @returns {void}
    */
   applySlideBlocks(data, blocks, active_index) {
     var new_source;
@@ -2267,6 +2329,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Inserts a new slide after the supplied index.
    * @param {Number} index
+   * @returns {Promise<void>}
    */
   async insertSlideAfter(index) {
     this.cancelThumbnailRenderWork();
@@ -2283,6 +2346,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Duplicates the slide at the supplied index.
    * @param {Number} index
+   * @returns {Promise<void>}
    */
   async duplicateSlide(index) {
     this.cancelThumbnailRenderWork();
@@ -2300,6 +2364,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
   /**
    * Deletes the slide at the supplied index.
    * @param {Number} index
+   * @returns {Promise<void>}
    */
   async deleteSlide(index) {
     this.cancelThumbnailRenderWork();
@@ -2327,6 +2392,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
    * @param {Number} from_index
    * @param {Number} target_index
    * @param {Boolean} place_after
+   * @returns {Promise<void>}
    */
   async moveSlide(from_index, target_index, place_after) {
     this.cancelThumbnailRenderWork();
@@ -2348,6 +2414,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Scale slide
+   * @returns {void}
    */
   scaleSlide() {
     if(!this.presentation_config || !this.preview_stage) {
@@ -2420,6 +2487,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
 
   /**
    * Updates search-all script paths after files are opened.
+   * @returns {void}
    */
   updateSearchAllScriptPaths() {
     if(!this.script_manager || !this.script_manager.scripts) {

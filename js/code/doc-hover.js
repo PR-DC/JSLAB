@@ -47,6 +47,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
   /**
    * Attaches hover docs to a CodeMirror instance.
    * @param {object} cm - CodeMirror instance.
+   * @returns {void}
    */
   attach(cm) {
     if(!cm || typeof cm.getWrapperElement !== 'function') {
@@ -70,6 +71,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
 
   /**
    * Detaches hover docs from CodeMirror and removes tooltip.
+   * @returns {void}
    */
   detach() {
     this._clearPending();
@@ -95,6 +97,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
 
   /**
    * Alias for detach.
+   * @returns {void}
    */
   destroy() {
     this.detach();
@@ -103,6 +106,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
   /**
    * Handles mouse move and schedules tooltip display.
    * @param {MouseEvent} event - Mouse event.
+   * @returns {void}
    */
   _onMouseMove(event) {
     if(!this.cm) {
@@ -153,6 +157,8 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
 
   /**
    * Hides tooltip on mouse leave.
+   * @param {*} event
+   * @returns {void}
    */
   _onMouseLeave(event) {
     if(this.tooltip && event && event.relatedTarget &&
@@ -166,6 +172,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
 
   /**
    * Hides tooltip on mouse down.
+   * @returns {void}
    */
   _onMouseDown() {
     this.pending_hover_key = '';
@@ -176,6 +183,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
 
   /**
    * Hides tooltip on editor scroll.
+   * @returns {void}
    */
   _onCmScroll() {
     this.pending_hover_key = '';
@@ -186,6 +194,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
 
   /**
    * Hides tooltip on editor blur.
+   * @returns {void}
    */
   _onCmBlur() {
     this.pending_hover_key = '';
@@ -196,6 +205,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
 
   /**
    * Clears pending tooltip timer.
+   * @returns {void}
    */
   _clearPending() {
     if(this.pending_timeout) {
@@ -206,6 +216,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
 
   /**
    * Schedules tooltip hide with delay.
+   * @returns {void}
    */
   _scheduleHide() {
     this._cancelHide();
@@ -219,6 +230,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
 
   /**
    * Cancels delayed tooltip hide.
+   * @returns {void}
    */
   _cancelHide() {
     if(this.hide_timeout) {
@@ -382,6 +394,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
    * @param {Array<object>} entries - Matched entries.
    * @param {number} x - Mouse x.
    * @param {number} y - Mouse y.
+   * @returns {void}
    */
   _showTooltip(identifier, entries, x, y) {
     this._hideTooltip();
@@ -476,6 +489,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
 
   /**
    * Hides and removes tooltip if visible.
+   * @returns {void}
    */
   _hideTooltip() {
     this._cancelHide();
@@ -490,6 +504,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
    * Positions tooltip near mouse cursor.
    * @param {number} x - Mouse x.
    * @param {number} y - Mouse y.
+   * @returns {void}
    */
   _positionTooltip(x, y) {
     if(!this.tooltip) {
@@ -647,6 +662,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
 
   /**
    * Ensures static docs index is loaded.
+   * @returns {void}
    */
   _ensureIndex() {
     if(PRDC_JSLAB_CODE_DOC_HOVER.docs_by_name) {
@@ -706,6 +722,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
 
   /**
    * Ensures tooltip styles are injected once.
+   * @returns {void}
    */
   _ensureStyle() {
     if(document.getElementById('jslab-doc-hover-style')) {

@@ -214,15 +214,19 @@ webTest(tests, 'web editor open action opens workspace dialog and Save As cancel
   var before_picker = t.app.runtime_info.supports_open_picker, picker_clicks = 0;
   t.app.runtime_info.supports_open_picker = false;
   var on_picker = event => {
+    if(!event.target.matches('input[type=file]')) return;
     picker_clicks++;
     event.preventDefault();
+    event.target.dispatchEvent(new Event('cancel'));
   };
-  t.app.file_picker.addEventListener('click', on_picker);
-  t.click('#open-menu', doc);
-  t.eq(picker_clicks, 1);
-  t.app.file_picker.dispatchEvent(new Event('cancel'));
-  t.app.file_picker.removeEventListener('click', on_picker);
-  t.app.runtime_info.supports_open_picker = before_picker;
+  document.addEventListener('click', on_picker, true);
+  try {
+    t.click('#open-menu', doc);
+    t.eq(picker_clicks, 1);
+  } finally {
+    document.removeEventListener('click', on_picker, true);
+    t.app.runtime_info.supports_open_picker = before_picker;
+  }
   var original = window.showSaveFilePicker;
   window.showSaveFilePicker = async () => {
     throw new DOMException('Canceled by test', 'AbortError');
@@ -262,20 +266,25 @@ webTest(tests, 'common Editor opens a file-input selection when the native brows
   const app = GUI.app;
   const frame = await GUI.editor();
   const supported = app.runtime_info.supports_open_picker;
-  const prevent_picker = event => event.preventDefault();
+  let input;
+  const prevent_picker = event => {
+    if(!event.target.matches('input[type=file]')) return;
+    event.preventDefault();
+    input = event.target;
+  };
   app.runtime_info.supports_open_picker = false;
-  app.file_picker.addEventListener('click', prevent_picker);
+  document.addEventListener('click', prevent_picker, true);
   try {
     GUI.click('#open-menu', frame.document);
     const selected = new DataTransfer();
     selected.items.add(new File(['var common_input_picked = 7;'], 'common-input-picked.jsl'));
-    app.file_picker.files = selected.files;
-    app.file_picker.dispatchEvent(new Event('change'));
+    input.files = selected.files;
+    input.dispatchEvent(new Event('change'));
     await GUI.wait(() => frame.win_editor.script_manager.scripts.some(script => script.path === '/workspace/common-input-picked.jsl'), 'file-input script tab');
     const script = frame.win_editor.script_manager.getScriptByTab(frame.win_editor.script_manager.active_tab)[0];
     GUI.eq(script.code_editor.getValue(), 'var common_input_picked = 7;');
   } finally {
-    app.file_picker.removeEventListener('click', prevent_picker);
+    document.removeEventListener('click', prevent_picker, true);
     app.runtime_info.supports_open_picker = supported;
   }
 });

@@ -216,7 +216,6 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_INPUT.prototype, {
     this.console_preview = document.createElement('div');
     this.console_preview.className = 'jslab-console-eager-preview';
     document.getElementById('command-window-input-container').appendChild(this.console_preview);
-    this.initLiveExpressions();
     this.initConsoleTools();
 
     // Hover documentation for tokens in command input
@@ -261,6 +260,7 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_INPUT.prototype, {
       var cmd = obj.code_input.getValue();
       if(!force && cmd.trim()) {
         var complete = await host.invoke('is-console-expression-complete', cmd);
+        if(complete === undefined || obj.code_input.getValue() !== cmd) return;
         if(!complete) {
           obj.code_input.replaceSelection('\n', 'end', '+input');
           obj.code_input.execCommand('indentAuto');
@@ -417,7 +417,7 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_INPUT.prototype, {
       } else if(e.ctrlKey && !e.shiftKey &&
           ['l', 'k'].includes(e.key.toLowerCase())) {
         // DevTools: Ctrl + L clears the Console. Ctrl + K is a common alias.
-        obj.clear();
+        obj.clear(true);
         obj.code_input.focus();
         e.stopPropagation();
         e.preventDefault();
@@ -436,144 +436,62 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_INPUT.prototype, {
    * Schedules a side-effect-free eager result preview.
    */
   scheduleConsolePreview() {
-    const { host } = this.win.platform;
-    clearTimeout(this.console_preview_timer);
-    var obj = this;
-    var request_id = this.console_preview_request_id =
-      (this.console_preview_request_id || 0) + 1;
-    if(this.console_preview) {
-      this.console_preview.replaceChildren();
-    }
-    if(!this.code_input || !this.code_input.getValue().trim()) {
-      return;
-    }
-    this.console_preview_timer = setTimeout(async function() {
-      if(!obj.console_preview || !obj.code_input) {
-        return;
-      }
-      if(obj.win && obj.win.evaluating) {
-        return;
-      }
-      var expression = obj.code_input.getValue().trim();
-      if(!expression) {
-        return;
-      }
-      var result = await host.invoke('get-console-preview', expression);
-      if(request_id !== obj.console_preview_request_id) {
-        return;
-      }
-      if(!result || !result.success) {
-        return;
-      }
-      obj.console_preview.appendChild(obj.createConsoleValueElement(result.value));
+    this._invalidateConsolePreview();
+    if(!this.code_input?.getValue().trim() || this.win.evaluating || this.win.debug_paused) return;
+    const request_id = this.console_preview_request_id;
+    this.console_preview_timer = setTimeout(() => {
+      if(request_id !== this.console_preview_request_id) return;
+      this.console_preview_timer = undefined;
+      void this._updateConsolePreview(request_id);
     }, 150);
   },
 
   /**
-   * Initializes persistent, side-effect-free live expressions.
+   * Clears the prompt preview and retires its scheduled or pending reply.
+   * @returns {void}
    */
-  initLiveExpressions() {
-    var obj = this;
-    this.live_expressions = [];
-    try {
-      var saved = this.win.platform.store.get('jslab-live-expressions', []);
-      if(Array.isArray(saved)) {
-        this.live_expressions = saved.filter(value => typeof value === 'string');
-      }
-    } catch(err) {}
-    this.live_expressions_el = document.createElement('div');
-    this.live_expressions_el.className = 'jslab-live-expressions';
-    this.live_expressions_el.setAttribute('aria-label', language.currentString(636));
-    var messages_el = this.messages && this.messages.jquery ? this.messages[0] : this.messages;
-    messages_el.parentNode.insertBefore(this.live_expressions_el, messages_el);
-    var add = document.createElement('button');
-    add.type = 'button';
-    add.className = 'jslab-live-expression-add';
-    add.textContent = '+';
-    add.title = language.currentString(634);
-    add.addEventListener('click', function() {
-      obj.live_expressions.push(obj.code_input.getValue().trim());
-      obj.renderLiveExpressions();
-    });
-    document.querySelector('#command-window-options .options-right').prepend(add);
-    this.renderLiveExpressions();
-    this.live_expression_timer = setInterval(function() {
-      obj.updateLiveExpressions();
-    }, 500);
+  _invalidateConsolePreview() {
+    clearTimeout(this.console_preview_timer);
+    this.console_preview_timer = undefined;
+    this.console_preview_request_id = (this.console_preview_request_id || 0) + 1;
+    this._queued_console_preview = undefined;
+    this.console_preview?.replaceChildren();
   },
 
   /**
-   * Renders editable live-expression rows.
+   * Runs one prompt preview and keeps only the latest input that waited for it.
+   * @param {number} request_id Current prompt revision.
+   * @returns {Promise<void>} Preview completion.
    */
-  renderLiveExpressions() {
-    var obj = this;
-    this.live_expressions_el.replaceChildren();
-    this.live_expressions.forEach(function(expression, index) {
-      var row = document.createElement('div');
-      row.className = 'jslab-live-expression';
-      var input = document.createElement('input');
-      input.type = 'text';
-      input.value = expression;
-      input.spellcheck = false;
-      input.addEventListener('input', function() {
-        obj.live_expressions[index] = input.value;
-        obj.saveLiveExpressions();
-        obj.updateLiveExpressions();
-      });
-      var output = document.createElement('span');
-      output.className = 'jslab-live-expression-value';
-      var remove = document.createElement('button');
-      remove.type = 'button';
-      remove.textContent = '\u00D7';
-      remove.title = language.currentString(635);
-      remove.addEventListener('click', function() {
-        obj.live_expressions.splice(index, 1);
-        obj.renderLiveExpressions();
-      });
-      row.append(input, output, remove);
-      obj.live_expressions_el.appendChild(row);
-    });
-    this.saveLiveExpressions();
-    this.updateLiveExpressions();
-  },
-
-  /**
-   * Persists live expressions.
-   */
-  saveLiveExpressions() {
-    try {
-      this.win.platform.store.set('jslab-live-expressions', this.live_expressions);
-    } catch(err) {}
-  },
-
-  /**
-   * Refreshes all live expressions without running side-effectful code.
-   */
-  async updateLiveExpressions() {
-    const { host } = this.win.platform;
-    if(this.live_expression_updating || (this.win && this.win.evaluating)) {
+  async _updateConsolePreview(request_id) {
+    const preview = this.console_preview;
+    const isCurrent = () => request_id === this.console_preview_request_id && preview?.isConnected &&
+      !this.win.evaluating && !this.win.debug_paused;
+    if(!isCurrent()) return;
+    if(this._console_preview_running) {
+      this._queued_console_preview = request_id;
       return;
     }
-    this.live_expression_updating = true;
+    const expression = this.code_input?.getValue().trim();
+    if(!expression) return;
+    this._console_preview_running = true;
     try {
-      var rows = this.live_expressions_el.querySelectorAll('.jslab-live-expression');
-      for(var i = 0; i < rows.length; i++) {
-        var output = rows[i].querySelector('.jslab-live-expression-value');
-        var expression = this.live_expressions[i].trim();
-        output.replaceChildren();
-        if(!expression) {
-          continue;
-        }
-        var result = await host.invoke('get-console-preview', expression);
-        if(result?.success) {
-          output.appendChild(this.createConsoleValueElement(result.value));
-        } else {
-          output.textContent = result?.reason || '';
-        }
-      }
-    } finally {
-      this.live_expression_updating = false;
+      const result = await this.win.platform.host.invoke('get-console-preview', expression);
+      if(isCurrent() && result?.success) preview.appendChild(this.createConsoleValueElement(result.value));
+    } catch{} finally {
+      this._console_preview_running = false;
+      const queued = this._queued_console_preview;
+      this._queued_console_preview = undefined;
+      if(queued !== undefined) void this._updateConsolePreview(queued);
     }
+  },
+
+  /**
+   * Retires previews when evaluation starts or the sandbox is replaced.
+   * @returns {void}
+   */
+  invalidateConsolePreviews() {
+    this._invalidateConsolePreview();
   },
 
   /**
@@ -710,9 +628,28 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_INPUT.prototype, {
   },
 
   /**
-   * Applies the editor-style text search to rendered console messages.
+   * Coalesces search refreshes caused by console output or changes to the rendered rows.
+   * @returns {void}
    */
-  applyConsoleFilter(reset_index) {
+  _scheduleConsoleFilter() {
+    if(!this.console_filter_input?.value || this._console_filter_frame !== undefined) return;
+    this._console_filter_frame = requestAnimationFrame(() => {
+      this._console_filter_frame = undefined;
+      this.applyConsoleFilter(false, false);
+    });
+  },
+
+  /**
+   * Applies the editor-style text search to rendered console messages.
+   * @param {boolean} [reset_index=false] Whether to select the first match.
+   * @param {boolean} [reveal_match=true] Whether to scroll to the selected match.
+   * @returns {void}
+   */
+  applyConsoleFilter(reset_index = false, reveal_match = true) {
+    if(this._console_filter_frame !== undefined) {
+      cancelAnimationFrame(this._console_filter_frame);
+      this._console_filter_frame = undefined;
+    }
     if(!this.console_filter_input) {
       return;
     }
@@ -729,14 +666,14 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_INPUT.prototype, {
     this.console_filter_input.classList.toggle('invalid', invalid);
     var messages_el = this.messages && this.messages.jquery ? this.messages[0] : this.messages;
     var matches = [];
-    var obj = this;
+    const match_case = this.console_filter_match_case;
+    const needle = match_case ? query : query.toLowerCase();
     messages_el.querySelectorAll(':scope > div').forEach(function(node) {
-      node.classList.remove('jslab-console-filter-current');
-      var text = node.textContent;
+      const text = query && !invalid ? node.textContent : '';
       var matches_text = !query || (!invalid && (expression ? expression.test(text) :
-        (obj.console_filter_match_case ? text.includes(query) :
-          text.toLowerCase().includes(query.toLowerCase()))));
-      node.style.display = matches_text ? '' : 'none';
+        (match_case ? text : text.toLowerCase()).includes(needle)));
+      const display = matches_text ? '' : 'none';
+      if(node.style.display !== display) node.style.display = display;
       if(query && matches_text) {
         matches.push(node);
       }
@@ -747,13 +684,14 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_INPUT.prototype, {
     } else if(this.console_filter_index >= matches.length) {
       this.console_filter_index = matches.length - 1;
     }
-    this.focusConsoleFilterMatch();
+    this.focusConsoleFilterMatch(reveal_match);
   },
 
   /**
    * Moves to the previous or next filtered console message.
    */
   navigateConsoleFilter(direction) {
+    if(this._console_filter_frame !== undefined) this.applyConsoleFilter(false, false);
     var matches = this.console_filter_matches || [];
     if(!matches.length) {
       return;
@@ -764,24 +702,29 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_INPUT.prototype, {
 
   /**
    * Updates the match counter and reveals the selected console message.
+   * @param {boolean} [reveal_match=true] Whether to scroll to the selected match.
+   * @returns {void}
    */
-  focusConsoleFilterMatch() {
+  focusConsoleFilterMatch(reveal_match = true) {
     var matches = this.console_filter_matches || [];
-    matches.forEach(function(node) {
-      node.classList.remove('jslab-console-filter-current');
-    });
-    var selected = this.console_filter_index >= 0 ? matches[this.console_filter_index] : null;
+    const selected = matches[this.console_filter_index] || null;
+    if(this._console_filter_selected !== selected) {
+      this._console_filter_selected?.classList.remove('jslab-console-filter-current');
+      selected?.classList.add('jslab-console-filter-current');
+      this._console_filter_selected = selected;
+    }
     if(selected) {
-      selected.classList.add('jslab-console-filter-current');
-      if(typeof selected.scrollIntoView === 'function') {
+      if(reveal_match && typeof selected.scrollIntoView === 'function') {
         selected.scrollIntoView({ block: 'nearest' });
       }
     }
-    if(this.console_filter_current) {
-      this.console_filter_current.textContent = selected ? this.console_filter_index + 1 : 0;
+    const current = String(selected ? this.console_filter_index + 1 : 0);
+    if(this.console_filter_current && this.console_filter_current.textContent !== current) {
+      this.console_filter_current.textContent = current;
     }
-    if(this.console_filter_total) {
-      this.console_filter_total.textContent = matches.length;
+    const total = String(matches.length);
+    if(this.console_filter_total && this.console_filter_total.textContent !== total) {
+      this.console_filter_total.textContent = total;
     }
   },
 
@@ -841,7 +784,7 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_INPUT.prototype, {
 
     // Terminal clear button click
     $('#right-panel .options .clear').click(function() {
-      obj.clear();
+      obj.clear(true);
     });
 
     // Terminal save log button click

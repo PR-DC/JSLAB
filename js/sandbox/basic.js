@@ -6,6 +6,7 @@
  */
 
 const { PRDC_JSLAB_WORKSPACE_SERIALIZER } = require('./jslab-workspace-serializer');
+const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
 
 /**
  * Class for JSLAB basic submodule.
@@ -73,6 +74,7 @@ class PRDC_JSLAB_LIB_BASIC {
     this.ans;
     this._monitored_functions = new WeakMap();
     this._monitored_events = new WeakMap();
+    this._event_monitor_finalizer = new FinalizationRegistry(unregister => unregister());
     this._inspected_objects = [];
     Object.defineProperty(this.jsl.context, '$_', {
       configurable: true,
@@ -289,6 +291,7 @@ class PRDC_JSLAB_LIB_BASIC {
    * @param {Array<number>} lines An array of line numbers to run or focus on within the script.
    * @param {boolean} [silent=false] Whether to suppress output from the script execution.
    * @param {Boolean} [force_run=false] If true, forces the script to run even if stop conditions are met.
+   * @returns {Promise<*>}
    */
   async run(script_path, lines, silent = false, force_run = false) {
     var is_top_level_run =
@@ -319,6 +322,7 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Clears the application's local storage.
+   * @returns {*}
    */
   clearStorage() {
     return this.jsl.inter.env.clearStorage();
@@ -327,6 +331,7 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Saves a path to the application's list of saved paths.
    * @param {string} new_path The path to save.
+   * @returns {void}
    */
   savePath(new_path) {
     new_path = this.jsl.inter.env.addPathSep(new_path);
@@ -340,6 +345,7 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Removes a previously saved path from the application's list of saved paths.
    * @param {string} saved_path The path to remove.
+   * @returns {void}
    */
   removePath(saved_path) {
     saved_path = this.jsl.inter.env.addPathSep(saved_path);
@@ -351,30 +357,52 @@ class PRDC_JSLAB_LIB_BASIC {
   }
 
   /**
-   * Converts a wildcard pattern (`*`, `?`) to a regular expression.
+   * Compiles a wildcard pattern (`*`, `?`) into a matcher that retries only the latest star.
    * @param {string} pattern Pattern containing optional wildcards.
-   * @returns {RegExp}
+   * @returns {Function} Checks whether a name matches the full pattern.
    */
-  _wildcardToRegExp(pattern) {
-    var escaped = String(pattern || '')
-      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-      .replace(/\*/g, '.*')
-      .replace(/\?/g, '.');
-    return new RegExp('^' + escaped + '$');
+  _wildcardMatcher(pattern) {
+    const wildcard = String(pattern || '');
+    const line_break = /[\r\n\u2028\u2029]/;
+    return value => {
+      const name = String(value);
+      let index = 0, token_index = 0, star_index = -1, retry_index = 0;
+      while(index < name.length) {
+        const token = wildcard[token_index];
+        if(token === '*') {
+          star_index = token_index++;
+          retry_index = index;
+        } else if(token === name[index] || (token === '?' && !line_break.test(name[index]))) {
+          token_index++;
+          index++;
+        } else if(star_index >= 0 && !line_break.test(name[retry_index])) {
+          token_index = star_index + 1;
+          index = ++retry_index;
+        } else {
+          return false;
+        }
+      }
+      while(wildcard[token_index] === '*') token_index++;
+      return token_index === wildcard.length;
+    };
   }
 
   /**
-   * Checks whether a value matches at least one provided wildcard filter.
-   * @param {string} value Value to check.
-   * @param {Array<string>} filters Wildcard filters.
-   * @returns {boolean}
+   * Compiles a name filter once for a workspace listing.
+   * @param {Array<string>} filters Literal names or wildcard patterns.
+   * @returns {Function} Checks a candidate against the compiled filters.
    */
-  _matchesWildcardFilters(value, filters) {
-    if(!Array.isArray(filters) || filters.length === 0) {
-      return true;
+  _workspaceNameFilter(filters) {
+    const exact = new Set();
+    const patterns = [];
+    for(const filter of new Set(filters)) {
+      if(filter.includes('*') || filter.includes('?')) patterns.push(this._wildcardMatcher(filter));
+      else exact.add(filter);
     }
-    var name = String(value || '');
-    return filters.some((filter) => this._wildcardToRegExp(filter).test(name));
+    return value => {
+      const name = String(value || '');
+      return exact.has(name) || patterns.some(matches => matches(name));
+    };
   }
 
   /**
@@ -522,13 +550,11 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Builds a directory listing entry similar to MATLAB `dir` output.
    * @param {string} full_path Absolute file/folder path.
+   * @param {Object} [metadata] Metadata already retrieved in a directory listing.
    * @returns {(Object|false)} Directory entry object or false when stat fails.
    */
-  _makeDirEntry(full_path) {
-    if(!this.jsl.inter.fs || typeof this.jsl.inter.fs.lstatSync !== 'function') {
-      return false;
-    }
-    var stats = this.jsl.inter.fs.lstatSync(full_path, { throwIfNoEntry: false });
+  _makeDirEntry(full_path, metadata) {
+    const stats = metadata ?? this.jsl.inter.env._lstatPath?.(full_path);
     if(!stats) {
       return false;
     }
@@ -541,9 +567,9 @@ class PRDC_JSLAB_LIB_BASIC {
     return {
       name: name,
       folder: folder,
-      date: stats.mtime,
+      date: stats.mtime ?? (Number.isFinite(stats.mtimeMs) ? new Date(stats.mtimeMs) : undefined),
       bytes: stats.size,
-      isdir: stats.isDirectory()
+      isdir: stats.isdir ?? stats.isDirectory()
     };
   }
 
@@ -709,25 +735,27 @@ class PRDC_JSLAB_LIB_BASIC {
       return [];
     }
 
-    var items = this.jsl.inter.env.readDir(resolved.directory);
+    const env = this.jsl.inter.env;
+    const items = env._readDirMetadata?.(resolved.directory) ?? env.readDir(resolved.directory);
     if(!Array.isArray(items)) {
       return [];
     }
     var out = [];
-    var wildcard_re = null;
+    var matches = null;
     if(resolved.type === 'wildcard') {
-      wildcard_re = this._wildcardToRegExp(resolved.pattern);
+      matches = this._wildcardMatcher(resolved.pattern);
     }
 
-    items.forEach((name) => {
-      if(wildcard_re && !wildcard_re.test(name)) {
+    items.forEach(item => {
+      const name = typeof item === 'string' ? item : item.name;
+      if(matches && !matches(name)) {
         return;
       }
       if(typeof this.jsl.inter.env.pathJoin !== 'function') {
         return;
       }
       var full_path = this.jsl.inter.env.pathJoin(resolved.directory, name);
-      var entry = this._makeDirEntry(full_path);
+      var entry = this._makeDirEntry(full_path, typeof item === 'string' ? undefined : item);
       if(entry) {
         out.push(entry);
       }
@@ -811,6 +839,7 @@ class PRDC_JSLAB_LIB_BASIC {
    * Resolves a file/module using the active search path.
    * Compatible with MATLAB/Octave `which`.
    * @param {string} name File/module name.
+   * @param {*} option
    * @returns {(string|boolean)} Resolved absolute path, or false if not found.
    */
   which(name, option) {
@@ -857,7 +886,7 @@ class PRDC_JSLAB_LIB_BASIC {
     if(filters.length === 0) {
       return vars;
     }
-    return vars.filter((name) => this._matchesWildcardFilters(name, filters));
+    return vars.filter(this._workspaceNameFilter(filters));
   }
 
   /**
@@ -876,13 +905,13 @@ class PRDC_JSLAB_LIB_BASIC {
     if(filters.length === 0) {
       return rows;
     }
-    return rows.filter((row) => {
-      return Array.isArray(row) && this._matchesWildcardFilters(row[0], filters);
-    });
+    const matches = this._workspaceNameFilter(filters);
+    return rows.filter(row => Array.isArray(row) && matches(row[0]));
   }
 
   /**
    * Handles cmd help.
+   * @returns {void}
    */
   _cmd_help() {
     this.jsl.inter.env.cmd_help();
@@ -892,6 +921,7 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Displays application info.
+   * @returns {void}
    */
   _info() {
     this.jsl.inter.env.info();
@@ -901,6 +931,7 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Opens the settings menu.
+   * @returns {void}
    */
   _settings() {
     this.jsl.inter.env.settings();
@@ -919,6 +950,7 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Changes the current working directory to the specified path.
    * @param {string} new_path The new path to set as the current working directory.
+   * @returns {void}
    */
   cd(new_path) {
     this.jsl.inter.env.cd(new_path);
@@ -968,15 +1000,17 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Updates the workspace display based on the current state.
+   * @returns {void}
    */
   updateWorkspace() {
-    this.jsl.inter.env.updateWorkspace();
+    this.jsl.inter.env.setWorkspace();
     this.jsl.no_ans = true;
     this.jsl.ignore_output = true;
   }
 
   /**
    * Updates the file browser display based on the current state.
+   * @returns {void}
    */
   updateFileBrowser() {
     this.jsl.inter.env.updateFileBrowser();
@@ -986,6 +1020,7 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Clears the workspace.
+   * @returns {void}
    */
   _clear() {
     this.jsl.clear();
@@ -993,6 +1028,7 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Clears the command window.
+   * @returns {void}
    */
   _clc() {
     this.jsl.inter.env.clc();
@@ -1063,6 +1099,7 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Displays an error message.
    * @param {string} msg The error message to display.
+   * @returns {void}
    */
   error(msg) {
     this.jsl.inter.env.error(msg);
@@ -1073,6 +1110,7 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Displays a general message.
    * @param {string} msg The message to display.
+   * @returns {*}
    */
   disp(msg) {
     this.jsl.inter.env.disp(msg);
@@ -1084,6 +1122,7 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Displays a general message with monospaced font.
    * @param {string} msg The message to display.
+   * @returns {*}
    */
   dispMonospaced(msg) {
     this.jsl.inter.env.dispMonospaced(msg);
@@ -1095,6 +1134,7 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Displays a warning message.
    * @param {string} msg The warning message to display.
+   * @returns {void}
    */
   warn(msg) {
     this.jsl.inter.env.warn(msg);
@@ -1105,6 +1145,7 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Opens a specified file in the editor or just opens the editor if no file is specified.
    * @param {string} [filepath] The path to the file to open in the editor.
+   * @returns {void}
    */
   _editor(filepath) {
     this.jsl.inter.env.editor(filepath);
@@ -1114,6 +1155,7 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Logs a point in the script for debugging purposes.
+   * @returns {void}
    */
   _logpoint() {
     this.jsl.inter.env.setWorkspace();
@@ -1121,6 +1163,7 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Updates the workspace or environment at a specific point during script execution.
+   * @returns {void}
    */
   _updatepoint() {
     this._logpoint();
@@ -1128,6 +1171,7 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Pauses at a real debugger frame, preserving the user's call stack.
+   * @returns {void}
    */
   _breakpoint() {
     debugger;
@@ -1135,6 +1179,7 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Alias for a debugger breakpoint.
+   * @returns {void}
    */
   _debug() {
     debugger;
@@ -1142,6 +1187,7 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Pauses execution for variable inspection and stepping.
+   * @returns {void}
    */
   _pause() {
     debugger;
@@ -1149,6 +1195,7 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Forces the script execution to stop at a designated point.
+   * @returns {void}
    */
   _stoppoint() {
     this.jsl.inter.env.interruptExecution();
@@ -1157,6 +1204,7 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Marks an endpoint in the script, throwing an error to signify a critical stop or exit point in execution.
+   * @returns {void}
    */
   _endPoint() {
     throw new Error(this.jsl.inter.lang.string(116));
@@ -1165,6 +1213,7 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Opens a specified file in an editor or opens the editor to a default or previously specified file.
    * @param {string} [filepath] - Path to the file to be opened in the editor.
+   * @returns {void}
    */
   edit(filepath) {
     this._editor(filepath);
@@ -1172,6 +1221,7 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Opens the Assistant chat window.
+   * @returns {void}
    */
   assistant() {
     this.jsl.inter.env.assistant();
@@ -1183,15 +1233,23 @@ class PRDC_JSLAB_LIB_BASIC {
    * Opens the Simulate window and optionally loads a .jslmo project or imports a .mo file.
    * @param {string} [filepath] Simulate project or Modelica source file.
    * @param {Object} [options] Parameters, simulation settings, run and animation options.
-   * @returns {Promise<Object>} Simulate operation result.
+   * @returns {Promise<Object|false>} Simulate operation result or false after workspace cancellation.
    */
   async simulate(filepath, options) {
+    const execution = this.jsl.inter.execution;
+    const current = execution?.current;
+    const signal = execution?.signal?.();
+    if(signal?.aborted) return false;
     if(typeof filepath === 'string' && filepath.length) {
       filepath = this.jsl.pathResolve(filepath);
     }
-    var result = await this.jsl.inter.env.simulate(filepath, options);
-    this.jsl.no_ans = true;
-    this.jsl.ignore_output = true;
+    const result = await PRDC_JSLAB_EXECUTION.waitForOperation(this.jsl.inter.env.simulate(filepath, options),
+      signal, this.jsl._Promise || Promise);
+    if(signal?.aborted) return false;
+    if(execution?.current === current) {
+      this.jsl.no_ans = true;
+      this.jsl.ignore_output = true;
+    }
     if(!result || !result.success) {
       throw new Error(result && result.error || 'Simulate operation failed.');
     }
@@ -1243,6 +1301,7 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Opens a specified example script in the editor window.
    * @param {string} filename - Name of the example file to open.
+   * @returns {*}
    */
   openExample(filename) {
     const env = this.jsl.inter.env;
@@ -1275,7 +1334,15 @@ class PRDC_JSLAB_LIB_BASIC {
   _withExamples(action, show = false) {
     const env = this.jsl.inter.env;
     if(typeof env.prepareExamples === 'function') {
-      return env.prepareExamples(show).then(folder => show ? folder : action(folder));
+      const workspace = this.jsl.inter.execution?.signal();
+      if(workspace?.aborted) return;
+      const pending = env.prepareExamples();
+      return PRDC_JSLAB_EXECUTION.waitForOperation(pending, workspace, this.jsl._Promise || Promise).then(folder => {
+        if(workspace?.aborted) return;
+        if(!show) return action(folder);
+        env.cd(folder);
+        return folder;
+      });
     }
     return action(env.pathJoin(this.jsl.app_path, 'examples'));
   }
@@ -1306,7 +1373,11 @@ class PRDC_JSLAB_LIB_BASIC {
    * @returns {Promise<*>} Restored value.
    */
   async loadObject(payload, options = {}) {
-    var result = await this._workspace_serializer.deserializeObject(payload, options);
+    const signal = this.jsl.inter.execution?.signal?.();
+    if(signal?.aborted) return;
+    const pending = this._workspace_serializer.deserializeObject(payload, { ...options, signal });
+    var result = await PRDC_JSLAB_EXECUTION.waitForOperation(pending, signal, this.jsl._Promise || Promise);
+    if(signal?.aborted) return;
     if(result.warnings && result.warnings.length) {
       this.jsl.inter.env.warn('@loadObject: ' + result.warnings.join(' '));
     }
@@ -1320,11 +1391,15 @@ class PRDC_JSLAB_LIB_BASIC {
    * @returns {Promise<boolean>} True if class was loaded.
    */
   async loadClass(class_name, class_path) {
-    var loaded = await this._workspace_serializer.loadClass(
+    const signal = this.jsl.inter.execution?.signal?.();
+    if(signal?.aborted) return false;
+    const pending = this._workspace_serializer.loadClass(
       class_name,
       class_path,
-      { save_dir: this.jsl.current_path }
+      { save_dir: this.jsl.current_path, signal }
     );
+    var loaded = await PRDC_JSLAB_EXECUTION.waitForOperation(pending, signal, this.jsl._Promise || Promise);
+    if(signal?.aborted) return false;
 
     if(!loaded) {
       var load_class_msg = this.jsl.formatLang(500, {
@@ -1340,10 +1415,11 @@ class PRDC_JSLAB_LIB_BASIC {
    * Saves specified variables to a file using workspace serializer.
    * @param {string} file_path - Path where variables will be saved.
    * @param {...string} args - Variables to save. If omitted or 'all', saves all workspace variables.
+   * @returns {void}
    */
   save(file_path, ...args) {
     var obj = this;
-    var vars = {};
+    var vars = Object.create(null);
     if(args.length == 0 || (args.length == 1 && args[0] == 'all')) {
       var properties = this.jsl.getWorkspaceProperties();
       properties.forEach(function(property) {
@@ -1351,7 +1427,7 @@ class PRDC_JSLAB_LIB_BASIC {
       });
     } else {
       args.forEach(function(property) {
-        if(obj.jsl.context.hasOwnProperty(property)) {
+        if(Object.hasOwn(obj.jsl.context, property)) {
           vars[property] = obj.jsl.context[property];
         }
       });
@@ -1375,9 +1451,12 @@ class PRDC_JSLAB_LIB_BASIC {
    * Loads variables from a specified file into the specified scope or the default script context.
    * Supports current JSLAB workspace format and legacy plain JSON object files.
    * @param {...*} args - A single filename or a scope and filename to specify where to load the variables.
+   * @returns {Promise<boolean>}
    */
   async load(...args) {
     var obj = this;
+    const signal = this.jsl.inter.execution?.signal?.();
+    if(signal?.aborted) return false;
     var scope = obj.jsl.context;
     var file_path;
     if(args.length > 1) {
@@ -1399,9 +1478,9 @@ class PRDC_JSLAB_LIB_BASIC {
         var parsed = JSON.parse(raw);
         var deserialize_result;
         if(this._workspace_serializer.isSerializedPayload(parsed)) {
-          deserialize_result = await this._workspace_serializer.deserializeWorkspace(parsed, {
-            save_file_path: file_path
-          });
+          const pending = this._workspace_serializer.deserializeWorkspace(parsed, { save_file_path: file_path, signal });
+          deserialize_result = await PRDC_JSLAB_EXECUTION.waitForOperation(pending, signal, this.jsl._Promise || Promise);
+          if(signal?.aborted) return false;
           if(deserialize_result.warnings && deserialize_result.warnings.length) {
             this.jsl.inter.env.warn('@load: ' + deserialize_result.warnings.join(' '));
           }
@@ -1414,11 +1493,17 @@ class PRDC_JSLAB_LIB_BASIC {
           this.jsl.inter.env.error('@load: ' + this.jsl.inter.lang.string(118) + '.');
           return false;
         }
-        Object.keys(vars).forEach(function(property) {
-          scope[property] = vars[property];
-        });
+        for(const property of Object.keys(vars)) {
+          if(signal?.aborted) return false;
+          if(property === '__proto__' && !Object.hasOwn(scope, property)) {
+            Object.defineProperty(scope, property, { value: vars[property], writable: true, enumerable: true, configurable: true });
+          } else {
+            scope[property] = vars[property];
+          }
+        }
         return true;
       } catch(err) {
+        if(signal?.aborted) return false;
         this.jsl.inter.env.error('@load: ' + this.jsl.inter.lang.string(118) + '.');
         return false;
       }
@@ -1499,27 +1584,20 @@ class PRDC_JSLAB_LIB_BASIC {
       seen[str] = true;
       found.push({ value: str, score: score, inherited: !!inherited });
     }
-    function gatherCompletions(obj) {
+    const gatherCompletions = obj => {
       if(obj === null || obj === undefined) {
         return;
       }
-      if(typeof obj !== 'object' && typeof obj !== 'function') {
-        obj = Object(obj);
-      }
-      if(!Object.getOwnPropertyNames || !Object.getPrototypeOf) {
-        for(var name in obj) {
-          maybeAdd(name);
-        }
-      } else {
-        var inherited = false;
-        for(var o = obj; o; o = Object.getPrototypeOf(o)) {
-          Object.getOwnPropertyNames(o).forEach(function(name) {
+      let inherited = false;
+      try {
+        for(const owner of this._consolePrototypeChain(Object(obj))) {
+          Object.getOwnPropertyNames(owner).forEach(function(name) {
             maybeAdd(name, inherited);
           });
           inherited = true;
         }
-      }
-    }
+      } catch {}
+    };
 
     if(request.expression) {
       var expression_result = this._resolveConsoleExpression(request.expression);
@@ -1577,18 +1655,24 @@ class PRDC_JSLAB_LIB_BASIC {
     var map_match = /([A-Za-z_$][\w$]*(?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*(?:"[^"]*"|'[^']*'|\d+)\s*\]))*)\s*\.\s*(?:get|set|delete)\s*\(\s*$/.exec(String(request.input || ''));
     if(map_match) {
       var map_result = this._resolveConsoleExpression(map_match[1]);
-      if(map_result.success && map_result.value instanceof Map) {
-        items = Array.from(map_result.value.keys()).slice(0, 1000).map(function(key) {
-          if(typeof key === 'string') {
-            return JSON.stringify(key);
+      if(map_result.success && map_result.value != null) {
+        try {
+          for(const owner of this._consolePrototypeChain(Object(map_result.value))) {
+            if(owner !== Map.prototype) continue;
+            const keys = [];
+            let scanned = 0;
+            for(const key of Map.prototype.keys.call(map_result.value)) {
+              if(typeof key === 'string') {
+                keys.push(JSON.stringify(key));
+              } else if(['number', 'bigint', 'boolean'].includes(typeof key) || key === null) {
+                keys.push(String(key));
+              }
+              if(++scanned >= 1000) break;
+            }
+            items = keys;
+            break;
           }
-          if(['number', 'bigint', 'boolean'].includes(typeof key) || key === null) {
-            return String(key);
-          }
-          return null;
-        }).filter(function(key) {
-          return key !== null;
-        });
+        } catch {}
       }
     }
     if(Array.isArray(request.history) && request.input) {
@@ -1612,6 +1696,8 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Returns enumerable own property names, matching the DevTools helper.
+   * @param {*} object
+   * @returns {*}
    */
   keys(object) {
     return Object.keys(Object(object));
@@ -1619,6 +1705,8 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Returns enumerable own property values, matching the DevTools helper.
+   * @param {*} object
+   * @returns {*}
    */
   values(object) {
     return Object.values(Object(object));
@@ -1626,17 +1714,25 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Copies a bounded textual representation to the system clipboard.
+   * @param {*} object
+   * @returns {Promise<void>}
    */
   async copy(object) {
-    var text = typeof object === 'string' ? object : this.jsl.inter.format.safeStringify(object, 20, false);
-    await this.jsl.inter.env.copyText(text);
+    const execution = this.jsl.inter.execution;
+    const current = execution?.current;
+    const signal = execution?.signal?.();
+    if(signal?.aborted) return;
+    const text = typeof object === 'string' ? object : this.jsl.inter.format.safeStringify(object, 20, false);
+    await PRDC_JSLAB_EXECUTION.waitForOperation(this.jsl.inter.env.copyText(text), signal, this.jsl._Promise || Promise);
+    if(signal?.aborted || execution?.current !== current) return;
     this.jsl.no_ans = true;
     this.jsl.ignore_output = true;
-    return undefined;
   }
 
   /**
    * Displays a value as an expandable console object.
+   * @param {*} object
+   * @returns {*}
    */
   inspect(object) {
     this._inspected_objects.unshift(object);
@@ -1649,17 +1745,19 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Finds reachable workspace objects constructed by the supplied class.
+   * @param {Function} constructor Class or constructor function to search for.
+   * @returns {Array<Object>} Matching workspace objects.
    */
   queryObjects(constructor) {
     if(typeof constructor !== 'function') {
       throw new TypeError('Expected a constructor.');
     }
-    var found = [];
-    var seen = new WeakSet();
-    var queue = [this.jsl.context];
-    var remaining = 10000;
-    while(queue.length && remaining-- > 0) {
-      var value = queue.shift();
+    const found = [];
+    const seen = new WeakSet();
+    const queue = [this.jsl.context];
+    const limit = 10000;
+    for(let index = 0; index < queue.length; index++) {
+      const value = queue[index];
       if(value === null || (typeof value !== 'object' && typeof value !== 'function') || seen.has(value)) {
         continue;
       }
@@ -1669,85 +1767,149 @@ class PRDC_JSLAB_LIB_BASIC {
           found.push(value);
         }
       } catch(err) {}
-      var descriptors;
+      if(queue.length >= limit) continue;
+      const previous_length = queue.length;
       try {
-        descriptors = Object.getOwnPropertyDescriptors(value);
-      } catch(err) {
-        continue;
-      }
-      Reflect.ownKeys(descriptors).forEach(function(key) {
-        var descriptor = descriptors[key];
-        if(descriptor && Object.prototype.hasOwnProperty.call(descriptor, 'value')) {
-          queue.push(descriptor.value);
+        for(const key of Reflect.ownKeys(value)) {
+          const descriptor = Object.getOwnPropertyDescriptor(value, key);
+          if(descriptor && Object.hasOwn(descriptor, 'value')) {
+            queue.push(descriptor.value);
+            if(queue.length >= limit) break;
+          }
         }
-      });
+      } catch(err) {
+        queue.length = previous_length;
+      }
     }
     return found;
   }
 
   /**
    * Returns listeners installed through monitorEvents().
+   * @param {*} object
+   * @returns {*}
    */
   getEventListeners(object) {
-    var listeners = this._monitored_events.get(object) || [];
-    return listeners.reduce(function(result, listener) {
-      (result[listener.type] ||= []).push({ listener: listener.handler, useCapture: false,
-        passive: false, once: false });
-      return result;
-    }, {});
+    const state = this._monitored_events.get(object);
+    return Object.fromEntries(Array.from(state?.handlers || [], ([type, listener]) =>
+      [type, [{ listener, useCapture: false, passive: false, once: false }]]));
   }
 
   /**
-   * Logs selected EventTarget events until unmonitorEvents() is called.
+   * Expands event group names for monitoring and unmonitoring.
+   * @param {string|string[]} [events] Event types or group names, with all groups used by default.
+   * @returns {string[]} Individual event types.
    */
-  monitorEvents(object, events) {
-    if(!object || typeof object.addEventListener !== 'function') {
-      throw new TypeError('Expected an EventTarget.');
-    }
-    var groups = {
+  _eventMonitorTypes(events) {
+    const groups = {
       mouse: ['mousedown', 'mouseup', 'click', 'dblclick', 'mousemove', 'mouseover', 'mouseout', 'wheel'],
       key: ['keydown', 'keyup', 'keypress', 'input'],
       touch: ['touchstart', 'touchmove', 'touchend', 'touchcancel'],
       control: ['resize', 'scroll', 'focus', 'blur', 'select', 'change', 'submit', 'reset']
     };
-    var types = events === undefined ? Object.values(groups).flat() :
-      (Array.isArray(events) ? events : [events]).flatMap(type => groups[type] || [type]);
-    var records = this._monitored_events.get(object) || [];
-    types.forEach((type) => {
-      if(records.some(record => record.type === type)) {
-        return;
-      }
-      var handler = event => this.jsl.inter.env.disp(event);
-      object.addEventListener(type, handler);
-      records.push({ type: type, handler: handler });
-    });
-    this._monitored_events.set(object, records);
-    return object;
+    return events === undefined ? Object.values(groups).flat() :
+      (Array.isArray(events) ? events : [events]).flatMap(type => Object.hasOwn(groups, type) ? groups[type] : [type]);
   }
 
   /**
-   * Stops event logging installed by monitorEvents().
+   * Logs selected EventTarget events until unmonitored or the workspace is cleaned up.
+   * @param {EventTarget} object Event source.
+   * @param {string|string[]} [events] Event types or group names.
+   * @returns {EventTarget} The event source.
    */
-  unmonitorEvents(object, events) {
-    var records = this._monitored_events.get(object) || [];
-    var types = events === undefined ? null : new Set(Array.isArray(events) ? events : [events]);
-    records = records.filter(function(record) {
-      if(types && !types.has(record.type)) {
-        return true;
+  monitorEvents(object, events) {
+    if(!object || typeof object.addEventListener !== 'function') {
+      throw new TypeError('Expected an EventTarget.');
+    }
+    const types = this._eventMonitorTypes(events);
+    if(!types.length) return object;
+    const generation = this.jsl.inter.execution?.generation;
+    let state = this._monitored_events.get(object);
+    if(state && state.generation !== generation) {
+      this.unmonitorEvents(object);
+      state = undefined;
+    }
+    if(!state) {
+      state = { generation, handlers: new Map() };
+      const target = new WeakRef(object);
+      const owner = state;
+      const unregister = this.jsl.addForCleanup(state, () => {
+        const current = target.deref();
+        if(current && this._monitored_events.get(current) === owner) this.unmonitorEvents(current);
+        else owner.unregister();
+      });
+      owner.unregister = () => {
+        this._event_monitor_finalizer.unregister(owner);
+        unregister();
+      };
+      this._event_monitor_finalizer.register(object, unregister, owner);
+      this._monitored_events.set(object, state);
+    }
+    const { handlers } = state;
+    try {
+      for(const type of types) {
+        if(handlers.has(type)) continue;
+        const handler = event => {
+          if(generation === this.jsl.inter.execution?.generation && handlers.get(type) === handler) {
+            this.jsl.inter.env.disp(event);
+          }
+        };
+        object.addEventListener(type, handler);
+        const isCurrent = this._monitored_events.get(object) === state && generation === this.jsl.inter.execution?.generation;
+        if(!isCurrent || handlers.has(type)) {
+          object.removeEventListener(type, handler);
+          if(!isCurrent) break;
+          continue;
+        }
+        handlers.set(type, handler);
       }
-      object.removeEventListener(record.type, record.handler);
-      return false;
-    });
-    if(records.length) {
-      this._monitored_events.set(object, records);
-    } else {
-      this._monitored_events.delete(object);
+    } finally {
+      if(!handlers.size && this._monitored_events.get(object) === state) {
+        this._monitored_events.delete(object);
+        state.unregister?.();
+      }
     }
     return object;
   }
 
   /**
+   * Stops event logging installed by monitorEvents().
+   * @param {EventTarget} object Event source.
+   * @param {string|string[]} [events] Event types or group names, with all monitored events removed by default.
+   * @returns {EventTarget} The event source.
+   */
+  unmonitorEvents(object, events) {
+    const state = this._monitored_events.get(object);
+    if(!state) return object;
+    const { handlers } = state;
+    const types = events === undefined ? handlers.keys() : this._eventMonitorTypes(events);
+    const retired = [];
+    for(const type of types) {
+      if(!handlers.has(type)) continue;
+      retired.push([type, handlers.get(type)]);
+      handlers.delete(type);
+    }
+    if(!handlers.size) {
+      this._monitored_events.delete(object);
+      state.unregister?.();
+    }
+    const errors = [];
+    for(const [type, handler] of retired) {
+      try {
+        object.removeEventListener(type, handler);
+      } catch(error) {
+        errors.push(error);
+      }
+    }
+    if(errors.length === 1) throw errors[0];
+    if(errors.length > 1) throw new AggregateError(errors, errors.map(String).join('\n'));
+    return object;
+  }
+
+  /**
    * Displays XML/HTML markup when available.
+   * @param {*} object
+   * @returns {*}
    */
   dirxml(object) {
     return this.inspect(object && object.outerHTML ? object.outerHTML : object);
@@ -1755,6 +1917,8 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Logs calls to a function referenced directly by a workspace variable.
+   * @param {Function} func
+   * @returns {*}
    */
   monitor(func) {
     return this._setFunctionMonitor(func, false);
@@ -1762,6 +1926,8 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Stops call logging installed by monitor().
+   * @param {Function} func
+   * @returns {*}
    */
   unmonitor(func) {
     return this._removeFunctionMonitor(func);
@@ -1769,6 +1935,8 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Breaks when a workspace function is called; `debug` remains JSLAB's debug flag.
+   * @param {Function} func
+   * @returns {*}
    */
   debugFunction(func) {
     return this._setFunctionMonitor(func, true);
@@ -1776,6 +1944,8 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Removes a breakpoint wrapper installed by debugFunction().
+   * @param {Function} func
+   * @returns {*}
    */
   undebug(func) {
     return this._removeFunctionMonitor(func);
@@ -1784,39 +1954,57 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Handles set function monitor.
    * @private
+   * @param {Function} func
+   * @param {*} break_on_call
+   * @returns {*}
    */
   _setFunctionMonitor(func, break_on_call) {
     if(typeof func !== 'function') {
       throw new TypeError('Expected a function.');
     }
-    if(this._monitored_functions.has(func)) {
-      return func;
+    const execution = this.jsl.inter.execution;
+    const generation = execution?.generation;
+    const previous = this._monitored_functions.get(func);
+    if(previous) {
+      if(previous.generation === generation) {
+        previous.break_on_call = break_on_call;
+        return previous.wrapper;
+      }
+      this._removeFunctionMonitor(func);
+      func = previous.original;
     }
-    var obj = this;
-    var wrapper = function(...args) {
-      if(break_on_call) {
-        debugger;
-      } else {
-        obj.jsl.inter.env.disp((func.name || 'function') + ' called with', args);
+    const record = { original: func, properties: [], generation, break_on_call };
+    const report = args => {
+      if(generation === execution?.generation && this._monitored_functions.has(wrapper)) {
+        if(record.break_on_call) {
+          debugger;
+        } else {
+          this.jsl.inter.env.disp((func.name || 'function') + ' called with', args);
+        }
       }
-      if(new.target) {
-        return Reflect.construct(func, args, new.target);
-      }
-      return Reflect.apply(func, this, args);
     };
-    var replaced = [];
+    const wrapper = new Proxy(func, {
+      apply(target, receiver, args) {
+        report(args);
+        return Reflect.apply(target, receiver, args);
+      },
+      construct(target, args, constructor) {
+        report(args);
+        return Reflect.construct(target, args, constructor === wrapper ? target : constructor);
+      }
+    });
     var descriptors = Object.getOwnPropertyDescriptors(this.jsl.context);
     Reflect.ownKeys(descriptors).forEach((key) => {
       var descriptor = descriptors[key];
       if(descriptor && descriptor.value === func && descriptor.writable) {
         this.jsl.context[key] = wrapper;
-        replaced.push(key);
+        record.properties.push(key);
       }
     });
-    if(!replaced.length) {
+    if(!record.properties.length) {
       throw new Error('Function must be assigned to a writable workspace variable.');
     }
-    var record = { original: func, wrapper: wrapper, properties: replaced };
+    record.wrapper = wrapper;
     this._monitored_functions.set(func, record);
     this._monitored_functions.set(wrapper, record);
     return wrapper;
@@ -1825,19 +2013,22 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Handles remove function monitor.
    * @private
+   * @param {Function} func
+   * @returns {boolean}
    */
   _removeFunctionMonitor(func) {
     var record = this._monitored_functions.get(func);
     if(!record) {
       return false;
     }
-    record.properties.forEach((key) => {
-      if(this.jsl.context[key] === record.wrapper) {
-        this.jsl.context[key] = record.original;
-      }
-    });
     this._monitored_functions.delete(record.original);
     this._monitored_functions.delete(record.wrapper);
+    for(const key of record.properties) {
+      const descriptor = Object.getOwnPropertyDescriptor(this.jsl.context, key);
+      if(descriptor?.writable && descriptor.value === record.wrapper) {
+        this.jsl.context[key] = record.original;
+      }
+    }
     return true;
   }
 
@@ -2044,7 +2235,25 @@ class PRDC_JSLAB_LIB_BASIC {
   }
 
   /**
+   * Iterates console property owners, stopping at proxy objects when the host can identify them.
+   * @param {Object} value Starting object.
+   * @returns {Iterable<Object>} Own object and prototypes without repeats.
+   */
+  *_consolePrototypeChain(value) {
+    const env = this.jsl.inter?.env;
+    const visited = new Set();
+    for(let owner = value; owner && !visited.has(owner) && !env?._isWorkspaceProxy?.(owner);
+        owner = Object.getPrototypeOf(owner)) {
+      visited.add(owner);
+      yield owner;
+    }
+  }
+
+  /**
    * Returns a data property without invoking an accessor. @private
+   * @param {*} value
+   * @param {*} property
+   * @returns {Object}
    */
   _getConsoleDataProperty(value, property) {
     if(value == null) {
@@ -2057,7 +2266,7 @@ class PRDC_JSLAB_LIB_BASIC {
       return { success: false, reason: 'object' };
     }
     try {
-      for(var current = target; current; current = Object.getPrototypeOf(current)) {
+      for(const current of this._consolePrototypeChain(target)) {
         var descriptor = Object.getOwnPropertyDescriptor(current, property);
         if(!descriptor) {
           continue;
@@ -2073,17 +2282,26 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Returns a side-effect-free eager preview descriptor. @private
+   * @param {*} expression
+   * @returns {Object}
    */
   _getConsolePreview(expression) {
     var result = this._resolveConsoleExpression(expression);
     if(!result.success) {
       return { success: false, reason: result.reason };
     }
-    return { success: true, value: this.jsl.inter.format._consoleValue(result.value) };
+    try {
+      if(!this.jsl.inter.env._isWorkspaceProxy?.(result.value)) {
+        return { success: true, value: this.jsl.inter.format._consoleValue(result.value) };
+      }
+    } catch {}
+    return { success: false, reason: 'unavailable' };
   }
 
   /**
    * Reports whether Enter should execute the current prompt. @private
+   * @param {*} code
+   * @returns {boolean}
    */
   _isConsoleExpressionComplete(code) {
     var source = String(code || '');
@@ -2102,6 +2320,8 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Builds a conservative function signature for the active call. @private
+   * @param {*} input
+   * @returns {*}
    */
   _getConsoleArgumentHint(input) {
     var text = String(input || '');
@@ -2129,6 +2349,8 @@ class PRDC_JSLAB_LIB_BASIC {
     if(!resolved.success || typeof resolved.value !== 'function') {
       return null;
     }
+    const function_name = this._getConsoleDataProperty(resolved.value, 'name');
+    if(!function_name.success) return null;
     var source;
     try {
       source = Function.prototype.toString.call(resolved.value);
@@ -2138,14 +2360,17 @@ class PRDC_JSLAB_LIB_BASIC {
     var params = /^\s*(?:async\s*)?(?:function\s*)?[^\(]*\(([^)]*)\)/.exec(source) ||
       /^\s*(?:async\s*)?([^=()]*)=>/.exec(source);
     if(!params) {
-      return resolved.value.name ? resolved.value.name + '(...)' : null;
+      return function_name.value ? function_name.value + '(...)' : null;
     }
-    var name = resolved.value.name || match[1].split('.').pop();
+    var name = function_name.value || match[1].split('.').pop();
     var arguments_text = params[1].trim();
-    if(!arguments_text && resolved.value.length > 0 && source.includes('[native code]')) {
-      arguments_text = Array.from({ length: resolved.value.length }, function(_value, index) {
-        return 'arg' + (index + 1);
-      }).join(', ');
+    if(!arguments_text && source.includes('[native code]')) {
+      const count = this._getConsoleDataProperty(resolved.value, 'length').value;
+      if(typeof count === 'number' && count > 0) {
+        arguments_text = Array.from({ length: count }, function(_value, index) {
+          return 'arg' + (index + 1);
+        }).join(', ');
+      }
     }
     return name + '(' + arguments_text + ')';
   }
@@ -2217,23 +2442,27 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Checks if there is available update
-   * @returns {boolean} True if there is available update; otherwise, false.
+   * @returns {Promise<boolean|undefined>} Whether an update exists, or undefined if the check reports an error.
    */
   async checkForUpdate() {
+    const signal = this.jsl.inter.execution?.signal();
+    if(signal?.aborted) return false;
     if(this.jsl.inter.networking.isOnline()) {
       try {
         var api_base = 'https://api.github.com/repos/PR-DC/JSLAB';
 
         const rel = await fetch(`${api_base}/releases/latest`, {
-          headers: { 'Accept': 'application/vnd.github+json' }
+          headers: { 'Accept': 'application/vnd.github+json' },
+          signal
         });
+        if(signal?.aborted) return false;
 
         var latest_version;
         if(rel.ok) {
           const { tag_name } = await rel.json();   // e.g. "v1.5.0"
           latest_version = tag_name;
         } else if(rel.status === 404) {
-          const tagRes = await fetch(`${api_base}/tags?per_page=1`);
+          const tagRes = await fetch(`${api_base}/tags?per_page=1`, { signal });
           const [ { name } ] = await tagRes.json(); // e.g. "v1.5.0-beta.1"
           latest_version = name;
         } else {
@@ -2241,12 +2470,14 @@ class PRDC_JSLAB_LIB_BASIC {
           this.jsl.inter.env.error('@checkForUpdate: ' + this.jsl.inter.lang.string(237));
         }
 
+        if(signal?.aborted) return false;
         var check = this.compareVersions(this.jsl.inter.env.version, latest_version) === -1;
         if(check) {
           this.jsl.inter.env.disp('@checkForUpdate: ' + this.jsl.inter.lang.string(238) + '<a href="https://github.com/PR-DC/JSLAB/releases" class="external-link">https://github.com/PR-DC/JSLAB/releases</a>');
         }
         return check;
       } catch(err) {
+        if(signal?.aborted) return false;
         this.jsl._console.log(err);
         this.jsl.inter.env.error('@checkForUpdate: ' + this.jsl.inter.lang.string(237));
       }
@@ -2258,23 +2489,30 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Unloads a previously required module from the cache.
    * @param {string} module - The module to unrequire.
+   * @returns {*}
    */
   unrequire(module) {
     if(this.jsl.inter.execution?.module_cache) {
       return this.jsl.inter.execution.module_cache.unrequire(module);
     }
     module = this.jsl.pathResolve(module);
-    if(this.jsl.required_modules.includes(module)) {
-      var name = require.resolve(module);
-      if(name) {
-        delete require.cache[name];
-      }
-      this.jsl.inter.array.removeElementByValue(this.jsl.required_modules, module);
+    if(!module) return;
+    let name;
+    try {
+      name = require.resolve(module);
+    } catch {
+      return;
+    }
+    if(this.jsl.required_modules.includes(name)) {
+      this.jsl.inter.env._clearNativeModuleCache?.(name);
+      this.jsl.inter.array.removeElementByValue(this.jsl.required_modules, name);
+      this.jsl.onStatsChange();
     }
   }
 
   /**
    * Resets app.
+   * @returns {void}
    */
   resetApp() {
     this.jsl.inter.env.resetApp();
@@ -2282,6 +2520,7 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Resets the sandbox environment to its initial state.
+   * @returns {void}
    */
   resetSandbox() {
     this.jsl.inter.env.resetSandbox();
@@ -2299,6 +2538,7 @@ class PRDC_JSLAB_LIB_BASIC {
    * Installs a module located at the specified path.
    * @param {string} path - The path to the module.
    * @param {boolean} [show_output=true] - Whether to show output in the command window.
+   * @returns {void}
    */
   installModule(path, show_output = false) {
     path = this.jsl.inter.file_system._resolveModuleDirectory(path, '@installModule');
@@ -2356,15 +2596,17 @@ class PRDC_JSLAB_LIB_BASIC {
    * Registers an object for cleanup with a specified cleanup function.
    * @param {Object} obj - The object to be registered for cleanup.
    * @param {Function} fun - The function to execute during cleanup.
+   * @returns {Function} Removes the registration after the resource closes.
    */
-  addForCleanup(...args) {
-    this.jsl.addForCleanup(...args);
+  addForCleanup(obj, fun) {
+    return this.jsl.addForCleanup(obj, fun);
   }
 
   /**
    * Adds one normalized path to a result list without duplicates.
    * @param {Array<string>} matches Result paths.
    * @param {string} path_in Candidate path.
+   * @returns {void}
    */
   _pushUniqueMatch(matches, path_in) {
       if(typeof path_in !== 'string' || !path_in.length) {
@@ -2388,17 +2630,17 @@ class PRDC_JSLAB_LIB_BASIC {
    */
   _collectStringArguments(args, trim = false, recursive = false) {
     const values = [];
-    for(const value of args) {
-      if(typeof value === 'string') {
-        const text = trim ? value.trim() : value;
-        if(text.length) {
-          values.push(text);
+    const collect = (list, trim_strings, visit_arrays) => {
+      for(const value of list) {
+        if(typeof value === 'string') {
+          const text = trim_strings ? value.trim() : value;
+          if(text.length) values.push(text);
+        } else if(visit_arrays && Array.isArray(value)) {
+          collect(value, recursive && trim_strings, recursive);
         }
-      } else if(Array.isArray(value)) {
-        values.push(...(recursive ? this._collectStringArguments(value, trim, true) :
-          value.filter(item => typeof item === 'string' && item.length)));
       }
-    }
+    };
+    collect(args, trim, true);
     return values;
   }
 
@@ -2436,6 +2678,7 @@ class PRDC_JSLAB_LIB_BASIC {
  * Controllable handle for one visible system Terminal window.
  */
 class PRDC_JSLAB_TERMINAL_WINDOW {
+
   /**
    * Initializes the terminal window instance.
    * @param {*} jsl Jsl.
@@ -2446,20 +2689,24 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
     Object.defineProperty(this, '_listeners', {
       value: { data: new Map(), exit: new Map() }, enumerable: false
     });
+    Object.defineProperty(this, '_waits', { value: new Set(), enumerable: false });
     this.id = info.id;
     this.name = info.name;
   }
 
   /**
    * Writes text exactly as if it were typed into the terminal.
+   * @param {*} data
+   * @returns {this|false} Terminal handle if the command was accepted.
    */
   write(data) {
-    this._jsl.inter.env.terminal('write', { id: this.id, value: String(data) });
-    return this;
+    return this._jsl.inter.env.terminal('write', { id: this.id, value: String(data) }) === false ? false : this;
   }
 
   /**
    * Writes text followed by Enter.
+   * @param {string} [data]
+   * @returns {this|false} Terminal handle if the command was accepted.
    */
   writeln(data = '') {
     return this.write(String(data) + '\r');
@@ -2467,6 +2714,7 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
 
   /**
    * Returns the bounded output currently captured for this terminal.
+   * @returns {*}
    */
   read() {
     var output = this._jsl.inter.env.terminal('read', { id: this.id });
@@ -2475,6 +2723,7 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
 
   /**
    * Returns only output received since the previous readNew call.
+   * @returns {*}
    */
   readNew() {
     var output = this._jsl.inter.env.terminal('read-new', { id: this.id });
@@ -2483,6 +2732,7 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
 
   /**
    * Clears captured output without changing the visible terminal screen.
+   * @returns {this}
    */
   clearOutput() {
     this._jsl.inter.env.terminal('clear-output', { id: this.id });
@@ -2491,6 +2741,7 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
 
   /**
    * Returns window and shell lifecycle information.
+   * @returns {*}
    */
   status() {
     return this._jsl.inter.env.terminal('status', { id: this.id }) || {
@@ -2500,11 +2751,14 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
 
   /**
    * Registers a callback invoked for every new raw output chunk.
+   * @param {Function} callback
+   * @returns {this}
    */
   onData(callback) {
     if(typeof callback !== 'function') {
       return this;
     }
+    this.offData(callback);
     var wrapped = this._jsl.inter.env.terminalOn(this.id, 'data', callback);
     if(wrapped) {
       this._listeners.data.set(callback, wrapped);
@@ -2514,6 +2768,8 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
 
   /**
    * Removes a data callback registered with onData.
+   * @param {Function} callback
+   * @returns {this}
    */
   offData(callback) {
     var wrapped = this._listeners.data.get(callback);
@@ -2526,11 +2782,14 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
 
   /**
    * Registers a callback invoked when the shell exits.
+   * @param {Function} callback
+   * @returns {this}
    */
   onExit(callback) {
     if(typeof callback !== 'function') {
       return this;
     }
+    this.offExit(callback);
     var wrapped = this._jsl.inter.env.terminalOn(this.id, 'exit', callback);
     if(wrapped) {
       this._listeners.exit.set(callback, wrapped);
@@ -2540,6 +2799,8 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
 
   /**
    * Removes an exit callback registered with onExit.
+   * @param {Function} callback
+   * @returns {this}
    */
   offExit(callback) {
     var wrapped = this._listeners.exit.get(callback);
@@ -2552,89 +2813,177 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
 
   /**
    * Waits until captured output contains a string or matches a RegExp.
+   * @param {*} pattern
+   * @param {number} [timeout]
+   * @returns {Promise}
    */
   waitFor(pattern, timeout = 10000) {
-    var obj = this;
-    return new Promise(function(resolve, reject) {
-      var matches = function(output) {
-        if(pattern instanceof RegExp) {
-          pattern.lastIndex = 0;
-          return pattern.test(output);
-        }
-        return output.includes(String(pattern));
-      };
-      var output = obj.read();
-      if(matches(output)) {
-        resolve(output);
-        return;
+    const matches = output => {
+      if(pattern instanceof RegExp) {
+        pattern.lastIndex = 0;
+        return pattern.test(output);
       }
-      var timer;
-      var listener = function(chunk) {
-        output += chunk;
-        if(matches(output)) {
-          obj.offData(listener);
-          obj._jsl.context.clearTimeout(timer);
-          resolve(output);
-        }
-      };
-      obj.onData(listener);
-      timer = obj._jsl.context.setTimeout(function() {
-        obj.offData(listener);
-        reject(new Error('Terminal output wait timed out.'));
-      }, Math.max(0, Number(timeout) || 0));
+      return output.includes(String(pattern));
+    };
+    const { Promise: WorkspacePromise } = this._jsl.inter;
+    let output;
+    try {
+      output = this.read();
+      if(matches(output)) return WorkspacePromise.resolve(output);
+      if(!this.isOpen()) return WorkspacePromise.reject(Error('Terminal window closed.'));
+    } catch(error) {
+      return WorkspacePromise.reject(error);
+    }
+    if(typeof pattern === 'string') {
+      const chunks = [output];
+      const overlap = pattern.length - 1;
+      let tail = overlap ? output.slice(-overlap) : '';
+      return this._waitForTerminal(timeout, chunk => {
+        const text = '' + chunk;
+        const boundary = tail + text;
+        chunks.push(text);
+        if(boundary.includes(pattern)) return chunks.join('');
+        if(overlap) tail = boundary.slice(-overlap);
+      });
+    }
+    return this._waitForTerminal(timeout, chunk => {
+      output += chunk;
+      return matches(output) ? output : undefined;
     });
   }
 
   /**
    * Waits for the current shell process to exit.
+   * @param {number} [timeout]
+   * @returns {*}
    */
   waitForExit(timeout = 10000) {
-    var obj = this;
-    var state = this.status();
-    if(!state.running) {
-      return Promise.resolve(state);
+    const state = this.status();
+    if(!state.running) return this._jsl.inter.Promise.resolve(state);
+    return this._waitForTerminal(timeout);
+  }
+
+  /**
+   * Owns the listeners and timer for a window output or shell exit wait.
+   * @param {number} timeout Milliseconds before a timeout.
+   * @param {Function} [readChunk] Returns matching output or undefined to keep waiting.
+   * @returns {Promise<*>} Captured output or exit information.
+   */
+  _waitForTerminal(timeout, readChunk) {
+    const inter = this._jsl.inter;
+    const { env, non_blocking } = inter;
+    let delay;
+    try {
+      delay = Math.max(0, Number(timeout) || 0);
+    } catch(error) {
+      return inter.Promise.reject(error);
     }
-    return new Promise(function(resolve, reject) {
-      var timer;
-      var listener = function(event) {
-        obj.offExit(listener);
-        obj._jsl.context.clearTimeout(timer);
-        resolve(event);
-      };
-      obj.onExit(listener);
-      timer = obj._jsl.context.setTimeout(function() {
-        obj.offExit(listener);
-        reject(new Error('Terminal exit wait timed out.'));
-      }, Math.max(0, Number(timeout) || 0));
+    let resolve, reject;
+    const pending = new inter.Promise((resolveWait, rejectWait) => {
+      resolve = resolveWait;
+      reject = rejectWait;
     });
+    const observers = non_blocking._guardOperationObservers(pending);
+    const listeners = new Map();
+    let starting = true, outcome, unregister, timer;
+    const finish = (error, value, cancelled = false) => {
+      if(starting) {
+        outcome ??= [error, value, cancelled];
+        return;
+      }
+      if(!this._waits.delete(closed)) return;
+      const cleanup_errors = [];
+      const release = operation => {
+        try {
+          operation();
+        } catch(failure) {
+          cleanup_errors.push(failure);
+        }
+      };
+      if(unregister) release(unregister);
+      release(() => observers(cancelled));
+      if(timer !== undefined) release(() => inter.clearTimeout(timer));
+      for(const [type, listener] of listeners) release(() => env.terminalOff(this.id, type, listener));
+      listeners.clear();
+      if(!error && cleanup_errors.length) {
+        error = cleanup_errors.length === 1 ? cleanup_errors[0] : new AggregateError(cleanup_errors, 'Terminal wait cleanup failed.');
+      }
+      if(error) reject(error);
+      else resolve(value);
+    };
+    const closed = event => {
+      if(readChunk) finish(Error('Terminal window closed.'));
+      else finish(null, event);
+    };
+    this._waits.add(closed);
+    const callbacks = {
+      exit: event => { if(!readChunk || event.closed) closed(event); },
+      state: event => { if(event.closed) closed(event); }
+    };
+    if(readChunk) {
+      callbacks.data = chunk => {
+        if(outcome || !this._waits.has(closed)) return;
+        try {
+          const output = readChunk(chunk);
+          if(output !== undefined) finish(null, output);
+        } catch(error) {
+          finish(error);
+        }
+      };
+    }
+    try {
+      unregister = non_blocking._trackWait(() =>
+        finish(Object.assign(Error('Wait cancelled.'), { name: 'AbortError' }), undefined, true));
+      if(!outcome) {
+        timer = inter.setTimeout(() =>
+          finish(Error(readChunk ? 'Terminal output wait timed out.' : 'Terminal exit wait timed out.')), delay);
+      }
+      for(const [type, callback] of Object.entries(callbacks)) {
+        if(outcome) break;
+        const listener = env.terminalOn(this.id, type, callback);
+        if(!listener) {
+          closed({ id: this.id, type: 'exit', closed: true, exitCode: null, signal: null });
+          break;
+        }
+        listeners.set(type, listener);
+      }
+    } catch(error) {
+      finish(error);
+    } finally {
+      starting = false;
+      if(outcome) finish(...outcome);
+    }
+    return pending;
   }
 
   /**
    * Clears the visible terminal scrollback.
+   * @returns {this|false} Terminal handle if the command was accepted.
    */
   clear() {
-    this._jsl.inter.env.terminal('clear', { id: this.id });
-    return this;
+    return this._jsl.inter.env.terminal('clear', { id: this.id }) === false ? false : this;
   }
 
   /**
    * Brings the terminal window to the foreground.
+   * @returns {this|false} Terminal handle if the command was accepted.
    */
   focus() {
-    this._jsl.inter.env.terminal('focus', { id: this.id });
-    return this;
+    return this._jsl.inter.env.terminal('focus', { id: this.id }) === false ? false : this;
   }
 
   /**
    * Restarts the configured shell in this window.
+   * @returns {this|false} Terminal handle if the command was accepted.
    */
   restart() {
-    this._jsl.inter.env.terminal('restart', { id: this.id });
-    return this;
+    return this._jsl.inter.env.terminal('restart', { id: this.id }) === false ? false : this;
   }
 
   /**
    * Changes the native window title.
+   * @param {*} name
+   * @returns {this}
    */
   setName(name) {
     if(this._jsl.inter.env.terminal('set-name', { id: this.id, name: name })) {
@@ -2645,6 +2994,8 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
 
   /**
    * Alias for setName, matching native window terminology.
+   * @param {*} name
+   * @returns {*}
    */
   setTitle(name) {
     return this.setName(name);
@@ -2652,6 +3003,7 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
 
   /**
    * Hides the window without terminating its shell.
+   * @returns {this}
    */
   hide() {
     this._jsl.inter.env.terminal('hide', { id: this.id });
@@ -2660,6 +3012,7 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
 
   /**
    * Reports whether the window still exists.
+   * @returns {*}
    */
   isOpen() {
     return this._jsl.inter.env.terminal('is-open', { id: this.id });
@@ -2667,6 +3020,7 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
 
   /**
    * Closes the window and its owned shell process.
+   * @returns {*}
    */
   close() {
     for(const callback of this._listeners.data.keys()) {
@@ -2675,7 +3029,12 @@ class PRDC_JSLAB_TERMINAL_WINDOW {
     for(const callback of this._listeners.exit.keys()) {
       this.offExit(callback);
     }
-    return this._jsl.inter.env.terminal('close', { id: this.id });
+    const closed = this._jsl.inter.env.terminal('close', { id: this.id });
+    if(closed || !this.isOpen()) {
+      const event = { id: this.id, type: 'exit', closed: true, exitCode: null, signal: null };
+      for(const finish of this._waits) finish(event);
+    }
+    return closed;
   }
 }
 

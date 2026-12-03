@@ -8,6 +8,7 @@
 const { PRDC_JSLAB_WEB_APP_HOST } = require('./app-host');
 
 const startup = {
+
   /**
    * Starts the application and exposes startup failures to the browser host.
    */

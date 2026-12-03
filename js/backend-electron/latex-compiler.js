@@ -29,14 +29,15 @@ class PRDC_JSLAB_ELECTRON_LATEX_COMPILER {
    * Compiles a saved project through the shared WebAssembly compiler.
    * @param {Object} project Local LaTeX project.
    * @param {string} main Project-relative main source.
+   * @param {AbortSignal} [signal] Cancels the renderer compilation.
    * @returns {Promise<Object>} Workspace build result.
    */
-  compile(project, main) {
+  compile(project, main, signal) {
     return PRDC_JSLAB_LATEX_COMPILER.compileWasmFile(main, {
       createWorker: () => this.createWorker(),
       snapshot: file => project.snapshot(file),
       publish: (snapshot, output) => project.publish(snapshot.target, output)
-    });
+    }, signal);
   }
 
   /**

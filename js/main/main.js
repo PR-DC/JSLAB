@@ -33,9 +33,11 @@ class PRDC_JSLAB_MAIN {
 
   /**
    * Create main win.
+   * @param {*} platform
    */
   constructor(platform) {
     this.platform = platform;
+    this._closing = false;
     const { host, store } = this.platform;
     var obj = this;
 
@@ -75,6 +77,9 @@ class PRDC_JSLAB_MAIN {
     // On IPC message
     host.on('MainWindow', function(event, action, data) {
       switch(action) {
+        case 'app-close-canceled':
+          obj._closing = false;
+          break;
         case 'editor-disp':
           var msg = data[0];
           var focus = data[1];
@@ -168,9 +173,11 @@ class PRDC_JSLAB_MAIN {
           break;
         case 'code-evaluating':
           obj.evaluating = true;
+          obj.command_window.invalidateConsolePreviews();
           break;
         case 'code-evaluated':
           obj.evaluating = false;
+          obj.command_window.scheduleConsolePreview();
           break;
         case 'show-ans':
           obj.command_window.highlightAnsMessage(data);
@@ -239,6 +246,7 @@ class PRDC_JSLAB_MAIN {
 
   /**
    * Method called when the program is ready to start.
+   * @returns {void}
    */
   onReady() {
     const { host } = this.platform;
@@ -257,6 +265,7 @@ class PRDC_JSLAB_MAIN {
 
   /**
    * Processes startup arguments, opening files or setting the workspace as needed.
+   * @returns {void}
    */
   processArguments() {
     const { host, path } = this.platform;
@@ -297,22 +306,29 @@ class PRDC_JSLAB_MAIN {
 
   /**
    * Resets the sandbox and updates paths and settings.
+   * @returns {void}
    */
   onSandboxReset() {
     const { host } = this.platform;
     host.send('SandboxWindow', 'set-language', language.lang);
     host.send('SandboxWindow', 'set-saved-paths', this.folder_navigation.saved_paths);
     host.send('SandboxWindow', 'set-current-path', this.folder_navigation.current_path);
+    this.command_window.invalidateConsolePreviews();
     this.command_window.clear();
-    this.workspace.updateWorkspace();
+    this.debugger.global_workspace = null;
+    if(this.debug_paused) this.debugger.update({ state: 'idle', frames: [] });
+    this.workspace.setWorkspace([]);
     this.gui.resetStats();
     this.evaluating = false;
   }
 
   /**
    * Gracefully closes the application after performing necessary cleanup operations.
+   * @returns {void}
    */
   close() {
+    if(this._closing) return;
+    this._closing = true;
     const { host, store } = this.platform;
     store.set('full_history', this.command_history.full_history);
     store.set('current_path', this.folder_navigation.current_path);
@@ -337,6 +353,7 @@ class PRDC_JSLAB_MAIN {
 
   /**
    * Creates the main window panels and connects their resize handling.
+   * @returns {void}
    */
   _createPanels() {
 
@@ -360,6 +377,7 @@ class PRDC_JSLAB_MAIN {
 
   /**
  * Returns this controller's bounded context for Assistant tools.
+ * @returns {*}
  */
   getAssistantContext() {
     return PRDC_JSLAB_ASSISTANT.mainContext(this);

@@ -29,6 +29,7 @@ class PRDC_JSLAB_WEB_RENDERER_HOST {
    * Registers a controller event listener.
    * @param {string} channel Feature event channel.
    * @param {Function} callback Event listener.
+   * @returns {void}
    */
   on(channel, callback) {
     if(!this._listeners.has(channel)) {
@@ -41,10 +42,13 @@ class PRDC_JSLAB_WEB_RENDERER_HOST {
    * Delivers a host event to the controller.
    * @param {string} channel Feature event channel.
    * @param {...*} args Event arguments.
+   * @returns {*}
    */
   emit(channel, ...args) {
     let result;
-    for(const callback of this._listeners.get(channel) || []) {
+    const listeners = this._listeners.get(channel);
+    if(!listeners) return;
+    for(const callback of Array.from(listeners)) {
       result = callback({}, ...args);
     }
     return result;
@@ -103,6 +107,7 @@ class PRDC_JSLAB_WEB_RENDERER_HOST {
    * @param {string} channel Feature channel.
    * @param {string} action Operation name.
    * @param {*} data Operation data.
+   * @returns {void}
    */
   send(channel, action, data) {
     const bridge = this.platform.bridge;
@@ -223,6 +228,7 @@ class PRDC_JSLAB_WEB_RENDERER_ADAPTER {
 
   /**
    * Opens external links without replacing a feature window.
+   * @returns {void}
    */
   preventRedirect() {
     document.addEventListener('click', event => {
@@ -236,11 +242,14 @@ class PRDC_JSLAB_WEB_RENDERER_ADAPTER {
 
   /**
    * Leaves browser window controls with the enclosing window manager.
+   * @returns {void}
    */
   bindWindowControls() {}
 
   /**
  * Resolves a Presentation workspace path using the browser path adapter.
+ * @param {string} filename
+ * @returns {*}
  */
   normalizePresentationPath(filename) {
     const value = String(filename || '').trim().replace(/\\/g, '/');
@@ -252,6 +261,9 @@ class PRDC_JSLAB_WEB_RENDERER_ADAPTER {
 
   /**
  * Joins a presentation resource path without escaping its workspace root.
+ * @param {*} base
+ * @param {*} relative
+ * @returns {*}
  */
   joinPresentationPath(base, relative) {
     const value = String(relative || '').trim().replace(/\\/g, '/');
@@ -262,6 +274,8 @@ class PRDC_JSLAB_WEB_RENDERER_ADAPTER {
 
   /**
  * Publishes the document title through its managed window.
+ * @param {*} title
+ * @returns {void}
  */
   setPresentationTitle(title) {
     this.bridge.setFrameWindowTitle(globalThis, title);
@@ -269,6 +283,7 @@ class PRDC_JSLAB_WEB_RENDERER_ADAPTER {
 
   /**
  * Closes the Presentation surface through its owning application.
+ * @returns {*}
  */
   closePresentationWindow() {
     return this.bridge.closeFrameWindow(globalThis);
@@ -333,6 +348,9 @@ class PRDC_JSLAB_WEB_MAIN_HOST extends PRDC_JSLAB_WEB_RENDERER_HOST {
       switch(action) {
         case 'eval-code': return shell.runtime._executeCode(data[0], { show_output: data[1], path: data[2] });
         case 'interrupt-execution': return shell.worker_debugger?.interrupt();
+        case 'clear-console-objects':
+          if(shell.worker_debugger) return shell.worker_debugger.operation(action).catch(() => {});
+          return shell.sandbox_api?.clearConsoleObjects?.();
         case 'set-language': return shell.sandbox_api?.setLanguage(data);
         case 'set-current-path': shell.storage.set('current_path', data); return;
         case 'set-saved-paths': shell.storage.set('saved_paths', data); return;
@@ -429,6 +447,7 @@ class PRDC_JSLAB_WEB_MAIN_ADAPTER extends PRDC_JSLAB_WEB_RENDERER_ADAPTER {
   /**
    * Removes a file or directory from browser workspace storage.
    * @param {string} filename Selected workspace entry.
+   * @returns {void}
    */
   removePath(filename) {
     this.application.fs.removeSync(filename);
@@ -446,7 +465,17 @@ class PRDC_JSLAB_WEB_MAIN_ADAPTER extends PRDC_JSLAB_WEB_RENDERER_ADAPTER {
       { source: assets.mathjax || './lib/MathJax-3.2.0/tex-mml-chtml.js',
         available: () => typeof globalThis.MathJax?.typesetPromise == 'function' }
     ]);
-    await globalThis.MathJax.typesetPromise(elements);
+    const visible = elements.filter(element => element.isConnected);
+    if(visible.length) await globalThis.MathJax.typesetPromise(visible);
+  }
+
+  /**
+   * Releases math items from outgoing console rows when MathJax is already loaded.
+   * @param {HTMLElement[]} elements Rows being retired.
+   * @returns {void}
+   */
+  clearTypesetMath(elements) {
+    globalThis.MathJax?.typesetClear?.(elements);
   }
 }
 

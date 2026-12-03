@@ -6,11 +6,23 @@
  * @version 0.0.1
  */
  
+/**
+ * Demonstrates loading a module from this directory.
+ */
 class SIMPLE_MODULE {
+
+  /**
+   * Stores a message to display.
+   * @param {string} msg Message text.
+   */
   constructor(msg) {
     this.msg = msg;
   }
   
+  /**
+   * Displays the module path and stored message.
+   * @returns {void}
+   */
   disp() {
     disp(__filename + ': ' + this.msg);
   }

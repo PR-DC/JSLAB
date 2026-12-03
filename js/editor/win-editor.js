@@ -33,6 +33,7 @@ class PRDC_JSLAB_WIN_EDITOR {
 
   /**
    * Create editor win.
+   * @param {*} platform
    */
   constructor(platform) {
     this.platform = platform;
@@ -197,6 +198,7 @@ class PRDC_JSLAB_WIN_EDITOR {
 
   /**
    * Method used to execute code when gui is ready.
+   * @returns {void}
    */
   onReady() {
     const { host } = this.platform;
@@ -206,6 +208,7 @@ class PRDC_JSLAB_WIN_EDITOR {
 
   /**
    * Show editor
+   * @returns {void}
    */
   showEditor() {
     const { host } = this.platform;
@@ -214,6 +217,7 @@ class PRDC_JSLAB_WIN_EDITOR {
 
   /**
  * Returns this controller's bounded context for Assistant tools.
+ * @returns {*}
  */
   getAssistantContext() {
     return PRDC_JSLAB_ASSISTANT.editorContext(this);
@@ -221,6 +225,8 @@ class PRDC_JSLAB_WIN_EDITOR {
 
   /**
  * Applies a host-approved Assistant edit to the active document.
+ * @param {string} text
+ * @returns {*}
  */
   replaceAssistantSelection(text) {
     return PRDC_JSLAB_ASSISTANT.replaceSelection(this, text);

@@ -136,6 +136,7 @@ class PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D extends PRDC_JSLAB_GEOMETRY_BOUNDAR
    * @param {number} x
    * @param {number} y
    * @param {boolean} ok
+   * @returns {void}
    */
   _logPoint(x, y, ok) {
     const log_mode = this.opts.logMode;
@@ -449,7 +450,6 @@ class PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D extends PRDC_JSLAB_GEOMETRY_BOUNDAR
    * @returns {Object} - Fine bracket object.
    */
   _refineEdgeToFineBracket(ctx, coarse_edge) {
-    const box = this._bbox;
     const X = ctx.X;
     const Y = ctx.Y;
     const nx = ctx.nx;
@@ -480,9 +480,8 @@ class PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D extends PRDC_JSLAB_GEOMETRY_BOUNDAR
         push_uniq(j_candidates, j_seen, this.jsl.inter.math.clamp(j0 + k, 0, ny));
       }
 
-      const dx0 = (X[nx] - X[0]) / nx;
-      const i_a0 = this.jsl.inter.math.clamp(Math.round((coarse_edge.a.x - box.xmin) / dx0), 0, nx);
-      const i_b0 = this.jsl.inter.math.clamp(Math.round((coarse_edge.b.x - box.xmin) / dx0), 0, nx);
+      const i_a0 = nearest_index(X, coarse_edge.a.x, nx);
+      const i_b0 = nearest_index(X, coarse_edge.b.x, nx);
       const i_min0 = Math.min(i_a0, i_b0);
       const i_max0 = Math.max(i_a0, i_b0);
 
@@ -550,9 +549,8 @@ class PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D extends PRDC_JSLAB_GEOMETRY_BOUNDAR
         push_uniq(i_candidates, i_seen, this.jsl.inter.math.clamp(i0 + k, 0, nx));
       }
 
-      const dy0 = (Y[ny] - Y[0]) / ny;
-      const j_a0 = this.jsl.inter.math.clamp(Math.round((coarse_edge.a.y - box.ymin) / dy0), 0, ny);
-      const j_b0 = this.jsl.inter.math.clamp(Math.round((coarse_edge.b.y - box.ymin) / dy0), 0, ny);
+      const j_a0 = nearest_index(Y, coarse_edge.a.y, ny);
+      const j_b0 = nearest_index(Y, coarse_edge.b.y, ny);
       const j_min0 = Math.min(j_a0, j_b0);
       const j_max0 = Math.max(j_a0, j_b0);
 
@@ -767,7 +765,7 @@ class PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D extends PRDC_JSLAB_GEOMETRY_BOUNDAR
    */
   trace(dx, dy, ambiguous = this.opts.ambiguous) {
     this.resetLogs();
-    if(!(dx > 0) || !(dy > 0)) {
+    if(![dx, dy].every(step => Number.isFinite(step) && step > 0)) {
       throw new Error(this.jsl.inter.lang.string(283));
     }
 
@@ -796,6 +794,7 @@ class PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D extends PRDC_JSLAB_GEOMETRY_BOUNDAR
       fineBracket: fine_br,
     };
   }
+
   /**
    * Chooses an incident boundary cell, then falls back to a nonempty candidate.
    * @param {Object} ctx Grid context.

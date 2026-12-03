@@ -6,22 +6,44 @@
  * @version 0.0.1
  */
 
+/**
+ * Stores a named point that can be saved and restored with the workspace.
+ */
 class WorkspaceSaveLoadPoint {
+
+  /**
+   * Stores the point's name and position.
+   * @param {string} name Point name.
+   * @param {Object} position Position vector.
+   */
   constructor(name, position) {
     this.name = name;
     this.position = position;
     this.tags = [];
   }
   
+  /**
+   * Appends a tag to the point.
+   * @param {string} tag Tag to append.
+   * @returns {WorkspaceSaveLoadPoint} This point.
+   */
   addTag(tag) {
     this.tags.push(tag);
     return this;
   }
   
+  /**
+   * Computes the position vector's norm.
+   * @returns {number} Distance from the origin.
+   */
   norm() {
     return this.position.norm();
   }
   
+  /**
+   * Formats the point's name and position.
+   * @returns {string} Point description.
+   */
   toString() {
     return this.name + ' -> ' + this.position.toString();
   }

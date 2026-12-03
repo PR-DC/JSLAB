@@ -9,7 +9,9 @@ const zmq = require('zeromq');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { exec, execSync } = require('child_process');
+const { execSync } = require('child_process');
+const { setTimeout: wait } = require('node:timers/promises');
+const { randomUUID } = require('node:crypto');
 const { XMLParser } = require('fast-xml-parser');
 
 /**
@@ -17,12 +19,15 @@ const { XMLParser } = require('fast-xml-parser');
  */
 class PRDC_JSLAB_OPENMODELICA_LINK {
 
+  static _max_pending_requests = 32;
+
   /**
    * Initializes a new instance of the OpenModelicaLink.
    * @param {Object} jsl Reference to the main JSLAB object.
    */
   constructor(jsl) {
     this.jsl = jsl;
+    this._startup_timeout = 30000;
   }
 
   /**
@@ -30,9 +35,16 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
    * Launches the executable with the appropriate command-line arguments for interaction via ZMQ.
    * Waits for a port file to be created to establish the ZMQ communication.
    * @param {string} exe - Path to the executable to be run, defaults to the OpenModelica compiler if not provided.
+   * @returns {Promise<void>}
    */
   async start(exe) {
-    var obj = this;
+    if(this._session) throw Error('An OpenModelica session is already started.');
+    const windows = process.platform === 'win32';
+    if(!exe) {
+      const installed = windows && process.env.OPENMODELICAHOME &&
+        path.join(process.env.OPENMODELICAHOME, 'bin', 'omc.exe');
+      exe = installed && fs.existsSync(installed) ? installed : windows ? 'omc.exe' : 'omc';
+    }
     this.exe = exe;
 
     this.pid = 0;
@@ -71,52 +83,103 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
     this.linear_states = '';
     this.linear_quantity_list = [];
 
-    const random_string = Math.random().toString(36).substring(7);
-    let cmd, portfile;
-
-    if(process.platform === 'win32') {
-      exe = exe || path.join(process.env.OPENMODELICAHOME, 'bin', 'omc.exe');
-      cmd = `START /b "" "${exe}" --interactive=zmq +z=jslab.${random_string}`;
-      portfile = path.join(os.tmpdir(), `openmodelica.port.jslab.${random_string}`);
-    } else {
-      exe = exe || 'omc';
-      cmd = `${exe} --interactive=zmq -z=jslab.${random_string} &`;
-      portfile = path.join(os.tmpdir(), `openmodelica.${process.env.USER}.port.jslab.${random_string}`);
-    }
-
-    this.portfile = portfile;
-
-    var [flag1, pids1] = this.jsl.inter.isProgramRunning('omc.exe');
-    var omc_process = exec(cmd);
-    await this.jsl.inter.waitMSeconds(200);
-    var [flag2, pids2] = this.jsl.inter.isProgramRunning('omc.exe');
-    this.pid = pids2.filter(function(e) {
-      return !pids1.includes(e);
-    });
-
-    while(true) {
-      await this.jsl.inter.waitMSeconds(10);
-      if(fs.existsSync(this.portfile)) {
-        const filedata = fs.readFileSync(this.portfile, 'utf-8');
-        this.requester = new zmq.Request();
-        this.requester.connect(filedata);
-        this.active = true;
-        break;
+    const token = 'jslab.' + randomUUID();
+    const prefix = windows ? 'openmodelica' : 'openmodelica.' + os.userInfo().username;
+    const file = path.join(os.tmpdir(), prefix + '.port.' + token);
+    const session = { file, build_directories: new Set(), controller: new AbortController(), pending_requests: 0 };
+    this.portfile = file;
+    this._session = session;
+    try {
+      session.unregister = this.jsl.addForCleanup(session, () => this._closeSession(session));
+      const child = session.child = this.jsl.inter.env.spawn(exe, [
+        '--interactive=zmq', (windows ? '+z=' : '-z=') + token
+      ], { cwd: this.jsl.current_path, stdio: 'ignore', windowsHide: true });
+      this.pid = child.pid || 0;
+      const failed = error => {
+        session.controller.abort(error);
+        if(this.active && this._session === session) {
+          void this._closeSession(session).catch(cleanup_error => this.jsl.inter.env.error(String(cleanup_error), false));
+        }
+      };
+      const exited = (code, signal) => failed(Error('OpenModelica exited (' + (signal || code) + ').'));
+      child.once('exit', exited);
+      child.once('error', failed);
+      session.detach = () => {
+        child.removeListener('exit', exited);
+        child.removeListener('error', failed);
+      };
+      const signal = session.controller.signal;
+      const deadline = Date.now() + this._startup_timeout;
+      while(!signal.aborted && Date.now() < deadline) {
+        let endpoint;
+        try {
+          endpoint = fs.readFileSync(file, 'utf8').trim();
+        } catch(error) {
+          if(error.code !== 'ENOENT') throw error;
+        }
+        if(endpoint) {
+          const requester = session.requester = new zmq.Request({ linger: 0 });
+          requester.connect(endpoint);
+          this.requester = requester;
+          this.active = true;
+          return;
+        }
+        await wait(25, undefined, { signal });
       }
+      throw signal.reason || Error('OpenModelica startup timed out.');
+    } catch(error) {
+      const failure = session.controller.signal.reason || error;
+      try {
+        await this._closeSession(session);
+      } catch(cleanup_error) {
+        throw new AggregateError([failure, cleanup_error], failure.message + ' Cleanup failed: ' + cleanup_error.message);
+      }
+      throw failure;
     }
   }
 
   /**
-   * Sends an expression to be evaluated by the external executable through the ZMQ connection and waits for the result.
-   * Parses the response using a dedicated expression parser.
+   * Sends an expression in request order and parses the compiler's reply.
    * @param {string} expr - The expression to be evaluated.
    * @returns {Promise<any>} - A promise that resolves with the parsed result of the expression evaluation.
    * @throws {Error} - Throws an error if there is no active connection.
+   * @throws {RangeError} Rejects a request when 32 exchanges are already active or queued.
    */
   async sendExpression(expr) {
-    if(this.active) {
-      await this.requester.send(expr);
-      const [result] = await this.requester.receive();
+    const session = this._session;
+    const requester = this.requester;
+    if(this.active && session && requester) {
+      if(session.pending_requests >= PRDC_JSLAB_OPENMODELICA_LINK._max_pending_requests) {
+        throw new RangeError('OpenModelica request queue is full.');
+      }
+      const ensureCurrent = () => {
+        if(this.requester !== requester) throw Error('OpenModelica session closed.');
+      };
+      const exchange = async () => {
+        ensureCurrent();
+        let result;
+        try {
+          await requester.send(expr);
+          ensureCurrent();
+          [result] = await requester.receive();
+        } catch(error) {
+          ensureCurrent();
+          throw error;
+        }
+        ensureCurrent();
+        return result;
+      };
+      session.pending_requests++;
+      const pending = session.request_tail ? session.request_tail.then(exchange) : exchange();
+      session.request_tail = pending.then(() => {}, () => {});
+      let result;
+      try {
+        result = await pending;
+      } finally {
+        session.pending_requests--;
+      }
+      ensureCurrent();
+      // Parsing a failure can issue a follow-up request on this socket.
       return this.parseExpression(result.toString());
     } else {
       this.jsl.inter.env.error("@sendExpression: " + this.jsl.inter.lang.string(201));
@@ -131,8 +194,10 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
    * @param {string} modelname - The name of the Modelica model.
    * @param {string[]} [libraries=[]] - An array of library paths to load.
    * @param {string} [command_line_options=''] - Additional command-line options for the simulation.
+   * @returns {Promise<boolean>}
    */
   async ModelicaSystem(filename, modelname, libraries = [], command_line_options = '') {
+    const session = this._session;
     if(!filename || !modelname) {
       this.jsl.inter.env.error('@ModelicaSystem: ' + this.jsl.inter.lang.string(203));
       return false;
@@ -166,9 +231,11 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
       }
     }
 
+    if(!this.active || this._session !== session) return false;
     this.filename = filename;
     this.modelname = modelname;
     this.mat_temp_dir = fs.mkdtempSync(path.join(os.tmpdir(), 'OpenModelicaLink-'));
+    session.build_directories.add(this.mat_temp_dir);
     await this.sendExpression('cd("' + this.mat_temp_dir + '")');
     await this.BuildModelicaModel();
     return true;
@@ -176,6 +243,7 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
 
   /**
    * Builds the Modelica model by sending the appropriate build command and parsing the resulting XML file.
+   * @returns {Promise<boolean>}
    */
   async BuildModelicaModel() {
     const build_model_result = await this.sendExpression(`buildModel(${this.modelname})`);
@@ -190,7 +258,7 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
   }
 
   /**
-   * Retrieves the working directory used for temporary files and simulations.
+   * Retrieves the working directory used for temporary files and simulations until the session closes.
    * @returns {string} - The path to the working directory.
    */
   getWorkDirectory() {
@@ -199,6 +267,7 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
 
   /**
    * Parses the XML file generated by the Modelica compiler to extract simulation parameters and variables.
+   * @returns {boolean}
    */
   xmlparse() {
     if(fs.existsSync(this.xmlfile)) {
@@ -242,6 +311,7 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
   /**
    * Processes a scalar variable from the XML file and categorizes it based on its properties.
    * @param {Object} scalar - The scalar variable to process.
+   * @returns {void}
    */
   processVariable(scalar) {
     const name = scalar.name;
@@ -446,6 +516,7 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
   /**
    * Sets simulation parameters based on the provided arguments.
    * @param {string|string[]} args - A single parameter assignment (e.g., "param=5") or an array of assignments.
+   * @returns {void}
    */
   setParameters(args) {
     if(args && args.length > 0) {
@@ -468,6 +539,7 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
   /**
    * Sets simulation options based on the provided arguments.
    * @param {string|string[]} args - A single simulation option assignment (e.g., "stepSize=0.01") or an array of assignments.
+   * @returns {void}
    */
   setSimulationOptions(args) {
     if(args && args.length > 0) {
@@ -490,6 +562,7 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
   /**
    * Sets linearization options based on the provided arguments.
    * @param {string|string[]} args - A single linearization option assignment or an array of assignments.
+   * @returns {void}
    */
   setLinearizationOptions(args) {
     if(args && args.length > 0) {
@@ -511,6 +584,7 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
   /**
    * Sets input variables based on the provided arguments.
    * @param {string|string[]} args - A single input assignment (e.g., "input1=10") or an array of assignments.
+   * @returns {void}
    */
   setInputs(args) {
     if(args && args.length > 0) {
@@ -532,6 +606,7 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
 
   /**
    * Creates a CSV file containing input data for the simulation.
+   * @returns {void}
    */
   createcsvData() {
     this.csvfile = path.join(this.mat_temp_dir, `${this.modelname}.csv`);
@@ -598,6 +673,7 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
    * Runs the simulation with optional result file and simulation flags.
    * @param {string} [resultfile=''] - The name of the result file to generate.
    * @param {string} [sim_flags=''] - Additional simulation flags.
+   * @returns {Promise<void>}
    */
   async simulate(resultfile = '', sim_flags = '') {
     let r = resultfile ? ` -r=${resultfile}` : '';
@@ -815,6 +891,7 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
    * @param {string} name - The original variable name.
    * @param {any} value - The value of the variable.
    * @param {string} structname - The structure name (e.g., 'continuous', 'parameter').
+   * @returns {void}
    */
   createValidNames(name, value, structname) {
     const tmpname = name.replace(/[^a-zA-Z0-9]/g, '_'); // Replace invalid characters with underscore
@@ -899,19 +976,50 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
 
   /**
    * Closes the current session safely by cleaning up resources such as temporary files and network connections.
-   * Terminates any active processes and removes temporary port files.
+   * Terminates the compiler and removes its temporary port file and build directories.
+   * @returns {Promise<void>}
    */
   async close() {
-    if(this.portfile && fs.existsSync(this.portfile)) {
-      fs.unlinkSync(this.portfile);
-    }
+    if(this._session) await this._closeSession(this._session);
+  }
 
-    if(this.active) {
-      await this.requester.close();
-      this.active = false;
-    }
-
-    this.jsl.inter.killProcess(this.pid);
+  /**
+   * Releases the request socket, compiler and temporary files owned by one session.
+   * @param {Object} session The session to retire.
+   * @returns {Promise<void>} Resolves after the session resources are released.
+   */
+  _closeSession(session) {
+    if(session.closing) return session.closing;
+    this.active = false;
+    this.pid = 0;
+    this.requester = null;
+    session.controller.abort(Error('OpenModelica session closed.'));
+    const NativePromise = this.jsl._Promise || Promise;
+    session.closing = NativePromise.resolve().then(async () => {
+      const results = await NativePromise.allSettled([
+        NativePromise.resolve().then(() => session.requester?.close()),
+        NativePromise.resolve().then(() => this.jsl.inter.env._stopOwnedSubprocess(session.child))
+      ]);
+      try {
+        fs.unlinkSync(session.file);
+      } catch(error) {
+        if(error.code !== 'ENOENT') results.push({ status: 'rejected', reason: error });
+      }
+      const build_results = await NativePromise.allSettled(Array.from(session.build_directories,
+        directory => fs.promises.rm(directory, { recursive: true, force: true })));
+      results.push(...build_results);
+      const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
+      if(errors.length) throw new AggregateError(errors, errors.map(error => error.message).join('; '));
+    }).finally(() => {
+      session.detach?.();
+      session.unregister?.();
+      if(this._session === session) {
+        this._session = undefined;
+        this.portfile = '';
+        this.mat_temp_dir = '';
+      }
+    });
+    return session.closing;
   }
 }
 

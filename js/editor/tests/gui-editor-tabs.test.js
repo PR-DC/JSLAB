@@ -109,6 +109,48 @@ for(const choice of ['save', 'discard', 'cancel']) {
     });
 }
 
+guiTest(tests, 'editor', 'Save and Close closes its original tab after another tab is removed', [], async function(assert, f, c) {
+  const manager = c.script_manager;
+  const first = manager.scripts[0];
+  manager.createScript();
+  const saving = manager.scripts.at(-1);
+  manager.createScript();
+  const remaining = manager.scripts.at(-1);
+  let finish;
+  saving.save = () => new Promise(resolve => { finish = resolve; });
+  saving.activate();
+  saving.code_editor.setValue('unsaved');
+  saving.tab.querySelector('.tab-close').click();
+  const closing = manager.closingDialogButton('save');
+  manager.removeScriptByTab(first.tab);
+  finish(true);
+  await closing;
+  assert.equal(saving.tab.isConnected, false);
+  assert.equal(remaining.tab.isConnected, true);
+  assert.equal(manager.scripts.length, 1);
+  assert.equal(manager.scripts[0], remaining);
+});
+
+guiTest(tests, 'editor', 'Save and Close leaves a tab open when the user edits it during the write', [], async function(assert, f, c) {
+  const manager = c.script_manager;
+  const script = manager.scripts[0];
+  let finish;
+  c.platform.chooseSaveTarget = () => ({ path: path.join(root, 'gui-close-during-save.jsl') });
+  c.platform.writeSaveTarget = () => new Promise(resolve => { finish = resolve; });
+  script.code_editor.setValue('saved version');
+  script.tab.querySelector('.tab-close').click();
+  const closing = manager.closingDialogButton('save');
+  await f.tick();
+  script.code_editor.setValue('new edits');
+  finish();
+  await closing;
+  assert.equal(script.tab.isConnected, true);
+  assert.equal(script.saved_code, 'saved version');
+  assert.equal(script.code_editor.getValue(), 'new edits');
+  assert.equal(script.tab.classList.contains('changed'), true);
+  assert.equal(f.visible('#close-dialog-cont'), true);
+});
+
 guiTest(tests, 'editor', 'close-all persists tabs and closes without creating a replacement', [], async function(assert, f, c) {
   f.click('#new-tab');
   await f.tick();

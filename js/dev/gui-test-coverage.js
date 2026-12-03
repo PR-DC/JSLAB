@@ -141,6 +141,7 @@ class PRDC_JSLAB_DEV_GUI_TEST_COVERAGE_HELPER {
 
   /**
    * Returns a snapshot of the current state.
+   * @returns {Object}
    */
   static snapshot() {
     var rows = [...handlers.values()].map(row => ({ ...row, covered: hits.has(row.id) }));
@@ -149,6 +150,7 @@ class PRDC_JSLAB_DEV_GUI_TEST_COVERAGE_HELPER {
 
   /**
    * Records desktop event-handler locations for coverage checks.
+   * @returns {void}
    */
   static inventoryDesktop() {
     function visit(folder) {
@@ -176,6 +178,7 @@ class PRDC_JSLAB_DEV_GUI_TEST_COVERAGE_HELPER {
   /**
    * Handles hit.
    * @param {*} id Id.
+   * @returns {*}
    */
   static hit(id) {
     return hits.add(id);
@@ -184,6 +187,7 @@ class PRDC_JSLAB_DEV_GUI_TEST_COVERAGE_HELPER {
   /**
    * Merges.
    * @param {*} ids Ids.
+   * @returns {*}
    */
   static merge(ids) {
     return ids.forEach(id => hits.add(id));
@@ -192,6 +196,7 @@ class PRDC_JSLAB_DEV_GUI_TEST_COVERAGE_HELPER {
   /**
    * Writes report.
    * @param {string} filename Filename.
+   * @returns {void}
    */
   static writeReport(filename) {
     fs.mkdirSync(path.dirname(filename), { recursive: true });
@@ -210,6 +215,7 @@ const dom_events = /^(click|dblclick|contextmenu|input|change|focus|blur|key\w+|
 
 
 exports.instrument = PRDC_JSLAB_DEV_GUI_TEST_COVERAGE_HELPER.instrument;
+
 /**
  * Inventories desktop interaction sources even when a fixture never loads them.
  */

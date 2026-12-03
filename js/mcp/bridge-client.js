@@ -81,7 +81,7 @@ class PRDC_JSLAB_BRIDGE_CLIENT {
         });
       });
       req.setTimeout(3000, function() {
-        req.destroy(new Error('JSLAB bridge did not respond.'));
+        req.destroy(Object.assign(new Error('JSLAB bridge did not respond.'), { code: 'ETIMEDOUT' }));
       });
       req.on('error', reject);
       req.end(body);
@@ -103,6 +103,11 @@ class PRDC_JSLAB_BRIDGE_CLIENT {
     var sessions = await Promise.all(filenames.map(async function(filename) {
       try {
         var state = obj.readSession(filename);
+        try {
+          process.kill(state.pid, 0);
+        } catch(error) {
+          if(error.code === 'ESRCH') return null;
+        }
         var status = await obj.request(state, 'get_session_status');
         return Object.assign({ session_file: filename }, status);
       } catch(err) {
@@ -125,7 +130,7 @@ class PRDC_JSLAB_BRIDGE_CLIENT {
     }
     var sessions = await this.listSessions();
     if(sessions.length === 0) {
-      throw new Error('No shared JSLAB session. Start JSLAB with --mcp.');
+      throw new Error('No shared JSLAB session. Enable MCP sharing in JSLAB Settings or start JSLAB with --mcp.');
     }
     if(sessions.length > 1) {
       throw new Error('Multiple JSLAB sessions. Configure --pid or --session-file.');

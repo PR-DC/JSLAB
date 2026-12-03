@@ -12,6 +12,7 @@ class PRDC_JSLAB_UI {
 
   /**
    * Initializes an instance of the PRDC_JSLAB_UI class.
+   * @param {*} [doc]
    */
   constructor(doc = document) {
     this.document = doc;
@@ -34,6 +35,7 @@ class PRDC_JSLAB_UI {
       headers.forEach((h, i) => h.addEventListener('click', () => showTab(i)));
     }
   }
+
   /**
    * Adds reusable timestamp-based playback controls to this window.
    * @param {Object} options Timestamps, frame callback and playback options.
@@ -55,6 +57,7 @@ class PRDC_JSLAB_UI_ANIMATION {
    * Creates playback controls and renders the initial sample.
    * @param {Document} doc Owning window document.
    * @param {Object} options Time, onFrame, speed, speeds, loop, play and placement.
+   * @param {Function} [options.nativePromise=Promise] Untracked constructor for internal frame and error handling.
    */
   constructor(doc, options = {}) {
     this._document = doc;
@@ -83,6 +86,7 @@ class PRDC_JSLAB_UI_ANIMATION {
     this._clock = options.clock || this._view.performance;
     this._anchor_clock = this._clock.now();
     this._anchor_time = this._time[0];
+    const interval = Math.min(0x7fffffff, Math.max(16, Number(options.interval_ms) || 16));
     this.element = doc.createElement('div');
     this.element.className = 'ui-animation ui-animation-' +
       (['top', 'inline'].includes(options.position) ? options.position : 'bottom');
@@ -111,7 +115,7 @@ class PRDC_JSLAB_UI_ANIMATION {
     var parent = typeof options.parent == 'string' ? doc.querySelector(options.parent) : options.parent;
     (parent || doc.body).appendChild(this.element);
     this._timer = options.createTimer ? options.createTimer(() => this._tick(),
-      Math.max(16, Number(options.interval_ms) || 16), () => {
+      interval, () => {
         this._render_epoch++;
         this._rendering = false;
         this._pending_index = null;
@@ -120,7 +124,7 @@ class PRDC_JSLAB_UI_ANIMATION {
         } else {
           this._updatePlayButton();
         }
-      }) : this._createTimer();
+      }) : this._createTimer(interval);
     this._listen(this._slider, 'input', () => this.seek(Number(this._slider.value)));
     this._listen(this._play, 'click', () => this.playing ? this.pause() : this.play());
     this._listen(this._speed_select, 'change', () => this.setSpeed(Number(this._speed_select.value)));
@@ -136,6 +140,7 @@ class PRDC_JSLAB_UI_ANIMATION {
 
   /**
    * Returns whether the animation is currently playing.
+   * @returns {*}
    */
   get playing() {
     return !this._disposed && !!this._timer && this._timer.isRunning();
@@ -143,6 +148,7 @@ class PRDC_JSLAB_UI_ANIMATION {
 
   /**
    * Returns the selected sample index.
+   * @returns {*}
    */
   get index() {
     return this._index;
@@ -150,6 +156,7 @@ class PRDC_JSLAB_UI_ANIMATION {
 
   /**
    * Returns the current playback speed multiplier.
+   * @returns {*}
    */
   get speed() {
     return this._speed;
@@ -157,6 +164,7 @@ class PRDC_JSLAB_UI_ANIMATION {
 
   /**
    * Returns whether playback repeats at the end.
+   * @returns {*}
    */
   get loop() {
     return this._loop;
@@ -243,6 +251,7 @@ class PRDC_JSLAB_UI_ANIMATION {
    * @returns {PRDC_JSLAB_UI_ANIMATION} This controller.
    */
   setSpeed(speed) {
+    if(this._disposed) return this;
     speed = Number(speed);
     if(!Number.isFinite(speed) || speed <= 0) {
       throw new TypeError('Animation speed must be positive and finite.');
@@ -272,20 +281,28 @@ class PRDC_JSLAB_UI_ANIMATION {
 
   /**
    * Stops playback and removes its controls and window listener.
+   * @returns {void}
    */
   dispose() {
     if(this._disposed) {
       return;
     }
-    this.pause();
     this._disposed = true;
+    this._render_epoch++;
+    this._rendering = false;
     this._pending_index = null;
+    this._timer.stop();
     this._listeners.splice(0).forEach(release => release());
     this.element.remove();
   }
 
   /**
    * Registers component-owned listeners and retains their explicit disposal functions.
+   * @param {*} target
+   * @param {*} type
+   * @param {Function} callback
+   * @param {Object} options Options for the operation.
+   * @returns {void}
    */
   _listen(target, type, callback, options) {
     var release = this._options.listen && this._options.listen(target, type, callback, options);
@@ -298,27 +315,36 @@ class PRDC_JSLAB_UI_ANIMATION {
 
   /**
    * Creates a window-owned timer when no workspace lifecycle adapter is supplied.
+   * @param {number} interval Polling interval in milliseconds.
+   * @returns {Object}
    */
-  _createTimer() {
-    var id = null;
-    return { start: () => {
-      if(id !== null) {
-        return false;
-      }
-      id = this._view.setInterval(() => this._tick(), Math.max(16, Number(this._options.interval_ms) || 16));
-      return true;
-    }, stop: () => {
-      if(id !== null) {
-        this._view.clearInterval(id);
-        id = null;
-      }
-    }, isRunning: () => id !== null };
+  _createTimer(interval) {
+    let run;
+    return {
+      start: () => {
+        if(run) return false;
+        const current = {};
+        current.id = this._view.setInterval(() => {
+          if(run === current) this._tick();
+        }, interval);
+        run = current;
+        return true;
+      },
+      stop: () => {
+        const current = run;
+        run = undefined;
+        if(current) this._view.clearInterval(current.id);
+      },
+      isRunning: () => run !== undefined
+    };
   }
 
   /**
    * Advances playback using timestamps rather than a fixed sample increment.
+   * @returns {void}
    */
   _tick() {
+    if(this._disposed) return;
     var frame = PRDC_JSLAB_UI_ANIMATION.frameAt(this._time, this._anchor_time,
       (this._clock.now() - this._anchor_clock) * this._speed, this._loop);
     if(frame.index !== this._index) {
@@ -331,58 +357,98 @@ class PRDC_JSLAB_UI_ANIMATION {
   }
 
   /**
-   * Updates controls and renders samples without overlapping asynchronous frame callbacks.
+   * Updates controls and renders samples without overlapping frame callbacks.
+   * @param {number} index Sample index to display.
+   * @returns {void}
    */
   _render(index) {
-    this._slider.value = String(index);
-    var time = this._time[index];
-    var label = this._options.formatTime ? this._options.formatTime(time, index) : 't = ' + time.toPrecision(6) + ' ' + (this._options.unit || 's'); /* lang-fixed */
-    this._label.textContent = label;
-    if(this._rendering) {
-      this._pending_index = index;
-      return;
-    }
+    if(this._disposed) return;
+    const epoch = this._render_epoch;
+    let finish_frame = false;
     try {
-      var result = this._options.onFrame && this._options.onFrame(index, time, this);
-      if(result && typeof result.then == 'function') {
-        this._rendering = true;
-        var epoch = this._render_epoch;
-        Promise.resolve(result).catch(error => {
-          if(epoch == this._render_epoch) {
-            this._error(error);
-          }
-        }).finally(() => {
-          if(epoch != this._render_epoch) {
-            return;
-          }
-          this._rendering = false;
-          var pending = this._pending_index;
-          this._pending_index = null;
-          if(!this._disposed && pending !== null) {
-            this._render(pending);
-          }
+      this._slider.value = String(index);
+      const time = this._time[index];
+      const label = this._options.formatTime ? this._options.formatTime(time, index) : 't = ' + time.toPrecision(6) + ' ' + (this._options.unit || 's'); /* lang-fixed */
+      if(epoch !== this._render_epoch) return;
+      this._label.textContent = label;
+      if(this._rendering) {
+        this._pending_index = index;
+        return;
+      }
+      this._rendering = true;
+      finish_frame = true;
+      const result = this._options.onFrame && this._options.onFrame(index, time, this);
+      const then = result?.then;
+      if(typeof then === 'function') {
+        const NativePromise = this._options.nativePromise || Promise;
+        const completion = NativePromise.resolve({ then: (resolve, reject) => Reflect.apply(then, result, [resolve, reject]) });
+        const finish = () => this._finishRender(epoch);
+        void completion.then(finish, error => {
+          if(epoch !== this._render_epoch) return;
+          this._error(error);
+          finish();
+        }).catch(error => {
+          if(epoch === this._render_epoch) this._error(error);
         });
+        finish_frame = false;
       }
     } catch(error) {
+      if(epoch !== this._render_epoch) return;
+      if(error?.name === 'JslabInterrupted') {
+        this._pending_index = null;
+        throw error;
+      }
       this._error(error);
+    } finally {
+      if(finish_frame) this._finishRender(epoch);
     }
   }
 
   /**
+   * Releases the current frame and delivers the latest pending sample.
+   * @param {number} epoch Lifetime of the frame that just completed.
+   * @returns {void}
+   */
+  _finishRender(epoch) {
+    if(epoch !== this._render_epoch) return;
+    this._rendering = false;
+    const pending = this._pending_index;
+    this._pending_index = null;
+    if(pending !== null) this._render(pending);
+  }
+
+  /**
    * Pauses a failed callback and reports its error to the owning application.
+   * @param {*} error
+   * @returns {void}
    */
   _error(error) {
-    this.pause();
+    if(this._disposed) return;
     this._pending_index = null;
-    if(this._options.onError) {
-      this._options.onError(error);
-    } else {
+    // The interruption cleanup owns the timer and updates the controls afterwards.
+    if(error?.name === 'JslabInterrupted') return;
+    this.pause();
+    if(!this._options.onError) {
       this._view.console.error(error);
+      return;
+    }
+    const epoch = this._render_epoch;
+    const report = failure => {
+      if(epoch === this._render_epoch && failure?.name !== 'JslabInterrupted') this._view.console.error(failure);
+    };
+    try {
+      const result = this._options.onError(error);
+      const NativePromise = this._options.nativePromise || Promise;
+      void NativePromise.resolve(result).catch(report);
+    } catch(failure) {
+      report(failure);
     }
   }
 
   /**
    * Adds a numeric speed choice to the selector.
+   * @param {*} rate
+   * @returns {void}
    */
   _addSpeed(rate) {
     var option = this._document.createElement('option');
@@ -393,6 +459,7 @@ class PRDC_JSLAB_UI_ANIMATION {
 
   /**
    * Applies translated control names supplied by the owning application.
+   * @returns {void}
    */
   _translate() {
     var language = this._options.language || this._view.language;
@@ -409,8 +476,10 @@ class PRDC_JSLAB_UI_ANIMATION {
 
   /**
    * Reflects playback state in the button glyph and accessible name.
+   * @returns {void}
    */
   _updatePlayButton() {
+    if(this._disposed) return;
     var playing = this._timer && this._timer.isRunning();
     this._play.textContent = playing ? '\u275a\u275a' : '\u25b6';
     var language = this._options.language || this._view.language;
@@ -454,6 +523,7 @@ class PRDC_JSLAB_UI_CLOSE_DIALOG {
   /**
    * Shows the prompt for the named file or project.
    * @param {string} file Name displayed in the prompt.
+   * @returns {void}
    */
   show(file) {
     const was_hidden = this.element.hidden;
@@ -471,6 +541,7 @@ class PRDC_JSLAB_UI_CLOSE_DIALOG {
 
   /**
    * Dismisses the prompt.
+   * @returns {void}
    */
   hide() {
     this.element.hidden = true;

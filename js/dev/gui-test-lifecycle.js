@@ -26,6 +26,7 @@ class PRDC_JSLAB_GUI_TESTER extends PRDC_JSLAB_TESTER {
 
   /**
    * Fails the suite if an error arrived after its final scenario completed.
+   * @returns {void}
    */
   checkRemainingCommandErrors() {
     const messages = this.lifecycle.command_window?.command_window_errors.slice(this.command_window_errors_seen) || [];

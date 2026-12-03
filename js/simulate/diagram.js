@@ -19,6 +19,7 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Connects controls for diagram rendering and selection.
+   * @returns {void}
    */
   _bindDiagramEvents() {
 
@@ -33,7 +34,7 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
     document.getElementById('simulate-diagram-fit').addEventListener('click', function() {
       obj.diagram_fitted = false;
-      requestAnimationFrame(obj.fitDiagram.bind(obj));
+      obj.showDiagram();
     });
 
     obj.diagram_resize_observer = new ResizeObserver(function() {
@@ -51,6 +52,8 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Converts an editor line and column to a source offset.
+   * @param {*} position
+   * @returns {*}
    */
   sourceOffset(position) {
     var obj = this;
@@ -68,6 +71,7 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Refreshes diagram selection markers for the selected blocks.
+   * @returns {void}
    */
   updateComponentSelection() {
     var obj = this;
@@ -81,6 +85,10 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Updates the selected block group for an individual pointer action.
+   * @param {*} name
+   * @param {*} additive
+   * @param {*} toggle
+   * @returns {void}
    */
   selectComponent(name, additive, toggle) {
     var obj = this;
@@ -99,18 +107,21 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Shows the model diagram and schedules its initial fit.
+   * @returns {void}
    */
   showDiagram() {
-    var obj = this;
-    requestAnimationFrame(function() {
-      if(!obj.diagram_fitted) {
-        obj.fitDiagram();
+    if(this.diagram_fitted || this.diagram_fit_frame !== null) return;
+    this.diagram_fit_frame = requestAnimationFrame(() => {
+      this.diagram_fit_frame = null;
+      if(!this.diagram_fitted) {
+        this.fitDiagram();
       }
     });
   }
 
   /**
    * Rebuilds the model tree with translated block names.
+   * @returns {void}
    */
   renderTree() {
     var obj = this;
@@ -123,9 +134,8 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
     root.className = 'simulate-tree-item simulate-tree-root';
     root.textContent = obj.projectFileName();
     root.addEventListener('click', function() {
-      obj.showDiagram();
       obj.diagram_fitted = false;
-      requestAnimationFrame(obj.fitDiagram.bind(obj));
+      obj.showDiagram();
     });
     root.addEventListener('dblclick', obj.showParameters.bind(obj));
     tree.appendChild(root);
@@ -159,6 +169,10 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Creates an SVG element with its attributes and optional class.
+   * @param {*} name
+   * @param {Object} [attributes]
+   * @param {string} [class_name]
+   * @returns {*}
    */
   svgElement(name, attributes = {}, class_name = '') {
     var element = document.createElementNS('http://www.w3.org/2000/svg', name);
@@ -173,6 +187,11 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Draws a block using its compiler-owned icon metadata.
+   * @param {*} container
+   * @param {*} component
+   * @param {number} width
+   * @param {number} height
+   * @returns {void}
    */
   drawComponentIcon(container, component, width, height) {
     var obj = this;
@@ -231,6 +250,12 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Resolves a connector location within the block icon.
+   * @param {*} port
+   * @param {number} width
+   * @param {number} height
+   * @param {*} ports
+   * @param {*} component
+   * @returns {Object}
    */
   componentPortLocal(port, width, height, ports, component) {
     var obj = this;
@@ -296,6 +321,7 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Rebuilds block graphics, connectors and wires while preserving the view.
+   * @returns {void}
    */
   renderDiagram() {
     var obj = this;
@@ -432,13 +458,12 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
     document.getElementById('simulate-diagram-fit').disabled = !obj.diagram_nodes.size;
     document.getElementById('simulate-diagram-empty').hidden = !!obj.diagram_nodes.size;
     obj.updateDiagramTransform();
-    if(!obj.diagram_fitted) {
-      requestAnimationFrame(obj.fitDiagram.bind(obj));
-    }
+    obj.showDiagram();
   }
 
   /**
    * Applies the current pan and zoom to the diagram group.
+   * @returns {void}
    */
   updateDiagramTransform() {
     var obj = this;
@@ -448,6 +473,7 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Measures the available diagram viewport.
+   * @returns {Object}
    */
   currentDiagramViewport() {
     var svg = document.getElementById('simulate-diagram-svg');
@@ -462,6 +488,9 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Preserves the visible diagram center when the viewport changes size.
+   * @param {*} previous
+   * @param {*} next
+   * @returns {boolean}
    */
   adaptDiagramView(previous, next) {
     var obj = this;
@@ -481,6 +510,7 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Updates the diagram transform after a window or panel resize.
+   * @returns {void}
    */
   resizeDiagramView() {
     var obj = this;
@@ -494,30 +524,29 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Resolves a connector reference to its diagram coordinates.
+   * @param {string} reference Fully qualified connector reference.
+   * @returns {Object|null} Current coordinates or null if the connector is not displayed.
    */
   portPosition(reference) {
-    var obj = this;
-    for(const node of obj.diagram_nodes.values()) {
-      var port = node.ports.find(function(item) {
-        return item.reference === reference;
-      });
-      if(!port) {
-        continue;
-      }
-      var local = obj.componentPortLocal(port, node.width, node.height, node.ports, node.component);
-      var local_x = local.x;
-      var local_y = local.y;
-      var angle = -Number(node.component.placement.rotation || 0) * Math.PI / 180;
-      return {
-        x: node.component.placement.x + local_x * Math.cos(angle) - local_y * Math.sin(angle),
-        y: -node.component.placement.y + local_x * Math.sin(angle) + local_y * Math.cos(angle)
-      };
-    }
-    return null;
+    const [component_name] = String(reference).split('.', 1);
+    const node = this.diagram_nodes.get(component_name);
+    const port = node?.ports.find(item => item.reference === reference);
+    if(!port) return null;
+    const local = this.componentPortLocal(port, node.width, node.height, node.ports, node.component);
+    const placement = node.component.placement;
+    const angle = -Number(placement.rotation || 0) * Math.PI / 180;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    return {
+      x: placement.x + local.x * cos - local.y * sin,
+      y: -placement.y + local.x * sin + local.y * cos
+    };
   }
 
   /**
    * Places transparent labels close to their icons and clear of connector exits and wires.
+   * @param {*} wire_paths
+   * @returns {void}
    */
   positionComponentLabels(wire_paths) {
     var obj = this;
@@ -606,6 +635,7 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Draws current connections and installs their editing interactions.
+   * @returns {void}
    */
   drawDiagramWires() {
     var obj = this;
@@ -674,6 +704,7 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Fits the complete diagram inside the available viewport.
+   * @returns {boolean}
    */
   fitDiagram() {
     var obj = this;
@@ -718,6 +749,8 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Changes diagram zoom while preserving its visible center.
+   * @param {*} factor
+   * @returns {void}
    */
   zoomDiagram(factor) {
     var obj = this;
@@ -734,6 +767,9 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
 
   /**
    * Converts client pointer coordinates to model diagram coordinates.
+   * @param {*} client_x
+   * @param {*} client_y
+   * @returns {Object}
    */
   diagramPoint(client_x, client_y) {
     var obj = this;

@@ -6,6 +6,7 @@
  */
 
 const { PRDC_JSLAB_LANGUAGE } = require('../other-shared/language');
+const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
 
 /**
  * Class for JSLAB windows submodule.
@@ -96,8 +97,8 @@ class PRDC_JSLAB_LIB_WINDOWS {
   /**
    * Starts video recording of the window.
    * @param {string} wid - The window ID.
-   * @param {Object} - Optional settings.
-   * @returns {Object|boolean} - Returns recorder object if there is window; otherwise, false.
+   * @param {Object} [opts] Recording options.
+   * @returns {Promise<MediaRecorder|false>|false} Recorder or false if the window is unavailable or startup is cancelled.
    */
   startWindowVideoRecording(wid, opts) {
     if(this.open_windows.hasOwnProperty(wid)) {
@@ -110,6 +111,7 @@ class PRDC_JSLAB_LIB_WINDOWS {
   /**
    * Closes the specified window.
    * @param {number} wid - Identifier for the window to close.
+   * @returns {void}
    */
   closeWindows(wid) {
     this.jsl.inter.env.closeWindow(wid);
@@ -120,6 +122,7 @@ class PRDC_JSLAB_LIB_WINDOWS {
   /**
    * Closes the specified window.
    * @param {number} wid - Identifier for the window to close.
+   * @returns {*}
    */
   closeWindow(wid) {
     if(this.open_windows.hasOwnProperty(wid)) {
@@ -127,6 +130,48 @@ class PRDC_JSLAB_LIB_WINDOWS {
     } else {
       return false;
     }
+  }
+
+  /**
+   * Closes every window from the current snapshot before surfacing close errors.
+   * @returns {boolean} Whether the close pass finished.
+   */
+  _closeAllWindows() {
+    const windows = Object.entries(this.open_windows).map(([id, win]) => [id, win._lifecycle_token || win]);
+    const errors = [];
+    for(const [id, token] of windows) {
+      const current = this.open_windows[id];
+      if(!current || (current._lifecycle_token || current) !== token) continue;
+      try {
+        this.jsl.inter.env.closeWindow(id);
+      } catch(error) {
+        errors.push(error);
+      }
+    }
+    if(errors.length === 1) throw errors[0];
+    if(errors.length) throw new AggregateError(errors);
+    return true;
+  }
+
+  /**
+   * Checks whether asynchronous work still owns the window's registry entry.
+   * @param {number|string} wid Window identifier.
+   * @param {*} win
+   * @returns {*}
+   */
+  _isWindowCurrent(wid, win) {
+    const current = this.open_windows[wid];
+    return !!current && !!win && (current._lifecycle_token || current) === (win._lifecycle_token || win);
+  }
+
+  /**
+   * Reports if the original window closed during initialization.
+   * @param {number|string} wid Window identifier.
+   * @param {*} win
+   * @returns {void}
+   */
+  _requireCurrentWindow(wid, win) {
+    if(!this._isWindowCurrent(wid, win)) throw new Error(this.jsl.inter.lang.string(785));
   }
 
   /**
@@ -345,6 +390,7 @@ class PRDC_JSLAB_LIB_WINDOWS {
    * @param {number} wid - The ID of the window.
    * @param {number} left - The new left position of the window.
    * @param {number} top - The new top position of the window.
+   * @param {*} title
    * @returns {boolean|undefined} - Returns false if the window ID is invalid.
    */
   setWindowTitle(wid, title) {
@@ -397,19 +443,24 @@ class PRDC_JSLAB_LIB_WINDOWS {
 
   /**
    * Opens window with documentation
+   * @param {string} query
+   * @returns {Promise<void>}
    */
   async openDocumentation(query) {
     var wid = this.openWindow('../docs/documentation.html');
-    var win = this.open_windows[wid];
-    await win.ready;
+    const win = await this._prepareWindow(wid);
+    this._requireCurrentWindow(wid, win);
+    const context = win.context;
     if(query) {
-      win.context.location.hash = encodeURI(query);
+      context.location.hash = encodeURI(query);
     }
-    win.setTitle(this.jsl.inter.lang.currentString(533));
+    await win.setTitle(this.jsl.inter.lang.currentString(533));
   }
 
   /**
    * Opens window with documentation
+   * @param {string} query
+   * @returns {Promise<void>}
    */
   async openDoc(query) {
     await this.openDocumentation(query);
@@ -417,11 +468,10 @@ class PRDC_JSLAB_LIB_WINDOWS {
 
   /**
    * Opens window with discourse
+   * @returns {Promise<void>}
    */
   async openDiscourse() {
-    var context = await this.openWebpage('https://discourse.jsl.pr-dc.com/');
-    var win = this.open_windows[context.wid];
-    win.setTitle(this.jsl.inter.lang.currentString(534));
+    await this._openWebpage('https://discourse.jsl.pr-dc.com/', 534);
   }
 
   /**
@@ -430,7 +480,23 @@ class PRDC_JSLAB_LIB_WINDOWS {
    * @returns {Promise<Object>} A promise that resolves to the window context.
    */
   async openWebpage(url) {
-    var context = await this.jsl.inter.windows.openWindowBlank();
+    return this._openWebpage(url);
+  }
+
+  /**
+   * Navigates a managed blank window while it still owns its context.
+   * @param {string} url Webpage URL.
+   * @param {number} [title_id] Optional translation for the window title before navigation.
+   * @returns {Promise<Object>} Navigated window context.
+   */
+  async _openWebpage(url, title_id) {
+    const win = await this._openBlankWindow();
+    this._requireCurrentWindow(win.wid, win);
+    if(title_id !== undefined) {
+      await win.setTitle(this.jsl.inter.lang.currentString(title_id));
+      this._requireCurrentWindow(win.wid, win);
+    }
+    const context = win.context;
     context.location.href = url;
     return context;
   }
@@ -442,12 +508,6 @@ class PRDC_JSLAB_LIB_WINDOWS {
    */
   async openWindow3D(imports = []) {
     var obj = this;
-    var wid = this.openWindow('three.html');
-    await this.open_windows[wid].ready;
-    var context = this.open_windows[wid].context;
-    var script = context.document.createElement('script');
-    script.type = 'module';
-
     const import_statements = [];
     const window_assignments = [];
     var imports_array = [{import: '*', as: 'THREE', from: 'three'}];
@@ -477,14 +537,52 @@ class PRDC_JSLAB_LIB_WINDOWS {
       }
     });
 
-    script.textContent = `${import_statements.join('\n')}\n\n${window_assignments.join('\n')}\n window.imports_ready = true;`;
-
-    context.imports_ready = false;
-    context.document.body.appendChild(script);
-    while(!context.imports_ready) {
-      await this.jsl.inter.non_blocking.waitMSeconds(1);
+    var wid = this.openWindow('three.html');
+    const win = await this._prepareWindow(wid);
+    this._requireCurrentWindow(wid, win);
+    const context = win.context;
+    let script;
+    let failed = false;
+    try {
+      script = context.document.createElement('script');
+      script.type = 'module';
+      script.textContent = `${import_statements.join('\n')}\n\n${window_assignments.join('\n')}\n window.imports_ready = true;`;
+      context.imports_ready = false;
+      script.onerror = () => { failed = true; };
+      context.document.body.appendChild(script);
+      await this._waitForWindowCondition(wid, () => {
+        if(failed) throw new Error(this.jsl.inter.lang.string(787));
+        return context.imports_ready;
+      });
+    } catch(error) {
+      await this._closeFailedWindow(wid, win, error);
+      throw error;
+    } finally {
+      if(script && this._isWindowCurrent(wid, win)) script.onerror = null;
     }
-    context.sceneToJSON = async function(file_path, scene = context.scene) {
+    this._requireCurrentWindow(wid, win);
+    const env = this.jsl.inter.env;
+    const isCurrent = () => this._isWindowCurrent(wid, win);
+    const fileSignal = () => {
+      const window_signal = win._closedSignal();
+      const workspace_signal = obj.jsl.inter.execution?.signal?.();
+      return workspace_signal ? AbortSignal.any([workspace_signal, window_signal]) : window_signal;
+    };
+    const waitForFile = async (signal, start) => {
+      if(signal.aborted || !isCurrent()) return false;
+      try {
+        return await obj.jsl.awaitResource(PRDC_JSLAB_EXECUTION.waitForOperation(
+          start(), signal, obj.jsl._Promise || Promise));
+      } catch(error) {
+        if(!signal.aborted && isCurrent()) throw error;
+        return false;
+      }
+    };
+    context.sceneToJSON = async function(file_path, scene) {
+      if(!isCurrent()) return false;
+      const signal = fileSignal();
+      if(signal.aborted) return false;
+      if(scene === undefined) scene = context.scene;
       if(!scene) {
         return;
       }
@@ -498,50 +596,53 @@ class PRDC_JSLAB_LIB_WINDOWS {
             {name: 'json', extensions: ['json']},
           ]
         };
-        if(typeof obj.jsl.inter.env.showSaveDialog == 'function') {
-          save_target = await obj.jsl.inter.env.showSaveDialog(options);
+        if(typeof env.showSaveDialog == 'function') {
+          save_target = await waitForFile(signal, () => env.showSaveDialog(options, signal));
+          if(signal.aborted || !isCurrent()) return false;
           if(save_target && save_target.canceled) {
             return;
           }
         }
-        if(!save_target) {
-          save_target = obj.jsl.inter.env.showSaveDialogSync(options);
+        if(!save_target && typeof env.showSaveDialogSync === 'function') {
+          save_target = env.showSaveDialogSync(options);
         }
         if(!save_target) {
           return;
         }
         file_path = typeof save_target == 'object' ? save_target.filePath : save_target;
       }
+      if(signal.aborted || !isCurrent()) return false;
       var scene_json = scene.toJSON();
       var scene_data = JSON.stringify(scene_json);
-      if(typeof obj.jsl.inter.env.saveLocalFile == 'function' &&
+      if(signal.aborted || !isCurrent()) return false;
+      if(typeof env.saveLocalFile == 'function' &&
           save_target && typeof save_target == 'object') {
-        await obj.jsl.inter.env.saveLocalFile(save_target, scene_data, {
+        await waitForFile(signal, () => env.saveLocalFile(save_target, scene_data, {
           mimeType: 'application/json;charset=utf-8',
           filePath: file_path
-        });
+        }, signal));
+        if(signal.aborted || !isCurrent()) return false;
         return;
       }
-      obj.jsl.inter.env.writeFileSync(file_path, scene_data);
+      env.writeFileSync(file_path, scene_data);
     };
 
     const loadScene = async function(file_path) {
+      if(!isCurrent()) return false;
+      const signal = fileSignal();
+      if(signal.aborted) return false;
       if(!file_path) {
         var options = {
           title: obj.jsl.inter.lang.currentString(247),
           buttonLabel: obj.jsl.inter.lang.currentString(231)
         };
-        file_path = typeof obj.jsl.inter.env.showOpenDialog == 'function'
-          ? await obj.jsl.inter.env.showOpenDialog(options)
-          : obj.jsl.inter.env.showOpenDialogSync(options);
-        if(file_path === undefined || file_path === false) {
-          obj.jsl.inter.env.error('@openWindow3D.fromJSON: ' + obj.jsl.inter.lang.string(132) + '.');
-          return false;
-        } else {
-          file_path = file_path[0];
-        }
+        const selection = typeof env.showOpenDialog == 'function'
+          ? await waitForFile(signal, () => env.showOpenDialog(options, signal))
+          : env.showOpenDialogSync(options);
+        if(signal.aborted || !isCurrent() || selection?.canceled) return false;
+        file_path = (selection?.filePaths || selection)?.[0];
+        if(!file_path) return false;
       }
-      const env = obj.jsl.inter.env;
       if(!env.pathIsAbsolute(file_path)) file_path = env.pathJoin(obj.jsl.current_path, file_path);
       if(!env.checkFile(file_path)) {
         obj.jsl.inter.env.error('@openWindow3D.fromJSON: ' + obj.jsl.inter.lang.string(248));
@@ -549,10 +650,10 @@ class PRDC_JSLAB_LIB_WINDOWS {
       }
       var data = JSON.parse(env.readFileSync(file_path, 'utf8'));
 
+      if(signal.aborted || !isCurrent()) return false;
       const loader = new context.THREE.ObjectLoader();
       return loader.parse(data);
     };
-    const env = this.jsl.inter.env;
     if(env._setRemoteMethod) env._setRemoteMethod(context, 'sceneFromJSON', loadScene);
     else context.sceneFromJSON = loadScene;
     return context;
@@ -563,21 +664,25 @@ class PRDC_JSLAB_LIB_WINDOWS {
    * @returns {Promise<Window>} The window object where Plotly.js is loaded and the plot container is available.
    */
   async openPlotlyjs() {
+    const win = await this._openPlotlyWindow();
+    this._requireCurrentWindow(win.wid, win);
+    return win.context;
+  }
+
+  /**
+   * Opens a Plotly window and returns the owner of its prepared context.
+   * @param {boolean} [allow_closed=false] Whether closing during setup may return false.
+   * @returns {Promise<PRDC_JSLAB_WINDOW|false>} Window with a ready Plotly container or false on an allowed close.
+   */
+  async _openPlotlyWindow(allow_closed = false) {
     var wid = this.openWindow('plotlyjs.html');
-    await this.open_windows[wid].ready;
-    var context = this.open_windows[wid].context;
-    context.imports_ready = false;
-    while(!context.imports_ready) {
-      if(typeof context.Plotly != 'undefined') {
-        context.imports_ready = true;
-      }
-      if(!context.imports_ready) {
-        await this.jsl.inter.non_blocking.waitMSeconds(1);
-      }
-    }
+    const win = await this._prepareWindow(wid, 'Plotly', allow_closed);
+    if(allow_closed && !this._isWindowCurrent(wid, win)) return false;
+    this._requireCurrentWindow(wid, win);
+    const context = win.context;
     context.plot_cont = context.document.getElementById('plot-cont');
     context.plot_cont.style = 'position: absolute;top:0;left:0;right:0;bottom:0;';
-    return context;
+    return win;
   }
 
   /**
@@ -594,17 +699,9 @@ class PRDC_JSLAB_LIB_WINDOWS {
    * @returns {Promise<Object>} Window context with canvas and SVG controls.
    */
   async _prepareCanvas(wid) {
-    await this.open_windows[wid].ready;
-    var context = this.open_windows[wid].context;
-    context.imports_ready = false;
-    while(!context.imports_ready) {
-      if(typeof context.d3 != 'undefined') {
-        context.imports_ready = true;
-      }
-      if(!context.imports_ready) {
-        await this.jsl.inter.non_blocking.waitMSeconds(1);
-      }
-    }
+    const win = await this._prepareWindow(wid, 'd3');
+    this._requireCurrentWindow(wid, win);
+    const context = win.context;
     context.svg = context.document.getElementById('d3-svg');
     context.canvas = context.document.getElementById('d3-canvas');
     context.svg.style = 'position: absolute;top:0;left:0;right:0;bottom:0;';
@@ -613,15 +710,166 @@ class PRDC_JSLAB_LIB_WINDOWS {
   }
 
   /**
+   * Waits for a newly opened document and closes its window if initialization fails.
+   * @param {number} wid Window identifier.
+   * @param {string} [library] Renderer library to wait for after the document loads.
+   * @param {boolean} [allow_closed=false] Whether closing during setup may return false.
+   * @returns {Promise<PRDC_JSLAB_WINDOW|false>} Window ready for renderer setup or false on an allowed close.
+   */
+  async _prepareWindow(wid, library, allow_closed = false) {
+    const win = this.open_windows[wid];
+    try {
+      this._requireCurrentWindow(wid, win);
+      await this._waitForWindowResource(win, () => win.ready);
+      this._requireCurrentWindow(wid, win);
+      if(library) {
+        const context = win.context;
+        await this._waitForWindowCondition(wid, () => !!context[library]);
+        this._requireCurrentWindow(wid, win);
+        context.imports_ready = true;
+      }
+      return win;
+    } catch(error) {
+      if(allow_closed && error?.name !== 'JslabInterrupted' && !this._isWindowCurrent(wid, win)) return false;
+      await this._closeFailedWindow(wid, win, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Closes an unfinished window only if it still owns its registry entry.
+   * @param {number} wid Window identifier.
+   * @param {PRDC_JSLAB_WINDOW} win Window whose initialization failed.
+   * @param {Error} error Original initialization failure.
+   * @returns {Promise<void>} Cleanup completion.
+   */
+  async _closeFailedWindow(wid, win, error) {
+    if(!this._isWindowCurrent(wid, win)) return;
+    try {
+      await this.closeWindow(wid);
+    } catch(close_error) {
+      throw new AggregateError([error, close_error], 'Window initialization and cleanup failed.');
+    }
+  }
+
+  /**
+   * Waits for a window-owned dependency with a deadline and one untracked timer.
+   * @param {number} wid Window identifier.
+   * @param {Function} condition Readiness check.
+   * @param {number} [timeout_ms=15000] Maximum wait in milliseconds.
+   * @returns {Promise<void>}
+   */
+  async _waitForWindowCondition(wid, condition, timeout_ms = 15000) {
+    const win = this.open_windows[wid];
+    const signal = win?._closedSignal?.();
+    const current = () => this._isWindowCurrent(wid, win);
+    const deadline = Date.now() + timeout_ms;
+    let timer, reject_wait, unregister;
+    const stop = () => {
+      if(timer !== undefined) {
+        this.jsl._clearTimeout(timer);
+        timer = undefined;
+      }
+      signal?.removeEventListener('abort', cancel);
+      unregister?.();
+      unregister = undefined;
+    };
+    const closed = () => new Error(this.jsl.inter.lang.string(785));
+    const cancel = () => {
+      stop();
+      reject_wait(closed());
+    };
+    const pending = new (this.jsl._Promise || Promise)((resolve, reject) => {
+      reject_wait = reject;
+      const check = () => {
+        try {
+          if(!current()) throw closed();
+          if(condition()) {
+            resolve();
+            return;
+          }
+          const remaining = deadline - Date.now();
+          if(remaining <= 0) throw new Error(this.jsl.inter.lang.string(787));
+          timer = this.jsl._setTimeout(check, Math.min(remaining, 25));
+        } catch(error) {
+          reject(error);
+        }
+      };
+      check();
+    });
+    if(timer !== undefined) {
+      unregister = this.jsl.addForCleanup(win, cancel);
+      if(signal?.aborted) cancel();
+      else signal?.addEventListener('abort', cancel, { once: true });
+    }
+    try {
+      await this.jsl.awaitResource(pending);
+      if(!current()) throw closed();
+    } finally {
+      stop();
+    }
+  }
+
+  /**
+   * Waits for a resource until it settles, its window or workspace retires, or its deadline expires.
+   * @param {Object} win Window that owns the resource.
+   * @param {Function} start Starts the asynchronous operation.
+   * @param {number} [timeout_ms] Maximum wait in milliseconds when specified.
+   * @returns {Promise<*>} Resource result.
+   */
+  async _waitForWindowResource(win, start, timeout_ms) {
+    const NativePromise = this.jsl._Promise || Promise;
+    const window_signal = win._closedSignal();
+    const workspace = this.jsl.inter.execution?.signal();
+    const signal = workspace ? AbortSignal.any([window_signal, workspace]) : window_signal;
+    const lang = this.jsl.inter.lang;
+    const cancellationError = () => workspace?.aborted
+      ? Object.assign(new Error('Execution interrupted.'), { name: 'JslabInterrupted' })
+      : new Error(lang.string(785));
+    let timer, abort;
+    const pending = new NativePromise((resolve, reject) => {
+      abort = () => reject(cancellationError());
+      if(signal.aborted) {
+        abort();
+        return;
+      }
+      signal.addEventListener('abort', abort, { once: true });
+      if(timeout_ms !== undefined) {
+        timer = this.jsl._setTimeout(() => reject(new Error(lang.string(787))), timeout_ms);
+      }
+      NativePromise.resolve(start()).then(resolve, reject);
+    });
+    try {
+      const result = await this.jsl.awaitResource(pending);
+      if(signal.aborted) throw cancellationError();
+      return result;
+    } finally {
+      signal.removeEventListener('abort', abort);
+      if(timer !== undefined) this.jsl._clearTimeout(timer);
+    }
+  }
+
+  /**
    * Opens a new blank window.
    * @returns {Promise<Object>} A promise that resolves to the window object once it is ready.
    */
   async openWindowBlank() {
+    const win = await this._openBlankWindow();
+    this._requireCurrentWindow(win.wid, win);
+    return win.context;
+  }
+
+  /**
+   * Prepares a blank document and keeps its window owner available for further setup.
+   * @returns {Promise<PRDC_JSLAB_WINDOW>} Window with a prepared blank document.
+   */
+  async _openBlankWindow() {
     var wid = this.openWindow('blank.html');
-    await this.open_windows[wid].ready;
-    var context = this.open_windows[wid].context;
+    const win = await this._prepareWindow(wid);
+    this._requireCurrentWindow(wid, win);
+    const context = win.context;
     context.document.custom_style = context.document.getElementById('custom-style');
-    return context;
+    return win;
   }
 
   /**
@@ -632,33 +880,53 @@ class PRDC_JSLAB_LIB_WINDOWS {
   async showMermaidGraph(graph_definition) {
     var obj = this;
     var wid = this.openWindow('mermaid_graph.html');
-    await this.open_windows[wid].ready;
-    var context = this.open_windows[wid].context;
+    const win = await this._prepareWindow(wid);
+    this._requireCurrentWindow(wid, win);
+    const context = win.context;
     context.document.custom_style = context.document.getElementById('custom-style');
     var graph = context.document.getElementById('graph');
-    while(!graph.svg_viewer) {
-      await this.jsl.inter.non_blocking.waitMSeconds(1);
+    try {
+      await this._waitForWindowCondition(wid, () => !!graph?.svg_viewer);
+    } catch(error) {
+      await this._closeFailedWindow(wid, win, error);
+      throw error;
     }
-    context.showGraph = async function(graph_definition) {
+    this._requireCurrentWindow(wid, win);
+    let render_id = 0;
+    const showGraph = async function(graph_definition) {
+      if(!obj._isWindowCurrent(wid, win)) return;
+      const request = ++render_id;
+      const workspace = obj.jsl.inter.execution?.signal();
+      const isCurrent = () => !workspace?.aborted && request === render_id && obj._isWindowCurrent(wid, win);
+      // Let newer updates from the same turn supersede this request before parsing.
+      await (obj.jsl._Promise || Promise).resolve();
+      if(!isCurrent()) return;
       try {
-        var res = await context.mermaid.parse(graph_definition);
-        if(res) {
-          var { svg } = await context.mermaid.render('id1', graph_definition);
+        await obj._waitForWindowResource(win, async () => {
+          const parsed = await context.mermaid.parse(graph_definition);
+          if(!parsed || !isCurrent()) return;
+          const { svg } = await context.mermaid.render('jslab-mermaid-' + request, graph_definition);
+          if(!isCurrent()) return;
           graph.innerHTML = svg;
           graph.svg_viewer.attach();
           graph.style.display = 'block';
-        }
+        });
       } catch(err) {
-        obj.jsl.inter.error('@showGraph: ' + err);
+        if(isCurrent()) obj.jsl.inter.error('@showGraph: ' + err);
       }
     };
-    await context.showGraph(graph_definition);
+    const env = this.jsl.inter.env;
+    if(env?._setRemoteMethod) env._setRemoteMethod(context, 'showGraph', showGraph);
+    else context.showGraph = showGraph;
+    await showGraph(graph_definition);
+    this._requireCurrentWindow(wid, win);
     return context;
   }
 
   /**
    * Sets the specified window as the active window.
    * @param {number} wid - The identifier of the window to set as active.
+   * @returns {void}
    */
   _setActiveWindow(wid) {
     if(this.open_windows.hasOwnProperty(wid)) {
@@ -670,6 +938,7 @@ class PRDC_JSLAB_LIB_WINDOWS {
 
   /**
    * Updates the language of the text elements within all open windows.
+   * @returns {void}
    */
   _updateLanguage() {
     Object.values(this.open_windows).forEach(function(win) {
@@ -680,24 +949,20 @@ class PRDC_JSLAB_LIB_WINDOWS {
   /**
    * Closes a window identified by the given ID and updates the active window if necessary.
    * @param {number} wid - The identifier of the window to close.
+   * @param {Error} [error] Failure to report when closing during startup.
+   * @returns {void}
    */
-  _closedWindow(wid) {
+  _closedWindow(wid, error) {
     if(this.open_windows.hasOwnProperty(wid)) {
-      var new_wid = -1;
-      if(this.active_window == wid) {
-        var wids = Object.keys(this.open_windows);
-        var N = wids.length;
-        if(N > 1) {
-          if(wids[N - 1] !== wid) {
-            new_wid = wids[N - 1];
-          } else {
-            new_wid = wids[N - 2];
-          }
-        }
-        this._setActiveWindow(new_wid);
-      }
-      this.open_windows[wid].onClosed();
+      const win = this.open_windows[wid];
       delete this.open_windows[wid];
+      if(this.active_window == wid) {
+        this._setActiveWindow(Object.keys(this.open_windows).at(-1) ?? -1);
+      }
+      win._rejectClosed?.(error);
+      const cleanup = win.onClosed();
+      PRDC_JSLAB_EXECUTION.observeCallbackResult(cleanup, this.jsl._Promise || Promise,
+        error => this.jsl.inter.env.error(String(error), false));
     }
   }
 }
@@ -722,14 +987,18 @@ class PRDC_JSLAB_WINDOW {
     this.#jsl = jsl;
     this.wid = wid;
     this._lifecycle_token = Symbol();
+    this._close_controller = new AbortController();
 
     this.context;
     this.dom;
 
     this.opened = false;
-    this.ready = new (this.#jsl._Promise || Promise)((resolve) => {
+    this.ready = new (this.#jsl._Promise || Promise)((resolve, reject) => {
       obj._readyResolve = resolve;
+      obj._readyReject = reject;
     });
+    // An open window need not have a caller waiting on readiness.
+    this.ready.catch(() => {});
 
     this.onClosed = function() {};
   }
@@ -743,19 +1012,82 @@ class PRDC_JSLAB_WINDOW {
     if(!this.opened) {
       var obj = this;
       this.opened = true;
-      var [context, ready] = this.#jsl.inter.env.openWindow(this.wid, file);
-      this.context = context;
-      this.context.getWindow = function() {
-        return obj;
-      };
-      await ready;
-      // Internal module views wrap registry values, so object identity changes.
-      // The token still distinguishes a closed/replaced window from its view.
-      if(this.#jsl.inter.windows.open_windows[this.wid]?._lifecycle_token !== this._lifecycle_token) {
-        return;
+      try {
+        const [context, ready] = this.#jsl.inter.env.openWindow(this.wid, file);
+        this.context = context;
+        this.context.getWindow = function() {
+          return obj;
+        };
+        const loaded = await (this.#jsl._Promise || Promise).race([ready, this.ready]);
+        if(loaded === null) throw new Error(this.#jsl.inter.lang.string(785));
+        if(this.#isCurrent()) {
+          this.dom = this.context.document;
+          this._onReady();
+        } else {
+          this._rejectClosed();
+        }
+      } catch(error) {
+        this._readyReject(error);
+        if(!this.#isCurrent()) return;
+        const { env, windows } = this.#jsl.inter;
+        try {
+          try {
+            env.closeWindow(this.wid);
+          } finally {
+            if(this.#isCurrent()) windows._closedWindow(this.wid, error);
+          }
+        } catch(cleanup_error) {
+          env.error(String(cleanup_error), false);
+        }
       }
-      this.dom = this.context.document;
-      this._onReady();
+    }
+  }
+
+  /**
+   * Rejects readiness when the host closes a window before initialization.
+   * @param {Error} [error] Failure that prevented the window from initializing.
+   * @returns {void}
+   */
+  _rejectClosed(error = new Error(this.#jsl.inter.lang.string(785))) {
+    this._readyReject(error);
+    this._close_controller.abort();
+  }
+
+  /**
+   * Returns the native signal for work that must stop when this window closes.
+   * @returns {AbortSignal} Lifetime of this window.
+   */
+  _closedSignal() {
+    return this._close_controller.signal;
+  }
+
+  /**
+   * Checks ownership even when the registry entry is wrapped by an internal module view.
+   * @returns {boolean}
+   */
+  #isCurrent() {
+    return this.#jsl.inter.windows.open_windows[this.wid]?._lifecycle_token === this._lifecycle_token;
+  }
+
+  /**
+   * Dispatches a native or browser window operation after readiness and ownership checks.
+   * @param {string} method
+   * @param {...*} args
+   * @returns {Promise<*>}
+   */
+  async #runWhenReady(method, ...args) {
+    await this.#jsl.awaitResource(this.ready);
+    if(!this.#isCurrent()) return false;
+    const NativePromise = this.#jsl._Promise || Promise;
+    try {
+      const result = this.#jsl.inter.env[method](this.wid, ...args);
+      const completion = PRDC_JSLAB_EXECUTION.callbackCompletion(result, NativePromise);
+      if(!completion) return result;
+      const value = await PRDC_JSLAB_EXECUTION.waitForOperation(completion, this._closedSignal(), NativePromise);
+      return this.#isCurrent() ? value : false;
+    } catch(error) {
+      if(!this.#isCurrent()) return false;
+      throw error;
     }
   }
 
@@ -763,54 +1095,48 @@ class PRDC_JSLAB_WINDOW {
    * Shows the window.
    * @returns {Promise<boolean|undefined>} - Resolves to `true` if the window was shown successfully, or `false` if the window ID is invalid.
    */
-  async show() {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.showWindow(this.wid);
+  show() {
+    return this.#runWhenReady('showWindow');
   }
 
   /**
    * Hides the window.
    * @returns {Promise<boolean|undefined>} - Resolves to `true` if the window was hidden successfully, or `false` if the window ID is invalid.
    */
-  async hide() {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.hideWindow(this.wid);
+  hide() {
+    return this.#runWhenReady('hideWindow');
   }
 
   /**
    * Brings focus to the window.
    * @returns {Promise} - Resolves when the window size is focused.
    */
-  async focus() {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.focusWindow(this.wid);
+  focus() {
+    return this.#runWhenReady('focusWindow');
   }
 
   /**
    * Minimizes the window.
    * @returns {Promise<boolean|undefined>} - Resolves to `true` if the window was minimized successfully, or `false` if the window ID is invalid.
    */
-  async minimize() {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.minimizeWindow(this.wid);
+  minimize() {
+    return this.#runWhenReady('minimizeWindow');
   }
 
   /**
    * Centers the window on the screen.
    * @returns {Promise<boolean|undefined>} - Resolves to `true` if the window was centered successfully, or `false` if the window ID is invalid.
    */
-  async center() {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.centerWindow(this.wid);
+  center() {
+    return this.#runWhenReady('centerWindow');
   }
 
   /**
    * Moves the window to the top of the window stack.
    * @returns {Promise<boolean|undefined>} - Resolves to `true` if the window was moved to the top successfully, or `false` if the window ID is invalid.
    */
-  async moveTop() {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.moveTopWindow(this.wid);
+  moveTop() {
+    return this.#runWhenReady('moveTopWindow');
   }
 
   /**
@@ -819,9 +1145,8 @@ class PRDC_JSLAB_WINDOW {
    * @param {number} height - The desired height of the window.
    * @returns {Promise} - Resolves when the window size is set.
    */
-  async setSize(width, height) {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.setWindowSize(this.wid, width, height);
+  setSize(width, height) {
+    return this.#runWhenReady('setWindowSize', width, height);
   }
 
   /**
@@ -830,9 +1155,8 @@ class PRDC_JSLAB_WINDOW {
    * @param {number} top - The desired top position of the window.
    * @returns {Promise} - Resolves when the window position is set.
    */
-  async setPos(left, top) {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.setWindowPos(this.wid, left, top);
+  setPos(left, top) {
+    return this.#runWhenReady('setWindowPos', left, top);
   }
 
   /**
@@ -840,9 +1164,8 @@ class PRDC_JSLAB_WINDOW {
    * @param {boolean} state - Whether the window should be resizable (`true`) or not (`false`).
    * @returns {Promise<boolean|undefined>} - Resolves to `true` if the resizable state was set successfully, or `false` if the window ID is invalid.
    */
-  async setResizable(state) {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.setWindowResizable(this.wid, state);
+  setResizable(state) {
+    return this.#runWhenReady('setWindowResizable', state);
   }
 
   /**
@@ -850,9 +1173,8 @@ class PRDC_JSLAB_WINDOW {
    * @param {boolean} state - Whether the window should be movable (`true`) or not (`false`).
    * @returns {Promise<boolean|undefined>} - Resolves to `true` if the movable state was set successfully, or `false` if the window ID is invalid.
    */
-  async setMovable(state) {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.setWindowMovable(this.wid, state);
+  setMovable(state) {
+    return this.#runWhenReady('setWindowMovable', state);
   }
 
   /**
@@ -860,9 +1182,8 @@ class PRDC_JSLAB_WINDOW {
    * @param {number} aspect_ratio - The desired aspect ratio (width divided by height) for the window.
    * @returns {Promise<boolean|undefined>} - Resolves to `true` if the aspect ratio was set successfully, or `false` if the window ID is invalid.
    */
-  async setAspectRatio(aspect_ratio) {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.setWindowAspectRatio(this.wid, aspect_ratio);
+  setAspectRatio(aspect_ratio) {
+    return this.#runWhenReady('setWindowAspectRatio', aspect_ratio);
   }
 
   /**
@@ -870,9 +1191,8 @@ class PRDC_JSLAB_WINDOW {
    * @param {number} opacity - The desired opacity level of the window (ranging from `0` for fully transparent to `1` for fully opaque).
    * @returns {Promise<boolean|undefined>} - Resolves to `true` if the opacity was set successfully, or `false` if the window ID is invalid.
    */
-  async setOpacity(opacity) {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.setWindowOpacity(this.wid, opacity);
+  setOpacity(opacity) {
+    return this.#runWhenReady('setWindowOpacity', opacity);
   }
 
   /**
@@ -880,9 +1200,8 @@ class PRDC_JSLAB_WINDOW {
    * @param {number} state - State of fullscreen
    * @returns {Promise<boolean|undefined>} - Resolves to `true` if the fullscreen was set successfully, or `false` if the window ID is invalid.
    */
-  async setFullscreen(state) {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.setWindowFullscreen(this.wid, state);
+  setFullscreen(state) {
+    return this.#runWhenReady('setWindowFullscreen', state);
   }
 
   /**
@@ -890,9 +1209,8 @@ class PRDC_JSLAB_WINDOW {
    * @param {string} title - The new title for the window.
    * @returns {Promise<*>} A promise that resolves when the title is set.
    */
-  async setTitle(title) {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.setWindowTitle(this.wid, title);
+  setTitle(title) {
+    return this.#runWhenReady('setWindowTitle', title);
   }
 
   /**
@@ -900,89 +1218,93 @@ class PRDC_JSLAB_WINDOW {
    * @param {Object} options - Options for printing.
    * @returns {Buffer} Generated PDF data.
    */
-  async printToPdf(options) {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.printWindowToPdf(this.wid, options);
+  printToPdf(options) {
+    return this.#runWhenReady('printWindowToPdf', options);
   }
 
   /**
    * Retrieves the size of the current window.
    * @returns {Promise<Array>} - Resolves with an array [width, height].
    */
-  async getSize() {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.getWindowSize(this.wid);
+  getSize() {
+    return this.#runWhenReady('getWindowSize');
   }
 
   /**
    * Retrieves the position of the current window.
    * @returns {Promise<Array>} - Resolves with an array [left, top].
    */
-  async getPos() {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.getWindowPos(this.wid);
+  getPos() {
+    return this.#runWhenReady('getWindowPos');
   }
 
   /**
    * Closes the current window.
-   * @returns {Promise} - Resolves when the window is closed.
+   * @returns {Promise<boolean>} Whether the window closed.
    */
   async close() {
-    return this.#jsl.inter.env.closeWindow(this.wid);
+    if(!this.#isCurrent()) return false;
+    const env = this.#jsl.inter.env;
+    return env._closeWindowAndWait ? env._closeWindowAndWait(this.wid) : env.closeWindow(this.wid);
   }
 
   /**
    * Opens the developer tools for the current window asynchronously.
    * @returns {Promise<boolean>} A promise that resolves to true when dev tools are opened.
    */
-  async openDevTools() {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.openWindowDevTools(this.wid);
+  openDevTools() {
+    return this.#runWhenReady('openWindowDevTools');
   }
 
   /**
    * Returns media source id for this window.
    * @returns {String|boolean} Media source id if there is window; otherwise, false.
    */
-  async getMediaSourceId() {
-    await this.#jsl.awaitResource(this.ready);
-    return this.#jsl.inter.env.getWindowMediaSourceId(this.wid);
+  getMediaSourceId() {
+    return this.#runWhenReady('getWindowMediaSourceId');
   }
 
   /**
    * Starts video recording of this window.
-   * @param {Object} - Optional settings.
-   * @returns {Object|boolean} - Returns recorder object.
+   * @param {Object} [opts] Recording options.
+   * @returns {Promise<MediaRecorder|false>} Recorder or false if the window is unavailable or startup is cancelled.
    */
   async startVideoRecording(opts) {
     await this.#jsl.awaitResource(this.ready);
-    return await this.#jsl.inter.device.startVideoRecording(this.#jsl.inter.env.getWindowMediaSourceId(this.wid), opts);
+    if(!this.#isCurrent()) return false;
+    const source = this.#jsl.inter.env.getWindowMediaSourceId(this.wid);
+    return source ? this.#jsl.inter.device.startVideoRecording(source, opts, this._closedSignal()) : false;
   }
 
   /**
-   * Appends a script to the document head.
+   * Appends a script to the document head of a ready, open window.
    * @param {string} script_path The script's URL.
+   * @returns {void}
    */
   addScript(script_path) {
+    if(!this.#isCurrent() || !this.dom) return;
     script_path = this.#jsl.inter.env._windowScriptPath?.(script_path) || script_path;
-    const script = this.context.document.createElement("script");
+    const script = this.dom.createElement("script");
     script.src = script_path;
-    this.context.document.head.appendChild(script);
+    this.dom.head.appendChild(script);
   }
 
   /**
-   * Appends a stylesheet link to the document head.
+   * Appends a stylesheet link to the document head of a ready, open window.
    * @param {string} stylesheet_path The stylesheet's URL.
+   * @returns {void}
    */
   addLinkStylesheet(stylesheet_path) {
-    const link = this.context.document.createElement("link");
+    if(!this.#isCurrent() || !this.dom) return;
+    const link = this.dom.createElement("link");
     link.rel = "stylesheet";
     link.href = stylesheet_path;
-    this.context.document.head.appendChild(link);
+    this.dom.head.appendChild(link);
   }
 
   /**
    * Loads the UI script.
+   * @returns {void}
    */
   addUI() {
     this.addScript("../js/windows/ui.js");
@@ -1008,6 +1330,7 @@ class PRDC_JSLAB_WINDOW {
    * @returns {void}
    */
   _updateLanguage(flag = true) {
+    if(!this.lang_styles || !this.#isCurrent()) return;
     const lang = this.#jsl.inter.lang;
     PRDC_JSLAB_LANGUAGE.updateDocument(lang, this.dom, 'html', flag, true);
     if(this.lang_styles.cssRules.length > 1) {

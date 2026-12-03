@@ -13,6 +13,7 @@ const { safeStorage } = require('electron');
  * Stores application settings and encrypts secrets with operating-system storage.
  */
 class PRDC_JSLAB_ELECTRON_STORAGE extends PRDC_JSLAB_STORAGE {
+
   /**
    * Connects native settings and optional older renderer storage.
    * @param {Object} [options] Native settings options.
@@ -38,6 +39,7 @@ class PRDC_JSLAB_ELECTRON_STORAGE extends PRDC_JSLAB_STORAGE {
    * Writes a value to native application settings.
    * @param {string} key Setting name.
    * @param {*} value Setting value.
+   * @returns {void}
    */
   _write(key, value) {
     this._settings.set(key, value);
@@ -46,6 +48,7 @@ class PRDC_JSLAB_ELECTRON_STORAGE extends PRDC_JSLAB_STORAGE {
   /**
    * Removes a native application setting.
    * @param {string} key Setting name.
+   * @returns {void}
    */
   _remove(key) {
     this._settings.delete(key);
@@ -83,6 +86,7 @@ class PRDC_JSLAB_ELECTRON_STORAGE extends PRDC_JSLAB_STORAGE {
    * Encrypts a secret before writing application storage.
    * @param {string} key Secret name.
    * @param {string} value Secret value.
+   * @returns {void}
    */
   setSecret(key, value) {
     this.set(key + '-encrypted', this._secureStorage().encryptString(value).toString('base64'));
@@ -91,6 +95,7 @@ class PRDC_JSLAB_ELECTRON_STORAGE extends PRDC_JSLAB_STORAGE {
   /**
    * Removes a secret from application storage.
    * @param {string} key Secret name.
+   * @returns {void}
    */
   deleteSecret(key) {
     this.delete(key + '-encrypted');

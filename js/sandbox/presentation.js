@@ -6,6 +6,7 @@
  */
 
 const { PRDC_JSLAB_PRESENTATION_CONTENT } = require('../windows/presentation-content');
+const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
 
 const { PRDC_JSLAB_TEXT } = require('../other-shared/text');
 
@@ -56,14 +57,15 @@ class PRDC_JSLAB_LIB_PRESENTATION {
    * drag it to move it, and drag any corner to resize it.
    * @param {String} file_path - Absolute or relative path to the presentation directory.
    * @param {String} type - Type of presentation.
-   * @returns {Promise<Window>} Resolves to the window context of the opened presentation.
+   * @returns {Promise<Window|false>} Presentation window context or false if opening was cancelled.
    */
   async openPresentation(file_path, type) {
+    const signal = this.jsl.inter.execution?.signal?.();
     file_path = await this._getPath('openPresentation', file_path);
-    if(!file_path || !this._checkPresentation('openPresentation', file_path)) {
+    if(signal?.aborted || !file_path || !this._checkPresentation('openPresentation', file_path)) {
       return false;
     }
-    return this._host.open(file_path, type);
+    return this._host.open(file_path, type, signal);
   }
 
   /**
@@ -73,46 +75,65 @@ class PRDC_JSLAB_LIB_PRESENTATION {
    * @async
    * @param {String} file_path - Absolute or relative path to the presentation directory.
    * @param {String} type - Type of presentation.
-   * @returns {Promise<Window>} Resolves to the window context of the editor window.
+   * @returns {Promise<Window|false>} Editor window context or false if opening was cancelled.
    */
   async editPresentation(file_path, type) {
+    const signal = this.jsl.inter.execution?.signal?.();
     file_path = await this._getPath('editPresentation', file_path);
-    if(!file_path || !this._checkPresentation('editPresentation', file_path)) {
+    if(signal?.aborted || !file_path || !this._checkPresentation('editPresentation', file_path)) {
       return false;
     }
-    const url = await this._host.editorLocation?.(file_path, type);
-    const wid = this.jsl.inter.windows.openWindow('presentation-editor.html');
-    const win = this.jsl.inter.windows.open_windows[wid];
-    await win.ready;
-    const context = win.context;
-    while(typeof context.presentation_editor == 'undefined') {
-      await this.jsl.inter.non_blocking.waitMSeconds(1);
+    const windows = this.jsl.inter.windows;
+    const wid = windows.openWindow('presentation-editor.html');
+    const win = windows.open_windows[wid];
+    const isCurrent = () => windows._isWindowCurrent(wid, win);
+    let url;
+    try {
+      await this._waitForCapture(win.ready, signal);
+      if(signal?.aborted) return false;
+      windows._requireCurrentWindow(wid, win);
+      url = await this._waitForCapture(this._host.editorLocation?.(file_path, type, win._closedSignal()), signal);
+      if(signal?.aborted) return false;
+      windows._requireCurrentWindow(wid, win);
+      await this._waitForCapture(windows._waitForWindowCondition(wid, () => !!win.context.presentation_editor), signal);
+      if(signal?.aborted) return false;
+      windows._requireCurrentWindow(wid, win);
+      const context = win.context;
+      let fullscreen = false;
+      const toggle = () => {
+        if(!isCurrent()) return;
+        fullscreen = !fullscreen;
+        context.fullscreen = fullscreen;
+        win.setFullscreen(fullscreen);
+        context.document.body.classList.toggle('fullscreen', fullscreen);
+      };
+      this._host.bindEditor?.(context, toggle);
+      context.document.addEventListener('keydown', event => {
+        if(event.key === 'F11') {
+          toggle();
+        }
+      });
+      context.presentation_editor.setPath(file_path, url);
+      await this._waitForCapture(win.setTitle(file_path + ' - ' + this.jsl.inter.lang.currentString(515)), signal);
+      if(signal?.aborted) return false;
+      windows._requireCurrentWindow(wid, win);
+      return context;
+    } catch(error) {
+      if(!signal?.aborted && isCurrent()) await win.close();
+      throw error;
+    } finally {
+      if(signal?.aborted && isCurrent()) await win.close();
     }
-    let fullscreen = false;
-    const toggle = () => {
-      fullscreen = !fullscreen;
-      context.fullscreen = fullscreen;
-      win.setFullscreen(fullscreen);
-      context.document.body.classList.toggle('fullscreen', fullscreen);
-    };
-    this._host.bindEditor?.(context, toggle);
-    context.document.addEventListener('keydown', event => {
-      if(event.key === 'F11') {
-        toggle();
-      }
-    });
-    context.presentation_editor.setPath(file_path, url);
-    win.setTitle(file_path + ' - ' + this.jsl.inter.lang.currentString(515));
-    return context;
   }
 
   /**
    * Updates generated presentation internal files to the latest JSLAB runtime.
    * @param {String} file_path - Absolute or relative path to the presentation directory.
+   * @returns {*}
    */
   updatePresentation(file_path) {
     file_path = this._getPath('updatePresentation', file_path);
-    if(file_path && typeof file_path.then === 'function') {
+    if(file_path instanceof (this.jsl._Promise || Promise)) {
       return file_path.then(path => path ? this.updatePresentation(path) : false);
     }
     if(!file_path) {
@@ -135,10 +156,11 @@ class PRDC_JSLAB_LIB_PRESENTATION {
    * @param {String} file_path - Target directory where the presentation project will be created.
    * @param {Object} [opts_in] Extra options
    * @param {Boolean} [open_editor=true] - If true, automatically opens the new project in the editor.
+   * @returns {*}
    */
   createPresentation(file_path, opts_in = {}, open_editor = true) {
     file_path = this._getPath('createPresentation', file_path);
-    if(file_path && typeof file_path.then === 'function') {
+    if(file_path instanceof (this.jsl._Promise || Promise)) {
       return file_path.then(path => path ? this.createPresentation(path, opts_in, open_editor) : false);
     }
     if(!file_path) {
@@ -212,10 +234,11 @@ class PRDC_JSLAB_LIB_PRESENTATION {
   /**
    * Packages an existing presentation directory into a ZIP archive beside it.
    * @param {String} file_path - Path to the presentation directory to be archived.
+   * @returns {*}
    */
   packPresentation(file_path) {
     file_path = this._getPath('packPresentation', file_path);
-    if(file_path && typeof file_path.then === 'function') {
+    if(file_path instanceof (this.jsl._Promise || Promise)) {
       return file_path.then(path => path ? this.packPresentation(path) : false);
     }
     if(!file_path) {
@@ -231,10 +254,11 @@ class PRDC_JSLAB_LIB_PRESENTATION {
   /**
    * Converts an existing presentation to standalone presentation.
    * @param {String} file_path - Path to the presentation directory to be archived.
+   * @returns {*}
    */
   makeStandalonePresentation(file_path) {
     file_path = this._getPath('makeStandalonePresentation', file_path);
-    if(file_path && typeof file_path.then === 'function') {
+    if(file_path instanceof (this.jsl._Promise || Promise)) {
       return file_path.then(path => path ? this.makeStandalonePresentation(path) : false);
     }
     if(!file_path) {
@@ -250,10 +274,11 @@ class PRDC_JSLAB_LIB_PRESENTATION {
   /**
    * Restores a standalone-cleaned presentation back to the normal server-backed form.
    * @param {String} file_path - Path to the presentation directory.
+   * @returns {*}
    */
   makeOnlinePresentation(file_path) {
     file_path = this._getPath('makeOnlinePresentation', file_path);
-    if(file_path && typeof file_path.then === 'function') {
+    if(file_path instanceof (this.jsl._Promise || Promise)) {
       return file_path.then(path => path ? this.makeOnlinePresentation(path) : false);
     }
     if(!file_path) {
@@ -275,108 +300,204 @@ class PRDC_JSLAB_LIB_PRESENTATION {
    * Converts an presentation to PDF format.
    * @param {String} file_path - Path to the presentation directory.
    * @param {Boolean} run_make_standalone - Whether to run makeStandalonePresentation method or not.
+   * @returns {Promise<void>}
    */
   async presentationToPdf(file_path, run_make_standalone = true) {
-    file_path = await this._getPath('presentationToPdf', file_path);
-    if(this._checkPresentation('presentationToPdf', file_path)) {
+    const workspace = this.jsl.inter.execution?.signal();
+    file_path = await this._waitForCapture(this._getPath('presentationToPdf', file_path), workspace);
+    if(file_path && this._checkPresentation('presentationToPdf', file_path)) {
       if(run_make_standalone) {
         this.makeStandalonePresentation(file_path);
       }
-      var win = await this.openPresentation(file_path, 'standalone');
-      var p = win.presentation;
-      p._interpolateAllSlides();
-      win.setSize(p.config.slide_width, p.config.slide_height);
-      await this.jsl.inter.waitMSeconds(200);
-      while(typeof win.presentation == 'undefined') {
-        await this.jsl.inter.non_blocking.waitMSeconds(1);
-      }
-      win.setOpacity(0);
-      for(var i = 0; i < win.presentation.total_slides; i++) {
-        win.presentation.setSlide(i);
-        await this._waitForSlide(win, win.presentation.slides[i]);
-        await this.jsl.inter.waitMSeconds(1);
-      }
-      win.presentation.setSlide(0);
-      var pdf = await this.jsl.inter.windows.printWindowToPdf(win.wid, {
-        margins: { top: 0, right: 0, bottom: 0, left: 0 },
-        printBackground: true,
-        landscape: false,
-        pageSize: {
-          width: p.config.slide_width / 96,
-          height: p.config.slide_height / 96
-        }
+      const opening = this.openPresentation(file_path, 'standalone').then(async win => {
+        if(workspace?.aborted && win && !win.closed) await win.close();
+        return win;
       });
-      var name = this.jsl.inter.env.pathBaseName(file_path);
-      var dest = this.jsl.inter.env.pathJoin(file_path, name + '.pdf');
-      this.jsl.inter.file_system.writeFile(dest, pdf);
-      win.close();
+      const win = await this._waitForCapture(opening, workspace);
+      if(!win) {
+        return;
+      }
+      const windows = this.jsl.inter.windows;
+      const wid = win.wid;
+      const owner = windows.open_windows?.[wid];
+      const close_signal = owner?._closedSignal?.();
+      const signal = workspace && close_signal ? AbortSignal.any([workspace, close_signal]) : workspace || close_signal;
+      const ownsWindow = () => (!owner || windows._isWindowCurrent(wid, owner)) && !win.closed;
+      const isCurrent = () => !signal?.aborted && ownsWindow();
+      let pdf;
+      try {
+        if(!isCurrent()) return;
+        const p = win.presentation;
+        p._interpolateAllSlides();
+        await this._waitForCapture(win.setSize(p.config.slide_width, p.config.slide_height), signal);
+        if(!isCurrent()) return;
+        await this._waitForCapture(this.jsl.inter.waitMSeconds(200), signal);
+        if(!isCurrent()) return;
+        await this._waitForCapture(win.setOpacity(0), signal);
+        for(let i = 0; i < p.total_slides; i++) {
+          if(!isCurrent()) return;
+          p.setSlide(i);
+          await this._waitForSlide(win, p.slides[i], isCurrent, signal);
+          if(!isCurrent()) return;
+          await this._waitForCapture(this.jsl.inter.waitMSeconds(1), signal);
+        }
+        if(!isCurrent()) return;
+        p.setSlide(0);
+        const capture = await this._waitForCapture(windows.printWindowToPdf(wid, {
+          margins: { top: 0, right: 0, bottom: 0, left: 0 },
+          printBackground: true,
+          landscape: false,
+          pageSize: {
+            width: p.config.slide_width / 96,
+            height: p.config.slide_height / 96
+          }
+        }), signal);
+        if(isCurrent()) pdf = capture;
+      } catch(error) {
+        if(isCurrent()) throw error;
+      } finally {
+        if(ownsWindow()) await (owner || win).close();
+      }
+      if(!pdf || workspace?.aborted) return;
+      const name = this.jsl.inter.env.pathBaseName(file_path);
+      const dest = this.jsl.inter.env.pathJoin(file_path, name + '.pdf');
+      if(this.jsl.inter.file_system.writeFile(dest, pdf) === false) return;
       this.jsl.inter.env.disp('@presentationToPdf: ' + this.jsl.inter.lang.string(244) + dest);
     }
+  }
+
+  /**
+   * Releases a capture wait on cancellation and observes late renderer rejections.
+   * @param {*} value Running operation or completed value.
+   * @param {AbortSignal} [signal] Lifetime of the capture.
+   * @returns {*} Operation or a promise that resolves to undefined on cancellation.
+   */
+  _waitForCapture(value, signal) {
+    return PRDC_JSLAB_EXECUTION.waitForOperation(value, signal, this.jsl._Promise || Promise);
   }
 
   /**
    * Waits for slide elements to be loaded
    * @param {Window} win - Window context with presentation.
    * @param {HTMLElement} slide - HTML element of slide.
+   * @param {Function} isCurrent Checks whether the preview still owns its window.
+   * @param {AbortSignal} [signal] Lifetime of the capture.
+   * @returns {Promise<void>}
    */
-  async _waitForSlide(win, slide) {
-    var is_in_notes = PRDC_JSLAB_PRESENTATION_CONTENT.isInsideNotes;
-    var img_pdfs = Array.from(slide.querySelectorAll('img-pdf')).filter(function(el) {
-      return !is_in_notes(el);
-    });
-    var plot_jsons = Array.from(slide.querySelectorAll('plot-json')).filter(function(el) {
-      return !is_in_notes(el);
-    });
-    var scene_3d_jsons = Array.from(slide.querySelectorAll('scene-3d-json')).filter(function(el) {
-      return !is_in_notes(el);
-    });
-    for(var e of [...img_pdfs, ...plot_jsons]) {
-      while(!e._finished_loading) {
-        await this.jsl.inter.waitMSeconds(1);
+  async _waitForSlide(win, slide, isCurrent, signal) {
+    const inNotes = PRDC_JSLAB_PRESENTATION_CONTENT.isInsideNotes;
+    const videos = Array.from(slide.querySelectorAll('video')).filter(video => !inNotes(video));
+    const NativePromise = this.jsl._Promise || Promise;
+    await NativePromise.all(videos.map(video => this._waitForVideo(video, 2000, isCurrent, signal)));
+    if(!isCurrent()) return;
+    if(typeof win.presentation.waitForSlideReadyForCapture === 'function') {
+      await this._waitForCapture(win.presentation.waitForSlideReadyForCapture(slide), signal);
+    } else {
+      // Older generated viewers expose loading flags only.
+      const elements = Array.from(slide.querySelectorAll('img-pdf, plot-json, scene-3d-json'))
+        .filter(element => !inNotes(element));
+      const deadline = Date.now() + 5000;
+      while(isCurrent() && Date.now() < deadline && elements.some(element => !element._finished_loading && !element._render_failed)) {
+        await this._waitForCapture(this.jsl.inter.waitMSeconds(25), signal);
       }
     }
-    var videos = Array.from(slide.querySelectorAll('video')).filter(function(el) {
-      return !is_in_notes(el);
-    });
-    for(var v of videos) {
-      await this._waitForVideo(v);
-    }
 
-    await this._replaceCanvases(win, slide);
+    if(isCurrent()) await this._replaceCanvases(win, slide, isCurrent, signal);
   }
 
   /**
    * Waits for video elements to be loaded
-   * @param {HTMLElement} slide - HTML element of video.
+   * @param {HTMLVideoElement} video Video element.
+   * @param {number} [timeout_ms=2000] Time allowed for data and a decoded frame.
+   * @param {Function} [isCurrent] Checks whether playback still belongs to the active preview.
+   * @param {AbortSignal} [signal] Lifetime of the capture.
+   * @returns {Promise<void>}
    */
-  async _waitForVideo(video) {
-    if(video.preload === 'none') {
-      video.preload = 'auto';
-      video.load();
+  async _waitForVideo(video, timeout_ms = 2000, isCurrent = () => true, signal) {
+    if(signal?.aborted || !isCurrent() || video.error) {
+      return;
     }
-
-    await new Promise(resolve => {
-      if(video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+    const deadline = Date.now() + timeout_ms;
+    const ready = () => video.readyState >= video.HAVE_CURRENT_DATA;
+    const NativePromise = this.jsl._Promise || Promise;
+    let finishLoad;
+    const loaded = new NativePromise((resolve, reject) => {
+      let finished = false;
+      const finish = finishLoad = () => {
+        if(finished) return;
+        finished = true;
+        this.jsl._clearTimeout(timer);
+        signal?.removeEventListener('abort', finish);
+        try {
+          video.removeEventListener('loadeddata', finish);
+          video.removeEventListener('error', finish);
+        } catch(error) {
+          if(!signal?.aborted && isCurrent()) {
+            reject(error);
+            return;
+          }
+        }
         resolve();
-      } else {
-        video.addEventListener('loadeddata', resolve, { once: true });
+      };
+      const timer = this.jsl._setTimeout(finish, timeout_ms);
+      video.addEventListener('loadeddata', finish);
+      video.addEventListener('error', finish);
+      signal?.addEventListener('abort', finish, { once: true });
+      if(ready()) {
+        finish();
       }
     });
-
+    try {
+      if(!ready() && video.preload === 'none') {
+        video.preload = 'auto';
+        video.load();
+      }
+      await loaded;
+    } finally {
+      finishLoad();
+    }
+    if(signal?.aborted || !isCurrent() || !ready() || video.error || Date.now() >= deadline) {
+      return;
+    }
     video.controls = false;
     video.muted = true;
     try {
-      await video.play();
-    } catch{ }
-    video.pause();
-
-    if('requestVideoFrameCallback' in video) {
-      await new Promise(res => video.requestVideoFrameCallback(() => res()));
-    } else {
-      if(video.currentTime === 0) {
+      await new NativePromise((resolve, reject) => {
+        let frame, finished = false;
+        const finish = () => {
+          if(finished) return;
+          finished = true;
+          this.jsl._clearTimeout(timer);
+          signal?.removeEventListener('abort', finish);
+          if(frame !== undefined) {
+            try {
+              video.cancelVideoFrameCallback?.(frame);
+            } catch(error) {
+              if(!signal?.aborted && isCurrent()) {
+                reject(error);
+                return;
+              }
+            }
+          }
+          resolve();
+        };
+        const timer = this.jsl._setTimeout(finish, Math.max(0, deadline - Date.now()));
+        signal?.addEventListener('abort', finish, { once: true });
+        if(typeof video.requestVideoFrameCallback === 'function') {
+          try { frame = video.requestVideoFrameCallback(finish); } catch { finish(); }
+        }
+        NativePromise.resolve().then(() => !finished && isCurrent() && video.play()).then(() => {
+          if(!isCurrent() || typeof video.requestVideoFrameCallback !== 'function') {
+            finish();
+          }
+        }, finish);
+      });
+      if(!signal?.aborted && isCurrent() && typeof video.requestVideoFrameCallback !== 'function' && video.currentTime === 0) {
         video.currentTime = 0.05;
         video.currentTime = 0;
       }
+    } finally {
+      if(!signal?.aborted && isCurrent()) video.pause();
     }
   }
 
@@ -384,8 +505,11 @@ class PRDC_JSLAB_LIB_PRESENTATION {
    * Replaces all canvases with static images.
    * @param {Window} win - Window context with presentation.
    * @param {HTMLElement} slide - HTML element of slide.
+   * @param {Function} isCurrent Checks whether the preview still owns its window.
+   * @param {AbortSignal} [signal] Lifetime of the capture.
+   * @returns {Promise<void>}
    */
-  async _replaceCanvases(win, slide) {
+  async _replaceCanvases(win, slide, isCurrent, signal) {
     var plot_divs = Array.from(slide.querySelectorAll('.js-plotly-plot'))
       .filter(div => {
         var notes = div.closest('notes');
@@ -393,14 +517,17 @@ class PRDC_JSLAB_LIB_PRESENTATION {
                              !(notes && notes.closest('slide'));
       });
     for(var plot_div of plot_divs) {
+      if(!isCurrent()) return;
       var data_url;
       try {
-        data_url = await win.Plotly.toImage(plot_div, {
+        data_url = await this._waitForCapture(win.Plotly.toImage(plot_div, {
           format: 'png',
           width: plot_div.clientWidth  * win.devicePixelRatio,
           height: plot_div.clientHeight * win.devicePixelRatio
-        });
+        }), signal);
       } catch(err) {}
+      if(!isCurrent()) return;
+      if(!data_url || !plot_div.parentNode) continue;
 
       var img = new win.Image();
       img.src = data_url;
@@ -409,13 +536,14 @@ class PRDC_JSLAB_LIB_PRESENTATION {
       img.style.maxWidth  = '100%';
       img.style.maxHeight = '100%';
       plot_div.parentNode.replaceChild(img, plot_div);
-      await this.jsl.inter.waitMSeconds(1);
+      await this._waitForCapture(this.jsl.inter.waitMSeconds(1), signal);
     }
   }
 
   /**
    * Rewrites generated presentation include blocks while preserving slide content.
    * @param {String} file_path - Path to presentation directory.
+   * @returns {void}
    */
   _refreshPresentationHtmlIncludes(file_path) {
     var html_file = this.jsl.inter.env.pathJoin(file_path, 'index.html');
@@ -456,6 +584,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
   /**
    * Updates generated presentation backend files in an existing presentation.
    * @param {String} file_path - Path to presentation directory.
+   * @returns {void}
    */
   _updatePresentationBackend(file_path) {
     var config_file = this.jsl.inter.env.pathJoin(file_path, 'res/internal/config.json');
@@ -503,6 +632,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
   /**
    * Refreshes generated presentation module resources when embedded versions differ.
    * @param {String} file_path - Path to presentation directory.
+   * @returns {void}
    */
   _refreshPresentationModuleResources(file_path) {
     var res_path = this.jsl.inter.env.pathJoin(file_path, 'res');
@@ -669,6 +799,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
 
     return Array.from(modules).sort();
   }
+
   /**
    * Returns a static string literal value from a JS AST node when possible.
    * @param {Object} node - Babel/recast AST node.
@@ -831,6 +962,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
    * Collects exported names from an export declaration node.
    * @param {Object} declaration
    * @param {Set<String>} names
+   * @returns {void}
    */
   _collectExportedDeclarationNames(declaration, names) {
     if(!declaration) {
@@ -857,6 +989,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
    * Collects identifier names from a binding pattern.
    * @param {Object} pattern
    * @param {Set<String>} names
+   * @returns {void}
    */
   _collectPatternNames(pattern, names) {
     if(!pattern) {
@@ -944,6 +1077,8 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
   /**
    * Bundles exported resource modules for standalone presentation mode.
    * @param {String} file_path - Path to presentation directory.
+   * @param {*} [modules]
+   * @returns {void}
    */
   _bundleStandaloneModuleResources(file_path, modules = this._getStandaloneModuleEntries(file_path)) {
     var { files: fs, paths: path } = this._host;
@@ -1016,6 +1151,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
    * Removes stale .buf.js files and regenerates the currently needed ones.
    * @param {String} file_path - Path to presentation directory.
    * @param {Iterable<String>} assets - Asset paths referenced by standalone-only elements.
+   * @returns {void}
    */
   _syncStandaloneBufferedAssets(file_path, assets) {
     var { files: fs, paths: path } = this._host;
@@ -1033,6 +1169,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
     this._visitPresentationFiles(file_path, (entry_path, entry) => {
       if(entry.name.endsWith('.buf.js') &&
           !wanted.has(entry_path)) {
+        this._restoreStandaloneBufferedAsset(file_path, entry_path);
         fs.rmSync(entry_path, { force: true });
       }
     });
@@ -1042,6 +1179,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
    * Removes stale standalone module bundles.
    * @param {String} file_path - Path to presentation directory.
    * @param {Set<String>} wanted_bundles - Bundle files that must remain.
+   * @returns {void}
    */
   _removeStaleStandaloneBundles(file_path, wanted_bundles) {
     var { files: fs, paths: path } = this._host;
@@ -1056,6 +1194,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
   /**
    * Removes the standalone-unneeded portable server executable.
    * @param {String} file_path - Path to presentation directory.
+   * @returns {void}
    */
   _removePresentationServerExecutable(file_path) {
     var { files: fs, paths: path } = this._host;
@@ -1111,6 +1250,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
    * Persists the current presentation mode into config.json.
    * @param {String} file_path - Path to presentation directory.
    * @param {String} mode - Presentation mode.
+   * @returns {void}
    */
   _setPresentationMode(file_path, mode) {
     var { files: fs, paths: path } = this._host;
@@ -1142,6 +1282,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
   /**
    * Applies standalone-only generated state after backend refresh.
    * @param {String} file_path - Path to presentation directory.
+   * @returns {void}
    */
   _applyStandalonePresentationState(file_path) {
     if(!this._host.standalone_bundles) {
@@ -1162,6 +1303,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
   /**
    * Applies online-only generated state after backend refresh.
    * @param {String} file_path - Path to presentation directory.
+   * @returns {void}
    */
   _applyOnlinePresentationState(file_path) {
     if(!this._host.standalone_bundles) {
@@ -1201,28 +1343,36 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
   /**
    * Restores raw asset files from standalone .buf.js wrappers.
    * @param {String} file_path - Path to presentation directory.
+   * @returns {void}
    */
   _restoreStandaloneBufferedAssets(file_path) {
-    var { files: fs, paths: path } = this._host;
     this._visitPresentationFiles(file_path, (entry_path, entry) => {
       if(entry.name.endsWith('.buf.js')) {
-        var source = fs.readFileSync(entry_path, 'utf8');
-        var match = source.match(/registerFile\("([^"]+)",\s*"([^"]*)"\);?/);
-        if(!match) {
-          return;
-        }
-        var rel = decodeURIComponent(match[1]);
-        var asset_path = path.resolve(file_path, rel);
-        fs.mkdirSync(path.dirname(asset_path), { recursive: true });
-        fs.writeFileSync(asset_path, Buffer.from(match[2], 'base64'));
+        this._restoreStandaloneBufferedAsset(file_path, entry_path);
       }
     });
+  }
+
+  /**
+   * Restores one buffered asset when its original file is absent.
+   * @param {string} file_path Project directory.
+   * @param {string} buffer_path Generated wrapper path.
+   * @returns {void}
+   */
+  _restoreStandaloneBufferedAsset(file_path, buffer_path) {
+    const { files: fs, paths: path } = this._host;
+    const match = fs.readFileSync(buffer_path, 'utf8').match(/registerFile\("([^"]+)",\s*"([^"]*)"\);?/);
+    if(!match) return;
+    const asset_path = path.resolve(file_path, decodeURIComponent(match[1]));
+    if(path.resolve(buffer_path) !== asset_path + '.buf.js' || fs.existsSync(asset_path)) return;
+    fs.writeFileSync(asset_path, Buffer.from(match[2], 'base64'));
   }
 
   /**
    * Restores presentation module resources from persisted flags.
    * @param {String} file_path - Path to presentation directory.
    * @param {Object} resources - Persisted presentation resource flags.
+   * @returns {void}
    */
   _restorePresentationModuleResources(file_path, resources = {}) {
     var res_path = this.jsl.inter.env.pathJoin(file_path, 'res');
@@ -1265,6 +1415,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
   /**
    * Removes standalone-only generated artifacts after restoring the online version.
    * @param {String} file_path - Path to presentation directory.
+   * @returns {void}
    */
   _removeStandaloneGeneratedArtifacts(file_path) {
     this._removeStaleStandaloneBundles(file_path, new Set());
@@ -1312,6 +1463,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
   /**
    * Rewrites dynamic imports in exported presentation scripts to standalone-aware loader calls.
    * @param {String} file_path - Path to presentation directory.
+   * @returns {void}
    */
   _rewriteStandaloneImports(file_path) {
     var { files: fs } = this._host;
@@ -1372,6 +1524,8 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
   /**
    * Writes globals required by generated presentation runtime files.
    * @param {String} file_path - Path to presentation directory.
+   * @param {*} modules
+   * @returns {void}
    */
   _writePresentationGlobals(file_path, modules) {
     var handled = new Set((Array.isArray(modules) ? modules : []).map(function(module) {
@@ -1399,34 +1553,36 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
   /**
    * Resolves and returns a presentation directory path, prompting the user if necessary.
    * @param {String} method - Name of the calling method for error reporting.
-   * @param {String} [file_path] - Candidate path supplied by the caller.
-   * @returns {(String|false)} Resolved presentation directory path or false if cancelled.
+   * @param {string|Promise<string>} [file_path] Candidate path supplied by the caller.
+   * @returns {string|false|Promise<string|false>} Selected directory or false after cancellation.
    */
   _getPath(method, file_path) {
+    const signal = this.jsl.inter.execution?.signal?.();
+    const NativePromise = this.jsl._Promise || Promise;
     if(!file_path) {
       var options = {
         title: this.jsl.inter.lang.currentString(239),
         buttonLabel: this.jsl.inter.lang.currentString(231),
         properties: ['openDirectory'],
       };
-      if(this.jsl.inter.env.getCapabilities?.().dialogs === false) {
-        return this.jsl.inter.env.showOpenDialog(options).then(paths => {
-          if(Array.isArray(paths) && paths.length) {
-            return paths[0];
-          }
+      const selectionPath = selection => {
+        if(signal?.aborted) return false;
+        const selected = !selection?.canceled && (selection?.filePaths || selection)?.[0];
+        if(!selected) {
           this.jsl.inter.env.error('@' + method + ': ' + this.jsl.inter.lang.string(119) + '.');
           return false;
-        });
+        }
+        return selected;
+      };
+      if(this.jsl.inter.env.getCapabilities?.().dialogs === false) {
+        const pending = this._waitForCapture(this.jsl.inter.env.showOpenDialog(options), signal);
+        return NativePromise.resolve(pending).then(selectionPath);
       }
-      file_path = this.jsl.inter.env.showOpenDialogSync(options);
-      if(file_path === undefined) {
-        this.jsl.inter.env.error('@' + method + ': ' + this.jsl.inter.lang.string(119) + '.');
-        return false;
-      } else {
-        file_path = file_path[0];
-      }
+      return selectionPath(this.jsl.inter.env.showOpenDialogSync(options));
     }
-    return file_path;
+    const completion = PRDC_JSLAB_EXECUTION.callbackCompletion(file_path, NativePromise);
+    if(completion) return this._waitForCapture(completion, signal).then(path => signal?.aborted ? false : path);
+    return signal?.aborted ? false : file_path;
   }
 
   /**
@@ -1442,15 +1598,17 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
   /**
    * Starts or reuses the internal HTTP server that serves the presentation.
    * @param {String} file_path - Absolute path to the presentation directory.
+   * @param {AbortSignal} [signal] Lifetime of the window using the desktop server.
    * @returns {Promise<String>} Resolves to the presentation URL.
    */
-  _startPresentation(file_path) {
-    return this._host._startPresentation(file_path);
+  _startPresentation(file_path, signal) {
+    return this._host._startPresentation(file_path, signal);
   }
 
   /**
    * Stops the internal HTTP server for one presentation.
    * @param {String} file_path - Absolute or relative path to the presentation directory.
+   * @returns {*}
    */
   _stopPresentationServer(file_path) {
     return this._host._stopPresentationServer(file_path);
@@ -1460,19 +1618,24 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
    * Convert file to JavaScript base64 buffer.
    * @param {String} file_path - Path to presentation.
    * @param {String} rel - Path to file.
+   * @returns {void}
    */
   _fileToBuffer(file_path, rel) {
     var abs = this.jsl.inter.env.pathResolve(this.jsl.inter.env.pathJoin(file_path, rel));
-    var bin = this.jsl.inter.env.readFileSync(abs);
+    var bin = this._host.files.readFileSync(abs);
     var b64  = bin.toString('base64');
     var name = encodeURIComponent(rel.replace(/\\/g, "/"));
-    this.jsl.inter.file_system.writeFile(abs + '.buf.js',
-      'registerFile("' + name + '", "' + b64 + '");');
+    const buffer_path = abs + '.buf.js';
+    if(this.jsl.inter.file_system.writeFile(buffer_path, 'registerFile("' + name + '", "' + b64 + '");') === false) {
+      throw new Error(this.jsl.inter.lang.string(117) + ' ' + buffer_path);
+    }
   }
+
   /**
    * Writes the current portable viewer and its shared content implementation.
    * @param {string} file_path Presentation directory.
    * @param {Object} presentation_config Viewer settings.
+   * @returns {void}
    */
   _writePresentationRuntime(file_path, presentation_config) {
     this.jsl.inter.file_system.writeFile(this.jsl.inter.env.pathJoin(file_path, 'res/internal/presentation.js'),
@@ -1483,6 +1646,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
    * Visits presentation files recursively without following non-directory entries.
    * @param {string} dir_path Directory to visit.
    * @param {Function} visit File callback.
+   * @returns {void}
    */
   _visitPresentationFiles(dir_path, visit) {
     var { files: fs, paths: path } = this._host;

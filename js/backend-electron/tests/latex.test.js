@@ -7,11 +7,96 @@
 
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 const { PRDC_JSLAB_LATEX } = require('../latex');
+const { PRDC_JSLAB_LATEX_COMPILER } = require('../../other-shared/latex-compiler');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { gzipSync } = require('node:zlib');
+const { once } = require('node:events');
 
 const tests = new PRDC_JSLAB_TESTS();
+
+tests.add('LaTeX disposal stops non-streaming tools and prevents new tool launches', async function(assert) {
+  const latex = new PRDC_JSLAB_LATEX();
+  const options = { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } };
+  const run = latex.run(process.execPath, ['-e', 'console.log("READY"); setInterval(() => {}, 1000)'], options, 5000);
+  try {
+    const child = latex._tools.keys().next().value;
+    const [ready] = await Promise.race([once(child.stdout, 'data'), run.then(result => {
+      throw Error('Tool fixture exited before it was ready: ' + result.output);
+    })]);
+    assert.equal(ready.trim(), 'READY');
+    assert.equal(process.kill(child.pid, 0), true);
+    const started = Date.now();
+    const disposing = latex.dispose();
+    assert.equal(latex.dispose(), disposing);
+    await disposing;
+    await run;
+    assert.throws(() => process.kill(child.pid, 0), /ESRCH/);
+    assert.equal(latex._tools.size, 0);
+    assert.ok(Date.now() - started < 4000, 'Disposal must stop the active tool before its deadline.');
+    const after = await latex.run(process.execPath, ['-e', 'console.log("unexpected tool launch")'], options, 1500);
+    assert.deepEqual(after, { code: null, output: '' });
+  } finally {
+    await run;
+  }
+});
+
+tests.add('canceling a workspace LaTeX build stops a running native tool probe', async function(assert) {
+  const directory = path.join(app_path, 'temp');
+  await fs.mkdir(directory, { recursive: true });
+  const root = await fs.mkdtemp(path.join(directory, 'latex-workspace-test-'));
+  const source = path.join(root, 'main.tex');
+  const controller = new AbortController();
+  const detect = PRDC_JSLAB_LATEX.prototype.detect;
+  let release, build, project;
+  const started = new Promise(resolve => { release = resolve; });
+  PRDC_JSLAB_LATEX.prototype.detect = async function() {
+    project = this;
+    const options = { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } };
+    const running = this.run(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options, 2000);
+    release(this._tools.keys().next().value);
+    await running;
+    return { engine: 'pdflatex', missing: ['pdflatex'] };
+  };
+  try {
+    await fs.writeFile(source, '');
+    build = PRDC_JSLAB_LATEX.compileFile(source, undefined, undefined, controller.signal);
+    const child = await Promise.race([started, build.then(() => { throw Error('Tool probe never started.'); })]);
+    assert.equal(process.kill(child.pid, 0), true);
+    controller.abort();
+    assert.equal((await build).cancelled, true);
+    assert.throws(() => process.kill(child.pid, 0), /ESRCH/);
+    assert.equal(project._tools.size, 0);
+  } finally {
+    PRDC_JSLAB_LATEX.prototype.detect = detect;
+    await project?.dispose();
+    await build?.catch(() => {});
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+tests.add('canceling a workspace LaTeX build terminates a pending WebAssembly worker', async function(assert) {
+  const controller = new AbortController();
+  let posted, stopped = 0, published = 0;
+  const started = new Promise(resolve => { posted = resolve; });
+  const worker = { postMessage: () => posted(), terminate: () => { stopped++; } };
+  const build = PRDC_JSLAB_LATEX_COMPILER.compileWasmFile('main.tex', {
+    createWorker: () => worker,
+    snapshot: () => ({ main: 'main.tex', project: 'fixture', files: [] }),
+    publish: () => { published++; }
+  }, controller.signal);
+  try {
+    await started;
+    controller.abort();
+    assert.deepEqual(await Promise.race([build, require('node:timers/promises').setImmediate('pending')]),
+      { ok: false, cancelled: true, missing: [], log: '' });
+    assert.equal(stopped, 1);
+    assert.equal(published, 0);
+  } finally {
+    worker.onmessage?.({ data: { error: 'Test cleanup' } });
+    await build.catch(() => {});
+  }
+});
 
 tests.add('LaTeX reverse jumps prefer the clicked text over a float elsewhere on the page', async function(assert) {
   const directory = path.join(app_path, 'temp');
@@ -97,6 +182,12 @@ tests.add('LaTeX parses SyncTeX locations without splitting drive letters and ig
   assert.equal(result.file, 'chapter.tex');
   assert.equal(result.line, 8);
   assert.equal(result.column, -1);
+  let complete;
+  latex.run = () => new Promise(resolve => { complete = resolve; });
+  const late = latex.query('view', '-i', '8:2:' + input);
+  await latex.dispose();
+  complete({ output: 'SyncTeX result begin\nOutput:main file.pdf\nPage:2\nSyncTeX result end' });
+  assert.equal(await late, null);
 });
 
 tests.add('LaTeX retains the successful build when a later build fails or is cancelled', async function(assert) {
@@ -106,6 +197,15 @@ tests.add('LaTeX retains the successful build when a later build fails or is can
   const latex = new PRDC_JSLAB_LATEX();
   const build_dirs = [];
   let state = 'success';
+  let finish_publication, start_publication;
+  const publishing = new Promise(resolve => { start_publication = resolve; });
+  const copyOutput = latex.copyOutput.bind(latex);
+  latex.copyOutput = async (source, destination) => {
+    if(state === 'publishing' && destination.endsWith('.pdf')) {
+      await new Promise(resolve => { finish_publication = resolve; start_publication(); });
+    }
+    await copyOutput(source, destination);
+  };
   latex.toolchain = { bin: { latexmk: 'latexmk', pdflatex: path.join(root, 'TeX engine', 'pdflatex') }, env: {}, miktex: true };
   latex.build = async (_, args) => {
     const dir = args.find(arg => arg.startsWith('-outdir=')).slice(8);
@@ -114,8 +214,8 @@ tests.add('LaTeX retains the successful build when a later build fails or is can
     assert.ok(config.includes('TeX engine/pdflatex" --disable-installer -no-shell-escape'));
     assert.ok(args.includes('-norc'));
     if(state === 'cancel') latex.cancel();
-    if(state === 'success') {
-      await fs.writeFile(path.join(dir, 'main file.pdf'), 'first build');
+    if(state === 'success' || state === 'publishing') {
+      await fs.writeFile(path.join(dir, 'main file.pdf'), state === 'success' ? 'first build' : 'cancelled build');
       await fs.writeFile(path.join(dir, 'main file.synctex.gz'), 'first map');
     }
     if(state !== 'cancel') await fs.writeFile(path.join(dir, 'main file.log'), 'Compiler transcript: ' + state);
@@ -145,13 +245,80 @@ tests.add('LaTeX retains the successful build when a later build fails or is can
     assert.equal(await fs.readFile(previous, 'utf8'), 'first build');
     assert.equal(await fs.readFile(path.join(folder, 'main file.pdf'), 'utf8'), 'first build');
     assert.equal(await fs.readFile(path.join(folder, 'main file.log'), 'utf8'), 'Compiler transcript: fail');
+    state = 'publishing';
+    const late = latex.compile(file, undefined, true);
+    await publishing;
+    latex.cancel();
+    finish_publication();
+    assert.equal((await late).cancelled, true);
+    assert.equal(latex.preview.pdf, previous);
+    assert.equal(await fs.readFile(path.join(folder, 'main file.pdf'), 'utf8'), 'first build');
+    assert.ok((await fs.readdir(folder)).every(name => !name.startsWith('.jslab-latex-')));
     for(const dir of build_dirs.slice(1)) {
       assert.equal(await fs.stat(dir).catch(error => error.code), 'ENOENT');
     }
   } finally {
-    await latex.clearPreview();
+    finish_publication?.();
+    await latex.dispose();
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+tests.add('Windows native LaTeX cancellation retires the compiler and its descendants', async function(assert) {
+  if(process.platform !== 'win32') assert.skip('Windows LaTeX process ownership test.');
+  const directory = path.join(app_path, 'temp');
+  await fs.mkdir(directory, { recursive: true });
+  const root = await fs.mkdtemp(path.join(directory, 'latex-job-test-'));
+  const latex = new PRDC_JSLAB_LATEX();
+  const fixture = path.join(root, 'compiler.ps1');
+  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  let running, timeout, toolPid;
+  try {
+    await fs.writeFile(fixture, [
+      "$ErrorActionPreference = 'Stop'",
+      "$child = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -WindowStyle Hidden -PassThru " +
+        "-ArgumentList @('-NoProfile', '-NonInteractive', '-Command', '\"Start-Sleep -Seconds 120\"')",
+      "[Console]::WriteLine('OWNED_PID=' + $child.Id)",
+      "Wait-Process -Id $child.Id"
+    ].join('\n'));
+    const started = new Promise((resolve, reject) => {
+      let output = '';
+      latex.onLog = chunk => {
+        output += chunk;
+        const match = /OWNED_PID=(\d+)\s/.exec(output);
+        if(match) resolve(Number(match[1]));
+      };
+      timeout = setTimeout(() => reject(Error('The Windows compiler fixture did not start.')), 10000);
+    });
+    latex.building = true;
+    running = latex.build(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', fixture],
+      { cwd: root, env: process.env }, root);
+    toolPid = await Promise.race([started, running.then(result => {
+      throw Error('Compiler fixture exited before reporting its child. Exit code: ' + result.code + '. ' + result.output);
+    })]);
+    assert.equal(process.kill(toolPid, 0), true);
+    latex.cancel();
+    await running;
+    let exited = false;
+    for(let attempt = 0; attempt < 20 && !exited; attempt++) {
+      try {
+        process.kill(toolPid, 0);
+      } catch(error) {
+        if(error.code !== 'ESRCH') throw error;
+        exited = true;
+      }
+      if(!exited) await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.equal(exited, true);
+  } finally {
+    clearTimeout(timeout);
+    latex.cancel();
+    if(toolPid) {
+      try { process.kill(toolPid); } catch {}
+    }
+    await running?.catch(() => {});
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}, { tags: ['integration', 'backend', 'latex', 'windows'], timeout_ms: 20000 });
 
 exports.MODULE_TESTS = tests;

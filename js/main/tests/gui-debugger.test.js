@@ -47,6 +47,34 @@ guiTest(tests, 'main', 'Command Window evaluates and edits locals in the frame s
   assert.equal(controller.debug_paused, false);
 });
 
+guiTest(tests, 'main', 'superseded debugger Workspace reads stop quietly', [], async (assert, fixture, controller) => {
+  const debugger_ui = controller.debugger;
+  const reads = [];
+  const errors = [];
+  const scopes = [{ type: 'local', object_id: 'local' }, { type: 'closure', object_id: 'closure' }];
+  controller.command_window.error = message => errors.push(message);
+  debugger_ui.ipc = {
+    send() {},
+    invoke(_channel, _method, { object_id }) {
+      return new Promise(resolve => reads.push({ object_id, resolve }));
+    }
+  };
+  debugger_ui.update({ state: 'paused', revision: 1, frames: [{ path: 'test.jsl', scopes }] });
+  const latest = debugger_ui.refreshWorkspace();
+  assert.deepEqual(reads.map(read => read.object_id), ['local', 'local']);
+  reads[0].resolve({ success: true, value: { properties: [] } });
+  await fixture.tick();
+  assert.equal(reads.length, 2);
+  debugger_ui.update({ state: 'running', revision: 2, frames: [] });
+  reads[1].resolve({ success: false, error: 'The paused scope expired.' });
+  await latest;
+  assert.deepEqual(errors, []);
+  debugger_ui.update({ state: 'paused', revision: 3, frames: [{ path: 'test.jsl', scopes }] });
+  reads[2].resolve({ success: false, error: 'Could not read the current scope.' });
+  await fixture.tick();
+  assert.deepEqual(errors, ['Could not read the current scope.']);
+});
+
 guiTest(tests, 'main', 'debugger console commands run on the host while the numerical runtime is paused', [], async (assert, fixture, controller) => {
   const calls = [];
   controller.debugger.ipc = { send: (...args) => fixture.calls.push(args), invoke: async (channel, method, args) => {

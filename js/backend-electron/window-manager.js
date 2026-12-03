@@ -6,12 +6,99 @@
  */
 
 const { PRDC_JSLAB_WINDOW_MANAGER } = require('../windows/window-manager');
-const { app, BrowserWindow, screen } = require('electron');
+const { BrowserWindow, screen } = require('electron');
+const MAX_PENDING_TERMINAL_COMMANDS = 1024;
+const MAX_PENDING_TERMINAL_INPUT = 1024 * 1024;
+
+/**
+ * Stores the recent Terminal transcript without copying it when new output arrives.
+ */
+class PRDC_JSLAB_ELECTRON_TERMINAL_OUTPUT {
+
+  static #limit = 1024 * 1024;
+  static #block_size = 4096;
+
+  /**
+   * Starts an empty transcript and read cursor.
+   */
+  constructor() {
+    this.clear();
+  }
+
+  /**
+   * Appends output and discards characters outside the retained transcript.
+   * @param {string} chunk New terminal output.
+   * @returns {void}
+   */
+  append(chunk) {
+    if(!chunk.length) return;
+    const limit = PRDC_JSLAB_ELECTRON_TERMINAL_OUTPUT.#limit;
+    if(chunk.length >= limit) {
+      this.clear();
+      this._chunks.push(chunk.slice(-limit));
+      this.length = limit;
+      return;
+    }
+
+    const last = this._chunks.length - 1;
+    if(last >= 0 && this._chunks[last].length + chunk.length <= PRDC_JSLAB_ELECTRON_TERMINAL_OUTPUT.#block_size) {
+      this._chunks[last] += chunk;
+    } else {
+      this._chunks.push(chunk);
+    }
+    this.length += chunk.length;
+    let removed = this.length - limit;
+    if(removed <= 0) return;
+    this.length = limit;
+    this._read_offset = Math.max(0, this._read_offset - removed);
+    while(removed >= this._chunks[0].length) {
+      removed -= this._chunks.shift().length;
+    }
+    if(removed) this._chunks[0] = this._chunks[0].slice(removed);
+  }
+
+  /**
+   * Reads the retained transcript from the supplied offset.
+   * @param {number} [offset=0] Characters already read.
+   * @returns {string} Output in its original order.
+   */
+  read(offset = 0) {
+    let remaining = this.length - offset;
+    const chunks = [];
+    for(let index = this._chunks.length - 1; remaining > 0; index--) {
+      const chunk = this._chunks[index];
+      chunks.push(chunk.length <= remaining ? chunk : chunk.slice(-remaining));
+      remaining -= chunk.length;
+    }
+    return chunks.reverse().join('');
+  }
+
+  /**
+   * Reads only output added since the previous incremental read.
+   * @returns {string} Unread output still retained by the terminal.
+   */
+  readNew() {
+    const output = this.read(this._read_offset);
+    this._read_offset = this.length;
+    return output;
+  }
+
+  /**
+   * Clears the transcript and its read cursor.
+   * @returns {void}
+   */
+  clear() {
+    this._chunks = [];
+    this._read_offset = 0;
+    this.length = 0;
+  }
+}
 
 /**
  * Implements windows services for the application host.
  */
 class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
+
   /**
    * Connects host services to the owning application.
    * @param {Object} application Application host controller.
@@ -24,6 +111,7 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * Opens the local LaTeX Editor on demand.
    * @param {string} [file] Project folder or TeX source path.
    * @param {string} [main] Main source file under the project folder.
+   * @returns {void}
    */
   showLatex(file, main) {
     if(!this.latex_window) {
@@ -35,6 +123,7 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
    * Create all windows
+   * @returns {void}
    */
   createWindows() {
     // Create the main  window
@@ -69,6 +158,7 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
    * Create main window
+   * @returns {void}
    */
   creatMainWindow() {
     var obj = this;
@@ -131,20 +221,27 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
     });
 
     this.application.win_main.webContents.on('render-process-gone', function(event, details) {
+      if(obj.application.is_app_quitting) return;
       obj.application.app_logger.logMessage(config.DEBUG_RENDER_GONE_ERROR, config.LOG_RENDER_GONE_ERROR, config.LOG_CODES['render-gone-error'], 'Render gone error', 'Main window render gone error:' + JSON.stringify(event) + ' ' + JSON.stringify(details));
-      app.exit();
-      app.relaunch();
+      void obj.application._recoverFromRendererCrash();
     });
 
     // Close all windows
-    this.application.win_main.on('close', function(e) {
+    const main = this.application.win_main;
+    main.on('close', function(e) {
       e.preventDefault();
-      obj.application.win_main.webContents.executeJavaScript('win_main.close();');
+      if(obj.application.is_app_quitting || obj.application.app_close_pending || main.isDestroyed()) return;
+      const contents = obj.application._liveContents(main);
+      if(!contents) return;
+      void contents.executeJavaScript('win_main.close();').catch(error => {
+        if(!obj.application.is_app_quitting && obj.application._liveContents(main) === contents) console.error(error);
+      });
     });
   }
 
   /**
    * Opens debugging in the existing Editor, preserving the selected frame.
+   * @returns {boolean}
    */
   openEditorDebugger() {
     this.showEditor();
@@ -154,10 +251,11 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
    * Creates the existing Editor window.
+   * @returns {void}
    */
   createEditorWindow() {
     var obj = this;
-    this._createNativeFeatureWindow('editor');
+    const editor = this._createNativeFeatureWindow('editor');
 
     // Hide window when ready
     this.application.win_editor.hide();
@@ -167,26 +265,32 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
     });
 
     this.application.win_editor.on('close', function(e) {
+      clearInterval(obj.editor_hide_fade);
+      clearTimeout(obj.editor_hide_timer);
       if(!obj.application.is_app_quitting) {
         e.preventDefault();
-        clearInterval(obj.editor_hide_fade);
-        clearTimeout(obj.editor_hide_timer);
-        obj.editor_hide_fade = obj.fadeWindowOut(obj.application.win_editor, 0.1, 10);
+        const editor = obj.application.win_editor;
+        obj.editor_hide_fade = obj.fadeWindowOut(editor, 0.1, 10);
         obj.editor_hide_timer = setTimeout(function() {
-          obj.application.win_editor.hide();
+          if(!obj.application.is_app_quitting && !editor.isDestroyed()) editor.hide();
         }, 100);
       } else if(!obj.application.editor_close_ready) {
         e.preventDefault();
       }
     });
 
-    this.application.win_editor.webContents.on('render-process-gone', function(event, details) {
+    editor.webContents.on('render-process-gone', function(event, details) {
+      if(obj.application.is_app_quitting) {
+        if(!editor.isDestroyed()) editor.destroy();
+        return;
+      }
       obj.application.app_logger.logMessage(config.DEBUG_RENDER_GONE_ERROR, config.LOG_RENDER_GONE_ERROR, config.LOG_CODES['render-gone-error'], 'Render gone error', 'Editor window render gone error:' + JSON.stringify(event) + ' ' + JSON.stringify(details));
     });
   }
 
   /**
    * Creates the Assistant chat window.
+   * @returns {*}
    */
   createAssistantWindow() {
     return this._createNativeFeatureWindow('assistant');
@@ -198,10 +302,8 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    */
   async getSimulateWindow() {
     const current = this.application.win_simulate;
-    if(!current || current.isDestroyed()) {
-      this._createNativeFeatureWindow('simulate');
-    }
-    return this.simulate_ready;
+    const win = current && !current.isDestroyed() ? current : this._createNativeFeatureWindow('simulate');
+    return win.simulate_ready;
   }
 
   /**
@@ -210,9 +312,11 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * @returns {Promise<boolean>} Whether the window may close.
    */
   confirmSimulateClose(win) {
-    if(!win || win.isDestroyed()) return Promise.resolve(true);
-    win.simulate_close_confirmation ??= this.simulate_ready.then(() => win.isDestroyed() ||
-      win.webContents.executeJavaScript('win_simulate.confirmProjectClose()')).finally(() => {
+    if(!this.application._liveContents(win)) return Promise.resolve(true);
+    win.simulate_close_confirmation ??= this.application._waitForWindowConfirmation(win, async (contents, isCurrent) => {
+      await win.simulate_ready;
+      return !isCurrent() || contents.executeJavaScript('win_simulate.confirmProjectClose()');
+    }).finally(() => {
       win.simulate_close_confirmation = null;
     });
     return win.simulate_close_confirmation;
@@ -220,6 +324,8 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
    * Creates the PTY-backed system Terminal window.
+   * @param {Object} [params]
+   * @returns {Object}
    */
   createTerminalWindow(params = {}) {
     var obj = this;
@@ -267,8 +373,8 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
       win: win,
       ready: false,
       pending: [],
-      output: '',
-      read_offset: 0,
+      pending_size: 0,
+      output: new PRDC_JSLAB_ELECTRON_TERMINAL_OUTPUT(),
       running: true,
       exit_code: null,
       signal: null
@@ -276,7 +382,6 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
     this.application.terminal_windows.set(id, record);
     this.bindAttentionReset(win);
     win.setMenu(null);
-    win.loadFile(app_path + '/html/terminal.html');
     if(options.maximize) {
       win.maximize();
     }
@@ -285,36 +390,112 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
         obj.saveWindowBounds(win, 'terminalWinBounds');
       });
     });
-    win.webContents.on('did-finish-load', function() {
-      if(win.isDestroyed()) {
-        return;
-      }
+    const contents = win.webContents;
+    contents.on('did-start-navigation', details => {
+      if(record.ready && details.isMainFrame && !details.isSameDocument) obj._retireTerminalRenderer(record);
+    });
+    contents.on('render-process-gone', () => obj._retireTerminalRenderer(record));
+    contents.on('did-finish-load', function() {
+      if(obj.application.is_app_quitting || obj.application._liveContents(win) !== contents ||
+        obj.application.terminal_windows.get(id) !== record) return;
       record.ready = true;
       win.setTitle(record.name);
       win.show();
       win.focus();
       obj.fadeWindowIn(win, 0.1, 10);
-      win.send('TerminalWindow', 'focus');
-      record.pending.splice(0).forEach(function(entry) {
-        win.send('TerminalWindow', entry.action, entry.data);
-      });
+      obj._sendTerminalCommand(record, 'set-name', record.name);
+      obj._sendTerminalCommand(record, 'focus');
+      while(record.pending.length) {
+        const entry = record.pending[0];
+        if(!obj._sendTerminalCommand(record, entry.action, entry.data)) break;
+        if(record.pending[0] === entry) {
+          record.pending.shift();
+          record.pending_size -= entry.action === 'write' ? Buffer.byteLength(entry.data) : 0;
+        }
+      }
     });
     if(!this.application.cli_mode) {
       this.application.instance_router.trackWindowActivity(win);
     }
-    win.on('closed', function() {
-      var current = obj.application.terminal_windows.get(id);
-      if(current && current.win === win) {
-        obj.application.terminal_windows.delete(id);
-      }
-    });
+    win.on('closed', () => obj._retireTerminalRenderer(record, true));
+    win.loadFile(app_path + '/html/terminal.html');
     return { id: id, name: name };
   }
 
   /**
+   * Delivers a command only to the currently loaded Terminal document.
+   * @param {Object} record Native Terminal record.
+   * @param {string} action Terminal command.
+   * @param {*} data Command argument.
+   * @returns {boolean} Whether it was sent.
+   */
+  _sendTerminalCommand(record, action, data) {
+    const app = this.application;
+    if(!record.ready || app.is_app_quitting) return false;
+    const contents = app._liveContents(record.win);
+    if(contents) {
+      try {
+        contents.send('TerminalWindow', action, data);
+        return true;
+      } catch(error) {
+        if(record.ready && !app.is_app_quitting && app._liveContents(record.win) === contents) throw error;
+      }
+    }
+    this._retireTerminalRenderer(record);
+    return false;
+  }
+
+  /**
+   * Delivers a Terminal event while its sandbox renderer is available.
+   * @param {Object} data Terminal output or lifecycle event.
+   * @returns {void}
+   */
+  _sendTerminalEvent(data) {
+    const app = this.application;
+    if(app.is_app_quitting) return;
+    const sandbox = app.win_sandbox;
+    const contents = app._liveContents(sandbox);
+    if(!contents) return;
+    try {
+      contents.send('TerminalWindowEvent', data);
+    } catch(error) {
+      if(!app.is_app_quitting && app.win_sandbox === sandbox && app._liveContents(sandbox) === contents) throw error;
+    }
+  }
+
+  /**
+   * Settles the old shell when its document is replaced, crashes or closes.
+   * @param {Object} record Native Terminal record.
+   * @param {boolean} [closed=false] Whether the window itself closed.
+   * @returns {void}
+   */
+  _retireTerminalRenderer(record, closed = false) {
+    const app = this.application;
+    if(app.terminal_windows.get(record.id) !== record) return;
+    record.ready = false;
+    const was_running = record.running;
+    record.running = false;
+    if(was_running) record.exit_code = record.signal = null;
+    if(closed) {
+      record.pending.length = 0;
+      record.pending_size = 0;
+      app.terminal_windows.delete(record.id);
+    }
+    if(was_running || closed) {
+      const data = { id: record.id, type: was_running ? 'exit' : 'closed', closed,
+        exitCode: record.exit_code, signal: record.signal };
+      this._sendTerminalEvent(data);
+    }
+  }
+
+  /**
    * Controls one of the independently owned system Terminal windows.
+   * @param {*} action
+   * @param {Object} [data]
+   * @returns {*}
    */
   controlTerminalWindow(action, data = {}) {
+    if(this.application.is_app_quitting) return false;
     if(action === 'create') {
       return this.createTerminalWindow(data);
     }
@@ -332,12 +513,10 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
       return true;
     }
     if(action === 'read') {
-      return record.output;
+      return record.output.read();
     }
     if(action === 'read-new') {
-      var output = record.output.slice(record.read_offset);
-      record.read_offset = record.output.length;
-      return output;
+      return record.output.readNew();
     }
     if(action === 'status') {
       return {
@@ -351,8 +530,7 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
       };
     }
     if(action === 'clear-output') {
-      record.output = '';
-      record.read_offset = 0;
+      record.output.clear();
       return true;
     }
     if(action === 'set-name') {
@@ -362,11 +540,7 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
       }
       record.name = name;
       record.win.setTitle(name);
-      if(record.ready) {
-        record.win.send('TerminalWindow', 'set-name', name);
-      } else {
-        record.pending.push({ action: 'set-name', data: name });
-      }
+      this._sendTerminalCommand(record, 'set-name', name);
       return true;
     }
     if(action === 'close') {
@@ -384,20 +558,23 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
     if(!['write', 'clear', 'restart', 'focus'].includes(action)) {
       return false;
     }
-    if(action === 'clear') {
-      record.output = '';
-      record.read_offset = 0;
+    const value = action === 'write' ? String(data.value ?? '') : undefined;
+    if(record.pending.length || !this._sendTerminalCommand(record, action, value)) {
+      if(this.application.is_app_quitting || this.application.terminal_windows.get(id) !== record || record.win.isDestroyed()) return false;
+      const size = (record.pending_size ?? 0) + (action === 'write' ? Buffer.byteLength(value) : 0);
+      if(record.pending.length >= MAX_PENDING_TERMINAL_COMMANDS || size > MAX_PENDING_TERMINAL_INPUT) return false;
+      record.pending.push({ action, data: value });
+      record.pending_size = size;
     }
-    if(record.ready) {
-      record.win.send('TerminalWindow', action, data.value);
-    } else {
-      record.pending.push({ action: action, data: data.value });
+    if(action === 'clear') {
+      record.output.clear();
     }
     return true;
   }
 
   /**
    * Show editor window
+   * @returns {void}
    */
   showEditor() {
     if(!this.focusFeatureWindow(this.application.win_editor)) {
@@ -405,7 +582,8 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
     }
 
     if(config.DEBUG) {
-      if(!this.application.win_editor.devtools_win || !this.application.win_editor.devtools_win.isVisible()) {
+      const devtools = this.application.win_editor.devtools_win;
+      if(!devtools || devtools.isDestroyed() || !devtools.isVisible()) {
         this.openDevTools(this.application.win_editor);
       }
     }
@@ -413,6 +591,7 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
    * Shows and focuses the Assistant window.
+   * @returns {boolean}
    */
   showAssistant() {
     if(!this.focusFeatureWindow(this.application.win_assistant)) {
@@ -432,13 +611,17 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
     const project = await this.application.files.resolveSimulateProject(file_path);
     if(!project.success || this.application.is_app_quitting) return false;
     const win = await this.getSimulateWindow();
-    if(!this.focusFeatureWindow(win)) return false;
-    win.send('SimulateWindow', 'open-file', project.file);
+    const contents = this.application._liveContents(win);
+    if(this.application.is_app_quitting || !contents || !this.focusFeatureWindow(win)) return false;
+    contents.send('SimulateWindow', 'open-file', project.file);
     return true;
   }
 
   /**
    * Shows and focuses the system Terminal window.
+   * @param {*} name
+   * @param {Object} options Options for the operation.
+   * @returns {*}
    */
   showTerminal(name, options) {
     if(this.application.cli_mode) {
@@ -481,17 +664,17 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * Save window bounds
    * @param {BrowserWindow} win - browser window.
    * @param {string} store_key - key used for storage.
+   * @returns {void}
    */
   saveWindowBounds(win, store_key) {
+    if(!win || win.isDestroyed()) return;
     var obj = this;
+    const options = { bounds: win.getNormalBounds(), maximize: win.isMaximized() };
     if(this.application.debounce_save_win_bounds[store_key]) {
       clearTimeout(this.application.debounce_save_win_bounds[store_key]);
     }
     this.application.debounce_save_win_bounds[store_key] = setTimeout(function() {
       obj.application.debounce_save_win_bounds[store_key] = undefined;
-      var options = {};
-      options.bounds = win.getNormalBounds();
-      options.maximize = win.isMaximized();
       obj.application.store.set(store_key, options);
     }, this.application.debounce_save_win_time);
   }
@@ -500,6 +683,7 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * Configures session-wide handlers for certificate verification, permission checks,
    * device permission handling, and USB protected classes handling. These handlers ensure
    * the application's security and user privacy.
+   * @returns {void}
    */
   setHandlers() {
     this.application.win_main.webContents.session.setCertificateVerifyProc(function(request, callback) {
@@ -522,6 +706,7 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Clears any active taskbar attention flash when a tracked window regains focus.
    * @param {BrowserWindow} win - Window that should clear the flash on focus.
+   * @returns {void}
    */
   bindAttentionReset(win) {
     if(win && typeof win.on === 'function') {
@@ -595,25 +780,38 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Opens the Developer Tools for the specified Electron BrowserWindow in a detached window.
    * @param {BrowserWindow} win - The Electron `BrowserWindow` instance for which to open the Developer Tools.
+   * @returns {void}
    */
   openDevTools(win) {
-    if(win.webContents.isDevToolsOpened()) {
-      win.webContents.closeDevTools();
+    const app = this.application;
+    const contents = app._liveContents(win);
+    const isCurrent = () => !app.is_app_quitting && app._liveContents(win) === contents;
+    if(!contents || !isCurrent()) return;
+    if(contents.isDevToolsOpened()) {
+      contents.closeDevTools();
+      if(!isCurrent()) return;
     }
-    if(win === this.application.win_sandbox && this.application.debugger) {
-      if(this.application.debugger.state !== 'idle' && this.application.debugger.state !== 'unavailable') {
-        this.application.win_main.send('MainWindow', 'warn', 'Stop execution before opening sandbox DevTools.');
+    const controller = app.debugger;
+    if(win === app.win_sandbox && controller) {
+      if(controller.state !== 'idle' && controller.state !== 'unavailable') {
+        app._liveContents(app.win_main)?.send('MainWindow', 'warn', 'Stop execution before opening sandbox DevTools.');
         return;
       }
-      win.webContents.once('devtools-closed', () => {
-        this.application.debugger.ready = this.application.debugger.attach();
-        this.application.debugger.ready.catch(error => console.error('[debugger] ' + error.message));
+      const isCurrentSandbox = () => isCurrent() && app.win_sandbox === win && app.debugger === controller;
+      contents.once('devtools-closed', () => {
+        if(!isCurrentSandbox()) return;
+        controller.ready = controller.attach();
+        controller.ready.catch(error => {
+          if(isCurrentSandbox()) console.error('[debugger] ' + error.message);
+        });
       });
     }
-    win.webContents.openDevTools({mode: 'undocked'});
-    win.webContents.once('devtools-opened', function() {
-      win.devToolsWebContents.focus();
+    contents.once('devtools-opened', () => {
+      if(!isCurrent()) return;
+      const tools = contents.devToolsWebContents;
+      if(tools && !tools.isDestroyed()) tools.focus();
     });
+    contents.openDevTools({mode: 'undocked'});
   }
 
   /**
@@ -624,7 +822,7 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * @returns {number} The interval identifier for the fade-in operation.
    */
   fadeWindowIn(win, step = 0.1, dt = 10) {
-    if(win) {
+    if(win && !win.isDestroyed()) {
       // Get the opacity of the window.
       var opacity = win.getOpacity();
       var interval = [];
@@ -660,7 +858,7 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * @returns {number} The interval identifier for the fade-out operation.
    */
   fadeWindowOut(win, step = 0.1, dt = 10) {
-    if(win) {
+    if(win && !win.isDestroyed()) {
       // Get the opacity of the window.
       var opacity = win.getOpacity();
       var interval = [];
@@ -668,6 +866,10 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
       if(opacity != 0) {
         // Reduce the opacity of the window by `step` every `dt` ms
         interval = setInterval(function() {
+          if(win.isDestroyed()) {
+            clearInterval(interval);
+            return;
+          }
           // Stop fading if window's opacity is 0 or lesser.
           if(opacity <= 0) {
             clearInterval(interval);
@@ -686,6 +888,8 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
  * Creates a native surface using common feature metadata and Electron services.
+ * @param {*} feature
+ * @returns {*}
  */
   _createNativeFeatureWindow(feature) {
     const definition = this.getFeatureDefinition(feature);
@@ -711,8 +915,9 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
     win.setMenu(null);
     const loading = win.loadFile(app_path + '/html/' + definition.file);
     if(feature === 'simulate') {
-      this.simulate_ready = loading.then(() => win, error => {
-        if(!win.isDestroyed()) win.destroy();
+      win.simulate_ready = loading.then(() => win, error => {
+        if(win.isDestroyed()) return win;
+        win.destroy();
         throw error;
       });
       win.on('close', event => {
@@ -748,6 +953,8 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
  * Checks whether Electron has destroyed a feature's native window.
+ * @param {*} win
+ * @returns {*}
  */
   _isWindowClosed(win) {
     return win.isDestroyed();
@@ -755,6 +962,8 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
  * Shows and focuses a native window with the desktop fade behavior.
+ * @param {*} win
+ * @returns {void}
  */
   _showWindowSurface(win) {
     if(win === this.application.win_editor) {

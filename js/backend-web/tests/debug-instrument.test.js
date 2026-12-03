@@ -14,6 +14,7 @@ class PRDC_JSLAB_WEB_TESTS_DEBUG_INSTRUMENT_HELPER {
    * Executes.
    * @param {string} code Code.
    * @param {*} [on_point] On point.
+   * @returns {Object}
    */
   static execute(code, on_point = () => {}) {
     const ast = recast.parse(code, { parser: { parse: source => parser.parse(source, { sourceType: 'script', tokens: true }) } });
@@ -46,7 +47,7 @@ class PRDC_JSLAB_WEB_TESTS_DEBUG_INSTRUMENT_HELPER {
 const vm = require('vm');
 const recast = require('recast');
 const parser = require('@babel/parser');
-const { instrumentWebDebug } = require("../debug-instrument");
+const { instrumentWebDebug, PRDC_JSLAB_WEB_DEBUG_INSTRUMENT } = require("../debug-instrument");
 const { PRDC_JSLAB_TESTS } = require("../../other-shared/tester");
 var tests = new PRDC_JSLAB_TESTS();
 
@@ -109,4 +110,18 @@ tests.add('instrumentation keeps class methods fields and accessors valid inside
   const counter = new Counter();
   [counter.increment(3), counter.value, Counter.double(4)];`);
   assert.equal(JSON.stringify(result.value), '[4,4,8]');
+}, { tags: ['unit', 'web', 'debugger'] });
+
+tests.add('instrumented methods preserve their own copyable source including comments and nested methods', function(assert) {
+  const { value } = PRDC_JSLAB_WEB_TESTS_DEBUG_INSTRUMENT_HELPER.execute(`class Work {
+
+    /** Calculates a value. */
+    static calculate(x) { /* keep */ return { run() { return 2; } }.run() + x; }
+  }
+  Work.calculate;`);
+  const read = PRDC_JSLAB_WEB_DEBUG_INSTRUMENT.originalMethodSource;
+  const source = read(Function.prototype.toString.call(value), parser);
+  assert.equal(new Function('return ({ ' + source + ' }).calculate')()(3), 5);
+  assert.ok(source.includes('/* keep */'));
+  assert.equal(read('outer() { return { ' + Function.prototype.toString.call(value) + ' }; }', parser), undefined);
 }, { tags: ['unit', 'web', 'debugger'] });

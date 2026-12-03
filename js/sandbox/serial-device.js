@@ -5,6 +5,9 @@
  * info@pr-dc.com
  */
 
+const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
+const { PRDC_JSLAB_TEXT } = require('../other-shared/text');
+
 /**
  * Class for JSLAB serial device submodule.
  */
@@ -16,8 +19,8 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
    * @param {Object} jsl - Reference to the main JSLAB object.
    */
   constructor(jsl) {
-    var obj = this;
     this.jsl = jsl;
+    this._close_requests = new WeakMap();
   }
 
   /**
@@ -76,9 +79,9 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
 
   /**
    * Opens a serial port.
-   * @param {string} port - Port path.
+   * @param {string} port_path Port path.
    * @param {number} [baudrate=9600] - Baud rate.
-   * @param {object} [opts={}] - Additional options.
+   * @param {Object} [opts_in={}] Additional serial port options.
    * @returns {SerialPort} The opened SerialPort instance.
    */
   connectSerialPorts(port_path, baudrate = 9600, opts_in = {}) {
@@ -89,27 +92,166 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
       flowControl: false,
       ...opts_in
     };
-    var port = new this.jsl.inter.env.SerialPort({
+    const { SerialPort, serial_port_error_monitor } = this.jsl.inter.env;
+    const port = new SerialPort({
       path: port_path,
       baudRate: baudrate,
       ...opts
     });
-    port.on('open', function() {
+    const runtime = new WeakRef(this.jsl);
+    let close_on_open = false, closing;
+    const requestClose = () => {
+      if(closing) return closing;
+      if(port.isOpen || typeof port.opening?.then === 'function') {
+        const completion = runtime.deref()?.inter.env._closeSerialPort?.(port);
+        if(completion) {
+          closing = completion.finally(() => { closing = undefined; });
+          return closing;
+        }
+        if(port.isOpen) return port.close();
+      }
+      close_on_open = true;
+    };
+    this._close_requests.set(port, requestClose);
+    const registerCleanup = () => runtime.deref()?.addForCleanup(port, requestClose);
+    let unregister = registerCleanup();
+    const releaseOwnership = () => {
+      close_on_open = false;
+      unregister?.();
+      unregister = undefined;
+    };
+    const releaseFailedOpen = () => {
+      if(!port.isOpen && port.opening !== true) releaseOwnership();
+    };
+    port.on('close', releaseOwnership);
+    if(serial_port_error_monitor) {
+      // Observe native startup failures without consuming the caller's error event.
+      port.on(serial_port_error_monitor, releaseFailedOpen);
+    } else {
       try {
-        port.set({
+        const opening = port.opening;
+        const then = opening?.then;
+        if(typeof then === 'function') Reflect.apply(then, opening, [releaseFailedOpen, releaseFailedOpen]);
+      } catch {
+        releaseFailedOpen();
+      }
+    }
+    port.on('open', async function() {
+      if(close_on_open) {
+        close_on_open = false;
+        try {
+          await requestClose();
+        } catch{}
+        return;
+      }
+      unregister ??= registerCleanup();
+      try {
+        await port.set({
           dtr: true,
           rts: false
-        });
+        }, () => {});
       } catch(err) {}
     });
 
-    this.jsl.addForCleanup(this, function() {
-      if(port && port.isOpen) {
-        port.close();
-      }
-    });
-
     return port;
+  }
+
+  /**
+   * Absorbs late native errors after a terminal has given up its port.
+   * @returns {void}
+   */
+  static _ignoreClosedPortError() {}
+
+  /**
+   * Lists ports for a chooser, requesting browser authorization if necessary.
+   * @param {AbortSignal} [signal] Lifetime of the workspace that opened the chooser.
+   * @returns {Promise<Array|undefined>} Available ports, or undefined after cancellation.
+   */
+  async _listSelectablePorts(signal) {
+    if(signal?.aborted) return;
+    const NativePromise = this.jsl._Promise || Promise;
+    const wait = value => PRDC_JSLAB_EXECUTION.waitForOperation(value, signal, NativePromise);
+    const ports = await wait(this.listSerialPorts());
+    if(signal?.aborted) return;
+    if(ports.length) return ports;
+    await wait(this.requestSerialPort());
+    if(signal?.aborted) return;
+    return wait(this.listSerialPorts());
+  }
+
+  /**
+   * Opens a chooser window and handles workspace cancellation during its load.
+   * @param {AbortSignal|undefined} workspace Lifetime of the originating workspace.
+   * @returns {Promise<Object|undefined>} Ready chooser context or undefined on cancellation.
+   */
+  async _openSerialChooser(workspace) {
+    try {
+      return await this.jsl.inter.windows.openWindowBlank();
+    } catch(error) {
+      if(!workspace?.aborted || error?.name !== 'JslabInterrupted') throw error;
+    }
+  }
+
+  /**
+   * Sizes a chooser after layout while its window and workspace still own it.
+   * @param {Object} context Chooser window context.
+   * @param {number} width Chooser width in pixels.
+   * @param {AbortSignal|undefined} workspace Lifetime of the originating workspace.
+   * @returns {Promise<Object|undefined>} Chooser window owner when still available.
+   */
+  async _layoutSerialChooser(context, width, workspace) {
+    const { windows, non_blocking } = this.jsl.inter;
+    const wid = context.wid;
+    const win = windows.open_windows[wid];
+    if(!windows._isWindowCurrent(wid, win)) return;
+    if(!workspace?.aborted) {
+      win._updateLanguage();
+      win.addUI();
+      context.setSize(width, 100);
+      await PRDC_JSLAB_EXECUTION.waitForOperation(non_blocking.waitMSeconds(30), workspace,
+        this.jsl._Promise || Promise);
+    }
+    if(!windows._isWindowCurrent(wid, win)) return;
+    if(workspace?.aborted) {
+      await windows.closeWindow(wid);
+      return;
+    }
+    context.setSize(width, Math.min(context.document.body.offsetHeight, 500));
+    return win;
+  }
+
+  /**
+   * Owns the chooser until a selection is made, its window closes, or the workspace clears.
+   * @param {number} wid Chooser window identifier.
+   * @param {Object} win Chooser window owner.
+   * @param {AbortSignal|undefined} workspace Lifetime of the originating workspace.
+   * @param {*} cancelled Result to return without a selection.
+   * @param {Function} bind Installs the click handlers with a guarded selection callback.
+   * @returns {Promise<*>} Selected value or cancellation result.
+   */
+  async _waitForSerialSelection(wid, win, workspace, cancelled, bind) {
+    const { windows } = this.jsl.inter;
+    const NativePromise = this.jsl._Promise || Promise;
+    const closed = win._closedSignal();
+    const signal = workspace ? AbortSignal.any([workspace, closed]) : closed;
+    let waiting = true;
+    let result = cancelled;
+    try {
+      if(signal.aborted || !windows._isWindowCurrent(wid, win)) return cancelled;
+      const selection = new NativePromise(resolve => {
+        bind(read => {
+          if(!waiting || signal.aborted || !windows._isWindowCurrent(wid, win)) return;
+          resolve(read());
+          waiting = false;
+        });
+      });
+      const selected = await PRDC_JSLAB_EXECUTION.waitForOperation(selection, signal, NativePromise);
+      if(!signal.aborted) result = selected;
+    } finally {
+      waiting = false;
+      if(windows._isWindowCurrent(wid, win)) await windows.closeWindow(wid);
+    }
+    return workspace?.aborted ? cancelled : result;
   }
 
   /**
@@ -117,12 +259,11 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
    * @returns {Promise<string|false>}
    */
   async chooseSerialPort() {
-    var ports = await this.listSerialPorts();
-    if(ports.length == 0) {
-      await this.requestSerialPort();
-      ports = await this.listSerialPorts();
-    }
-    var context = await this.jsl.inter.windows.openWindowBlank();
+    const workspace = this.jsl.inter.execution?.signal();
+    const ports = await this._listSelectablePorts(workspace);
+    if(workspace?.aborted) return false;
+    const context = await this._openSerialChooser(workspace);
+    if(!context) return false;
     context.setTitle(this.jsl.inter.lang.currentString(361));
     var ports_list = '';
     if(ports.length > 0) {
@@ -133,52 +274,27 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
       ports_list += '<li class="ui"><str sid="230"></str></li>';
     }
     context.document.body.innerHTML = `<ul class="ui">${ports_list}</ul>`;
-    var win = this.jsl.inter.windows.open_windows[context.wid];
-    win._updateLanguage();
-    win.addUI();
-    context.setSize(300, 100);
-    await this.jsl.inter.non_blocking.waitMSeconds(30);
-    var win_height = context.document.body.offsetHeight;
-    context.setSize(300, (win_height > 500 ? 500 : win_height));
-
-
-    if(ports.length == 0) {
-      return false;
-    } else {
-      var returned = false;
-      var p = new Promise((resolve, reject) => {
-        context.document.querySelectorAll('li').forEach(function(li) {
-          li.addEventListener('click', function(e) {
-            if(!returned) {
-              returned = true;
-              resolve(this.getAttribute('port'));
-              context.close();
-            }
-          });
-        });
-        win.onClosed = function() {
-          if(!returned) {
-            returned = true;
-            resolve(false);
-          }
-        };
+    const wid = context.wid;
+    const win = await this._layoutSerialChooser(context, 300, workspace);
+    if(!win || ports.length === 0) return false;
+    return this._waitForSerialSelection(wid, win, workspace, false, select => {
+      context.document.querySelectorAll('li').forEach(li => {
+        li.addEventListener('click', () => select(() => li.getAttribute('port')));
       });
-      return await p;
-    }
+    });
   }
 
 
   /**
    * Opens a window to choose serial options.
-   * @returns {Promise<string|false>}
+   * @returns {Promise<Array>} Selected port and baud rate, or two false values on cancellation.
    */
   async chooseSerialOptions() {
-    var ports = await this.listSerialPorts();
-    if(ports.length == 0) {
-      await this.requestSerialPort();
-      ports = await this.listSerialPorts();
-    }
-    var context = await this.jsl.inter.windows.openWindowBlank();
+    const workspace = this.jsl.inter.execution?.signal();
+    const ports = await this._listSelectablePorts(workspace);
+    if(workspace?.aborted) return [false, false];
+    const context = await this._openSerialChooser(workspace);
+    if(!context) return [false, false];
     context.setTitle(this.jsl.inter.lang.currentString(362));
     var ports_list = '';
     if(ports.length > 0) {
@@ -194,39 +310,21 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
     <label class="ui"><str sid="233"></str>:</label>
     <input  class="ui"type="text" id="baudrate" str="233"></input>
     <button class="ui blue" id="choose"><str sid="231"></str></button>`;
-    var win = this.jsl.inter.windows.open_windows[context.wid];
-    win._updateLanguage();
-    win.addUI();
-    context.setSize(400, 100);
-    await this.jsl.inter.non_blocking.waitMSeconds(30);
-    var win_height = context.document.body.offsetHeight;
-    context.setSize(400, (win_height > 500 ? 500 : win_height));
+    const wid = context.wid;
+    const win = await this._layoutSerialChooser(context, 400, workspace);
+    if(!win) return [false, false];
 
     if(ports.length == 0) {
       this.jsl.inter.warn('@chooseSerialOptions: ' + this.jsl.inter.lang.currentString(230));
       context.close();
       return [false, false];
-    } else {
-      var returned = false;
-      var p = new Promise((resolve, reject) => {
-        context.document.getElementById('choose').
-          addEventListener('click', function(e) {
-            if(!returned) {
-              returned = true;
-              resolve([context.document.getElementById('port').value,
-                Number(context.document.getElementById('baudrate').value)]);
-              context.close();
-            }
-          });
-        win.onClosed = function() {
-          if(!returned) {
-            returned = true;
-            resolve([false, false]);
-          }
-        };
-      });
-      return await p;
     }
+    return this._waitForSerialSelection(wid, win, workspace, [false, false], select => {
+      context.document.getElementById('choose').addEventListener('click', () => select(() => [
+        context.document.getElementById('port').value,
+        Number(context.document.getElementById('baudrate').value)
+      ]));
+    });
   }
 
   /**
@@ -243,70 +341,118 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
       baudrate = 9600;
     }
 
-    this.port_path = port_path;
-    this.baudrate = baudrate;
-    this.opts = opts;
+    const windows = this.jsl.inter.windows;
+    const port_workspace = this.jsl.inter.execution?.signal();
+    const wid = windows.openWindow('serial_terminal.html');
+    const win = await windows._prepareWindow(wid);
+    windows._requireCurrentWindow(wid, win);
+    const context = win.context;
+    let port;
+    try {
+      win.addUI();
+      win.addScript("../js/other-shared/terminal-buffer.js");
+      win.addScript("../js/windows/serial-terminal.js");
+      const serial_terminal_label = this.jsl.inter.lang.currentString(519);
+      context.setTitle(port_path + ' (' + baudrate + ') | ' + serial_terminal_label);
+      context.setSize(500, 500);
+      context.document.getElementById('terminal-title').innerText = port_path + ' (' + baudrate + ')';
+      win._updateLanguage();
 
-    var wid = this.jsl.inter.windows.openWindow('serial_terminal.html');
-    var win = this.jsl.inter.windows.open_windows[wid];
-    await win.ready;
-    win.addUI();
-    win.addScript("../js/other-shared/terminal-buffer.js");
-    win.addScript("../js/windows/serial-terminal.js");
-    var context = win.context;
-    var serial_terminal_label = this.jsl.inter.lang.currentString(519);
-    context.setTitle(port_path + ' (' + baudrate + ') | ' + serial_terminal_label);
-    context.setSize(500, 500);
-    context.document.getElementById('terminal-title').innerText =
-      port_path + ' (' + baudrate + ')';
-    win._updateLanguage();
-
-    // Wait for terminal
-    while(!context.terminal) {
-      await this.jsl.inter.waitMSeconds(1);
+      await windows._waitForWindowCondition(wid, () => !!context.terminal);
+      windows._requireCurrentWindow(wid, win);
+      context.terminal.setOptions(opts);
+      port = this.connectSerialPorts(port_path, baudrate);
+    } catch(error) {
+      await windows._closeFailedWindow(wid, win, error);
+      throw error;
     }
 
-    context.terminal.setOptions(opts);
-
-    win.onClosed = function() {
-      if(obj.port && obj.port.isOpen) {
-        obj.port.close();
-      }
-      delete obj.port;
+    let closed = false;
+    let language_timer;
+    const utf8 = new TextDecoder('utf-8', { ignoreBOM: true });
+    const reportError = error => {
+      if(!closed) obj.jsl.inter.env.error(String(error), false);
     };
-
-    this.port = this.connectSerialPorts(port_path, baudrate);
-
-    this.port.on('data', (data) => {
-      var data_in = data;
-      if(obj.opts && typeof obj.opts.decodeData == 'function') {
-        data_in = obj.opts.decodeData(data);
-      } else {
-        data_in = data.toString('utf8');
+    const canUsePort = () => !closed && !port_workspace?.aborted;
+    const reportPortError = error => {
+      if(canUsePort()) reportError(error);
+    };
+    const runCodec = (codec, value) => {
+      const { jsl } = obj;
+      const execution = jsl.inter.execution;
+      const generation = execution?.generation;
+      try {
+        return Reflect.apply(codec, opts, [value]);
+      } finally {
+        if(jsl.ready && !jsl.no_stats && execution?.generation === generation) {
+          jsl._scheduleActivityWorkspaceRefresh();
+        }
       }
-      if(data_in !== false) {
-        if(Array.isArray(data_in) && data_in.length) {
-          for(var message of data_in) {
+    };
+    const onData = data => {
+      if(!canUsePort()) return;
+      try {
+        if(typeof opts.decodeData !== 'function') {
+          const text = typeof data === 'string' ? data : utf8.decode(data, { stream: true });
+          if(text) context.terminal.addMessage('', PRDC_JSLAB_TEXT.escapeHTML(text, 'text'), text);
+          return;
+        }
+        const data_in = runCodec(opts.decodeData, data);
+        if(!canUsePort() || data_in === false) return;
+        if(Array.isArray(data_in)) {
+          for(const message of data_in) {
+            if(!canUsePort()) return;
             context.terminal.addMessage('', message);
           }
         } else {
           context.terminal.addMessage('', data_in);
         }
+      } catch(error) {
+        reportPortError(error);
       }
-    });
+    };
+    port.on('error', reportPortError);
+    port.on('data', onData);
+    const closePort = async () => {
+      if(closed) return;
+      closed = true;
+      if(language_timer !== undefined) {
+        const timer = language_timer;
+        language_timer = undefined;
+        try { (obj.jsl._clearTimeout || clearTimeout)(timer); } catch {}
+      }
+      const ignore = PRDC_JSLAB_LIB_SERIAL_DEVICE._ignoreClosedPortError;
+      port.on('error', ignore);
+      port.removeListener('error', reportPortError);
+      port.removeListener('data', onData);
+      try {
+        await obj._close_requests.get(port)();
+      } catch{}
+    };
+    win._closedSignal().addEventListener('abort', () => {
+      void closePort().catch(error => obj.jsl.inter.env.error(String(error), false));
+    }, { once: true });
 
     function sendMessage() {
-      var data_out_raw = context.terminal.message_input.value;
-      var data_out;
-      if(obj.opts && typeof obj.opts.encodeData == 'function') {
-        data_out = obj.opts.encodeData(data_out_raw);
-      } else {
-        data_out = data_out_raw;
+      if(!canUsePort()) return;
+      let data_out;
+      try {
+        const input = context.terminal.message_input.value;
+        data_out = typeof opts.encodeData === 'function' ? runCodec(opts.encodeData, input) : input;
+      } catch(error) {
+        reportPortError(error);
+        return;
       }
-      if(data_out !== false) {
-        obj.port.write(data_out);
-        context.terminal.message_input.value = '';
-        context.terminal.autoResizeInput();
+      if(canUsePort() && data_out !== false) {
+        try {
+          PRDC_JSLAB_EXECUTION.observeCallbackResult(port.write(data_out), obj.jsl._Promise || Promise, reportPortError);
+        } catch(error) {
+          reportPortError(error);
+        }
+        if(canUsePort()) {
+          context.terminal.message_input.value = '';
+          context.terminal.autoResizeInput();
+        }
       }
     }
 
@@ -321,45 +467,51 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
         sendMessage();
       });
 
-    context.document.getElementById('timestamp').addEventListener('click', () => {
-      setTimeout(function() {
-        win._updateLanguage();
+    const scheduleLanguageUpdate = () => {
+      if(closed || language_timer !== undefined) return;
+      language_timer = (obj.jsl._setTimeout || setTimeout)(() => {
+        language_timer = undefined;
+        if(!closed) win._updateLanguage();
       }, 30);
-    });
-    context.document.getElementById('autoscroll').addEventListener('click', () => {
-      setTimeout(function() {
-        win._updateLanguage();
-      }, 30);
-    });
+    };
+    context.document.getElementById('timestamp').addEventListener('click', scheduleLanguageUpdate);
+    context.document.getElementById('autoscroll').addEventListener('click', scheduleLanguageUpdate);
 
     async function saveLog() {
-      var options = {
-        title: obj.jsl.inter.lang.currentString(58),
-        defaultPath: 'terminal_' + obj.jsl.inter.time.getDateTimeStr() + '.log',
-        buttonLabel: obj.jsl.inter.lang.currentString(58),
-        filters: [
-          {name: 'Log', extensions: ['log', 'txt']},
-          {name: obj.jsl.inter.lang.currentString(345), extensions: ['*']}
-        ]
-      };
-      var save_target = await obj.jsl.inter.file_system._chooseSaveTarget(options);
-      if(save_target) {
+      if(closed) return;
+      const window_signal = win._closedSignal();
+      const workspace = obj.jsl.inter.execution?.signal();
+      const signal = workspace ? AbortSignal.any([window_signal, workspace]) : window_signal;
+      if(signal.aborted) return;
+      try {
+        const data = context.terminal.getLog();
+        const options = {
+          title: obj.jsl.inter.lang.currentString(58),
+          defaultPath: 'terminal_' + obj.jsl.inter.time.getDateTimeStr() + '.log',
+          buttonLabel: obj.jsl.inter.lang.currentString(58),
+          filters: [
+            {name: 'Log', extensions: ['log', 'txt']},
+            {name: obj.jsl.inter.lang.currentString(345), extensions: ['*']}
+          ]
+        };
+        const save_target = await obj.jsl.inter.file_system._chooseSaveTarget(options, signal);
+        if(signal.aborted || !save_target) return;
         var log_path = typeof save_target == 'object' ? save_target.filePath : save_target;
-        var data = context.terminal.getLog();
-        if(typeof obj.jsl.inter.env.saveLocalFile == 'function' &&
-            save_target && typeof save_target == 'object') {
-          await obj.jsl.inter.env.saveLocalFile(save_target, data, {
+        const env = obj.jsl.inter.env;
+        if(typeof env.saveLocalFile == 'function' && typeof save_target == 'object') {
+          const saving = env.saveLocalFile(save_target, data, {
             mimeType: 'text/plain;charset=utf-8',
             filePath: log_path
-          });
+          }, signal);
+          await PRDC_JSLAB_EXECUTION.waitForOperation(saving, signal, obj.jsl._Promise || Promise);
           return;
         }
-        obj.jsl.inter.env.writeFileSync(log_path, data);
+        env.writeFileSync(log_path, data);
+      } catch(error) {
+        if(!signal.aborted) reportError(error);
       }
     }
-    context.document.getElementById('save-log').addEventListener('click', async () => {
-      await saveLog();
-    });
+    context.document.getElementById('save-log').addEventListener('click', saveLog);
 
     return context;
   }

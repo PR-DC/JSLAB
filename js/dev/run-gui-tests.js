@@ -16,6 +16,7 @@ if(!process.versions.electron) {
 
     /**
      * Cleans up.
+     * @returns {void}
      */
     static cleanup() {
       const target = path.resolve(profile);
@@ -56,6 +57,7 @@ if(!process.versions.electron) {
     /**
      * Handles finish.
      * @param {string} code Code.
+     * @returns {void}
      */
     static finish(code) {
       if(finished) {

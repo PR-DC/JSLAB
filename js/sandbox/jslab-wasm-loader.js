@@ -5,6 +5,8 @@
  * info@pr-dc.com
  */
 
+const NativePromise = Promise;
+
 /**
  * Registers and initializes shared numerical and geometry WebAssembly factories.
  */
@@ -14,6 +16,7 @@ class PRDC_JSLAB_WASM_LOADER {
    * Registers factories without compiling either backend.
    * @param {Function} native_factory Numerical module factory.
    * @param {Function} alpha_factory Geometry module factory.
+   * @returns {void}
    */
   static configureWasm(native_factory, alpha_factory) {
     if(typeof native_factory !== 'function' || typeof alpha_factory !== 'function') {
@@ -47,20 +50,20 @@ class PRDC_JSLAB_WASM_LOADER {
    */
   static prepareWasmModule(name) {
     if(name !== 'native' && name !== 'alpha') {
-      return Promise.reject(
+      return NativePromise.reject(
         new Error('Unknown WebAssembly backend: ' + name));
     }
     if(initialized_modules && initialized_modules[name]) {
-      return Promise.resolve(initialized_modules[name]);
+      return NativePromise.resolve(initialized_modules[name]);
     }
     if(!configured_factories) {
-      return Promise.reject(
+      return NativePromise.reject(
         new Error('Configure WebAssembly before constructing the JSLAB environment.'));
     }
     if(module_initializations[name]) {
       return module_initializations[name];
     }
-    module_initializations[name] = Promise.resolve().then(function() {
+    module_initializations[name] = NativePromise.resolve().then(function() {
       return configured_factories[name]();
     }).then(function(module) {
       if(!initialized_modules) {
@@ -89,7 +92,7 @@ class PRDC_JSLAB_WASM_LOADER {
     if(/\b(?:boundary3D|writeOff|AlphaShape3D)\b/.test(source)) {
       requested.push('alpha');
     }
-    await Promise.all(requested.map(PRDC_JSLAB_WASM_LOADER.prepareWasmModule));
+    if(requested.length) await NativePromise.all(requested.map(PRDC_JSLAB_WASM_LOADER.prepareWasmModule));
   }
 
   /**
@@ -105,13 +108,13 @@ class PRDC_JSLAB_WASM_LOADER {
     try {
       PRDC_JSLAB_WASM_LOADER.configureWasm(native_factory, alpha_factory);
     } catch(error) {
-      return Promise.reject(new Error('Required WebAssembly bundles are missing. Run npm run build-native-wasm.'));
+      return NativePromise.reject(new Error('Required WebAssembly bundles are missing. Run npm run build-native-wasm.'));
     }
-    initialization = Promise.all([
-      Promise.resolve().then(function() {
+    initialization = NativePromise.all([
+      NativePromise.resolve().then(function() {
         return configured_factories.native();
       }),
-      Promise.resolve().then(function() {
+      NativePromise.resolve().then(function() {
         return configured_factories.alpha();
       })
     ]).then(function(modules) {

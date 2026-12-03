@@ -14,10 +14,14 @@
     root.PRDC_JSLAB_TERMINAL_BUFFER = api.PRDC_JSLAB_TERMINAL_BUFFER;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function() {
+
   /**
    * Shared terminal log buffer with windowed DOM rendering.
    */
   class PRDC_JSLAB_TERMINAL_BUFFER {
+
+    static #max_merged_chars = 16 * 1024;
+
     /**
      * Initializes the prdc terminal buffer instance.
      * @param {Object} opts
@@ -27,10 +31,12 @@
      * @param {Function} [opts.is_autoscroll]
      * @param {Function} [opts.get_max_messages]
      * @param {Function} [opts.create_entry_element]
+     * @param {Function} [opts.before_remove] Releases renderer state owned by rows about to be removed.
      * @param {Function} [opts.after_render]
      * @param {number} [opts.render_chunk_size]
      * @param {number} [opts.render_scroll_threshold]
      * @param {number} [opts.dom_messages_hard_cap]
+     * @param {boolean} [opts.defer_autoscroll=false] Scrolls to the tail once per frame during bursts.
      */
     constructor(opts = {}) {
       this.messages_container = opts.messages_container;
@@ -51,6 +57,8 @@
         typeof opts.create_entry_element === 'function' ? opts.create_entry_element : null;
       this.after_render =
         typeof opts.after_render === 'function' ? opts.after_render : null;
+      this.before_remove = opts.before_remove;
+      this.defer_autoscroll = Boolean(opts.defer_autoscroll);
 
       this.render_window_start = 0;
       this.render_window_end = 0;
@@ -66,7 +74,7 @@
       if(!isFinite(this.dom_messages_hard_cap) || this.dom_messages_hard_cap < 5) {
         this.dom_messages_hard_cap = 500;
       }
-      this.scroll_render_scheduled = false;
+      this._repeat_badges = new WeakMap();
 
       this.log = [];
       this.last_class = undefined;
@@ -74,15 +82,25 @@
       this.N_messages = 0;
 
       this._on_scroll = this.handleMessagesScroll.bind(this);
+      this._view = this.scroll_container?.ownerDocument?.defaultView;
       if(this.scroll_container && this.scroll_container.addEventListener) {
         this.scroll_container.addEventListener('scroll', this._on_scroll);
       }
+      this._on_unload = () => this.destroy();
+      this._view?.addEventListener?.('unload', this._on_unload, { once: true });
     }
 
     /**
-     * Removes listeners attached by the buffer.
+     * Removes listeners and cancels a queued scroll render.
+     * @returns {void}
      */
     destroy() {
+      if(this._destroyed) return;
+      this._destroyed = true;
+      this._cancelAutoscroll();
+      this._cancelScrollRender();
+      this._view?.removeEventListener?.('unload', this._on_unload);
+      if(this.messages_container) this.before_remove?.(this.messages_container.querySelectorAll('div[data-log-index]'));
       if(this.scroll_container && this.scroll_container.removeEventListener &&
           this._on_scroll) {
         this.scroll_container.removeEventListener('scroll', this._on_scroll);
@@ -91,15 +109,19 @@
 
     /**
      * Clears all buffered messages and rendered elements.
+     * @returns {void}
      */
     clear() {
+      this._cancelAutoscroll();
+      this._cancelScrollRender();
       this.log.length = 0;
       this.last_class = undefined;
       this.last_tic = undefined;
       this.render_window_start = 0;
       this.render_window_end = 0;
       this.N_messages = 0;
-      if(this.messages_container) {
+      if(!this._destroyed && this.messages_container) {
+        this.before_remove?.(this.messages_container.querySelectorAll('div[data-log-index]'));
         this.messages_container.innerHTML = '';
       }
     }
@@ -177,12 +199,26 @@
       el.setAttribute('data-log-index', String(index));
       el.innerHTML = '<span class="timestamp">' + entry.timestamp + '</span>' + entry.html;
       if(entry.repeat_count > 1) {
-        var repeat = document.createElement('span');
-        repeat.className = 'jslab-console-repeat';
-        repeat.textContent = String(entry.repeat_count);
-        el.insertBefore(repeat, el.firstChild.nextSibling);
+        this._updateRepeatBadge(el, entry.repeat_count);
       }
       return el;
+    }
+
+    /**
+     * Updates the repeat count without replacing the entry or rerendering its contents.
+     * @param {HTMLElement} el Rendered message element.
+     * @param {number} count Number of identical messages represented by this entry.
+     * @returns {void}
+     */
+    _updateRepeatBadge(el, count) {
+      let badge = this._repeat_badges.get(el);
+      if(!badge) {
+        badge = el.ownerDocument.createElement('span');
+        badge.className = 'jslab-console-repeat';
+        el.insertBefore(badge, el.firstChild.nextSibling);
+        this._repeat_badges.set(el, badge);
+      }
+      badge.textContent = String(count);
     }
 
     /**
@@ -208,12 +244,15 @@
     /**
      * Re-renders the current virtualized window.
      * @param {Object} [anchor]
+     * @returns {void}
      */
     renderMessageWindow(anchor) {
-      if(!this.messages_container) {
+      if(this._destroyed || !this.messages_container) {
         return;
       }
-      this.messages_container.querySelectorAll('div[data-log-index]').forEach(function(node) {
+      const old_nodes = this.messages_container.querySelectorAll('div[data-log-index]');
+      this.before_remove?.(old_nodes);
+      old_nodes.forEach(function(node) {
         node.remove();
       });
 
@@ -224,7 +263,8 @@
             entries: [],
             elements: [],
             start: this.render_window_start,
-            end: this.render_window_end
+            end: this.render_window_end,
+            replace: true
           });
         }
         return;
@@ -258,7 +298,8 @@
           entries: rendered_entries,
           elements: rendered_elements,
           start: this.render_window_start,
-          end: this.render_window_end
+          end: this.render_window_end,
+          replace: true
         });
       }
     }
@@ -269,15 +310,20 @@
      * @returns {HTMLElement|null}
      */
     getRenderedElementByIndex(index) {
-      if(!this.messages_container) {
-        return null;
-      }
-      return this.messages_container.querySelector('div[data-log-index="' + index + '"]');
+      const container = this.messages_container;
+      if(!container) return null;
+      const key = String(index);
+      const first = container.firstElementChild;
+      if(first?.localName === 'div' && first.getAttribute('data-log-index') === key) return first;
+      const last = container.lastElementChild;
+      if(last?.localName === 'div' && last.getAttribute('data-log-index') === key) return last;
+      return container.querySelector('div[data-log-index="' + key + '"]');
     }
 
     /**
      * Syncs rendered element HTML back to log entry HTML.
      * @param {HTMLElement|Object} el
+     * @returns {void}
      */
     syncLogEntryHtmlFromElement(el) {
       if(!el) {
@@ -290,7 +336,7 @@
         return;
       }
       var index = Number(el.getAttribute('data-log-index'));
-      if(!isFinite(index) || !this.log[index]) {
+      if(!isFinite(index) || !this.log[index] || this.getRenderedElementByIndex(index) !== el) {
         return;
       }
 
@@ -308,6 +354,7 @@
 
     /**
      * Enforces configured rendered message limit.
+     * @returns {void}
      */
     enforceRenderedMessagesLimit() {
       var limit = this.getEffectiveDomLimit();
@@ -325,23 +372,21 @@
 
     /**
      * Scroll handler that loads older/newer chunks.
+     * @returns {void}
      */
     handleMessagesScroll() {
-      if(this.scroll_render_scheduled) {
+      if(this._destroyed || this._pending_scroll_render) {
         return;
       }
 
-      this.scroll_render_scheduled = true;
+      const request = this._pending_scroll_render = {};
       var obj = this;
-      var schedule = typeof window !== 'undefined' &&
-        typeof window.requestAnimationFrame === 'function' ?
-        window.requestAnimationFrame.bind(window) :
-        function(fn) {
-          setTimeout(fn, 0);
-        };
+      const view = this._view;
+      const use_frame = typeof view?.requestAnimationFrame === 'function';
 
-      schedule(function() {
-        obj.scroll_render_scheduled = false;
+      const render = function() {
+        if(obj._pending_scroll_render !== request) return;
+        obj._pending_scroll_render = undefined;
         if(!obj.log.length || !obj.scroll_container) {
           return;
         }
@@ -358,18 +403,31 @@
           container.scrollTop + container.clientHeight >=
           container.scrollHeight - obj.render_scroll_threshold;
         var limit = obj.getEffectiveDomLimit();
-        var anchor = obj.captureScrollAnchor();
 
         if(near_top && obj.render_window_start > 0) {
+          const anchor = obj.captureScrollAnchor();
           obj.render_window_start = Math.max(0, obj.render_window_start - obj.render_chunk_size);
           obj.render_window_end = Math.min(obj.log.length, obj.render_window_start + limit);
           obj.renderMessageWindow(anchor);
         } else if(near_bottom && obj.render_window_end < obj.log.length) {
+          const anchor = obj.captureScrollAnchor();
           obj.render_window_end = Math.min(obj.log.length, obj.render_window_end + obj.render_chunk_size);
           obj.render_window_start = Math.max(0, obj.render_window_end - limit);
           obj.renderMessageWindow(anchor);
         }
-      });
+      };
+      const handle = use_frame ? view.requestAnimationFrame(render) : setTimeout(render, 0);
+      request.cancel = use_frame ? () => view.cancelAnimationFrame?.(handle) : () => clearTimeout(handle);
+    }
+
+    /**
+     * Retires queued viewport work before the buffer is cleared or destroyed.
+     * @returns {void}
+     */
+    _cancelScrollRender() {
+      const request = this._pending_scroll_render;
+      this._pending_scroll_render = undefined;
+      request?.cancel?.();
     }
 
     /**
@@ -381,6 +439,7 @@
      * @returns {HTMLElement|null}
      */
     addMessage(msg_class, data, raw, opts = {}) {
+      if(this._destroyed) return null;
       if(typeof raw === 'undefined') {
         raw = data;
       }
@@ -392,21 +451,24 @@
       var t = typeof performance !== 'undefined' && performance.now ?
         performance.now() : Date.now();
       var el = null;
-      var can_merge =
-        this.log.length > 0 &&
+      var last_entry = this.log[this.log.length - 1];
+      const continues_previous =
+        Boolean(last_entry) &&
         msg_class === this.last_class &&
         merge_messages &&
         (t - this.last_tic) <= merge_interval_ms;
-      var last_entry = this.log[this.log.length - 1];
+      const can_merge = continues_previous &&
+        String(last_entry.html).length + String(data).length <= PRDC_JSLAB_TERMINAL_BUFFER.#max_merged_chars;
       var can_group = !can_merge && data && msg_class === 'data-in' && last_entry &&
-        last_entry.class === msg_class && last_entry.data === raw;
+        last_entry.class === msg_class && last_entry.data === raw && last_entry.html === data;
 
       if(can_group) {
         var grouped_index = this.log.length - 1;
         last_entry.repeat_count = (last_entry.repeat_count || 1) + 1;
         this.last_tic = t;
-        this.renderMessageWindow();
+        if(this.create_entry_element) this.renderMessageWindow();
         el = this.getRenderedElementByIndex(grouped_index);
+        if(el && !this.create_entry_element) this._updateRepeatBadge(el, last_entry.repeat_count);
       } else if(can_merge) {
         var last_index = this.log.length - 1;
         this.last_tic = t;
@@ -427,6 +489,7 @@
           'timestamp': ts,
           'data': raw,
           'html': data,
+          'continues_previous': continues_previous,
           'repeat_count': 1
         });
 
@@ -438,26 +501,78 @@
 
         if(follow_tail) {
           var limit = this.getEffectiveDomLimit();
+          const previous_start = this.render_window_start;
+          const at_tail = this.render_window_end === prev_len;
           this.render_window_end = this.log.length;
           this.render_window_start = Math.max(0, this.render_window_end - limit);
-          this.renderMessageWindow();
-          el = this.getRenderedElementByIndex(new_index);
+          if(this.messages_container && at_tail && !this.create_entry_element && this.render_window_start >= previous_start &&
+              this.render_window_start <= previous_start + 1) {
+            if(this.render_window_start > previous_start) {
+              const outgoing = this.getRenderedElementByIndex(previous_start);
+              if(outgoing) {
+                this.before_remove?.([outgoing]);
+                outgoing.remove();
+              }
+            }
+            el = this.createLogEntryElement(this.log[new_index], new_index);
+            this.messages_container.appendChild(el);
+            this.N_messages = this.getRenderedMessagesCount();
+            this.after_render?.({ entries: [this.log[new_index]], elements: [el],
+              start: new_index, end: new_index + 1, replace: false });
+          } else {
+            this.renderMessageWindow();
+            el = this.getRenderedElementByIndex(new_index);
+          }
         }
       }
 
       this.N_messages = this.getRenderedMessagesCount();
       if(this.is_autoscroll()) {
-        this.scrollToBottom();
+        if(this.defer_autoscroll) this._scheduleAutoscroll();
+        else this.scrollToBottom();
       }
       return el;
     }
 
     /**
+     * Schedules one layout read for all messages received before the next frame.
+     * @returns {void}
+     */
+    _scheduleAutoscroll() {
+      if(!this.scroll_container || this._pending_autoscroll) return;
+      const pending = this._pending_autoscroll = {};
+      const render = () => {
+        if(this._pending_autoscroll !== pending) return;
+        this._pending_autoscroll = undefined;
+        if(this.is_autoscroll()) this.scrollToBottom();
+      };
+      const view = this._view;
+      if(typeof view?.requestAnimationFrame === 'function') {
+        const handle = view.requestAnimationFrame(render);
+        pending.cancel = () => view.cancelAnimationFrame?.(handle);
+      } else {
+        const handle = setTimeout(render, 0);
+        pending.cancel = () => clearTimeout(handle);
+      }
+    }
+
+    /**
+     * Retires a pending tail scroll before clearing or destroying the buffer.
+     * @returns {void}
+     */
+    _cancelAutoscroll() {
+      const pending = this._pending_autoscroll;
+      this._pending_autoscroll = undefined;
+      pending?.cancel?.();
+    }
+
+    /**
      * Scrolls to bottom; optionally forces newest window first.
      * @param {boolean} [show_latest=false]
+     * @returns {void}
      */
     scrollToBottom(show_latest = false) {
-      if(!this.scroll_container) {
+      if(this._destroyed || !this.scroll_container) {
         return;
       }
       if(show_latest && this.log.length && this.render_window_end < this.log.length) {
@@ -472,6 +587,7 @@
     /**
      * Clears messages and updates a controller's legacy buffer state fields.
      * @param {Object} controller Terminal controller.
+     * @returns {void}
      */
     clearController(controller) {
       this.clear();

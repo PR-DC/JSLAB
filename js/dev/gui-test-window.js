@@ -15,6 +15,7 @@ class PRDC_JSLAB_GUI_TEST_WINDOW {
   /**
    * Registers the sizing request for the isolated test application.
    * @param {Function} accept Checks that the requester owns the target window.
+   * @returns {void}
    */
   static install(accept) {
     const originals = new WeakMap();

@@ -79,6 +79,7 @@ class PRDC_JSLAB_LATEX_WASM_WORKER {
   /**
    * Loads a verified release script in the isolated compiler worker.
    * @param {string} name Release filename.
+   * @returns {Promise<void>}
    */
   static async loadScript(name) {
     const url = URL.createObjectURL(new Blob([await this.loadAsset(name)], { type: 'text/javascript' }));
@@ -91,6 +92,7 @@ class PRDC_JSLAB_LATEX_WASM_WORKER {
 
   /**
    * Initializes BusyTeX with the basic TeX Live files included with the engine.
+   * @returns {Promise<void>}
    */
   static async initialize() {
     database = await this.openCache().catch(() => null);
@@ -172,6 +174,15 @@ class PRDC_JSLAB_LATEX_WASM_WORKER {
       module.callMainWithRedirects = call;
     }
   }
+
+  /**
+   * Reports a compiler failure to the worker's caller.
+   * @param {*} error Failure reported by the compiler or the worker runtime.
+   * @returns {void}
+   */
+  static replyError(error) {
+    self.postMessage({ error: String(error?.message || error) });
+  }
 }
 
 self.fetch = async (input, options) => {
@@ -183,8 +194,7 @@ self.fetch = async (input, options) => {
   } });
 };
 
-const replyError = error => self.postMessage({ error: String(error?.message || error) });
-self.addEventListener('unhandledrejection', event => replyError(event.reason));
+self.addEventListener('unhandledrejection', event => PRDC_JSLAB_LATEX_WASM_WORKER.replyError(event.reason));
 self.onmessage = async ({ data }) => {
   try {
     const { pdf, synctex, log, logs, exit_code } = await PRDC_JSLAB_LATEX_WASM_WORKER.compile(data);
@@ -193,6 +203,6 @@ self.onmessage = async ({ data }) => {
       log: logs.findLast(entry => entry.log)?.log || log, output: log
     });
   } catch(error) {
-    replyError(error);
+    PRDC_JSLAB_LATEX_WASM_WORKER.replyError(error);
   }
 };

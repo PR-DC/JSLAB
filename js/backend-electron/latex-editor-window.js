@@ -18,6 +18,7 @@ const { latex_document } = require('../other-shared/latex-project-files');
  * Owns the isolated LaTeX Editor window and its desktop requests.
  */
 class PRDC_JSLAB_LATEX_EDITOR_WINDOW {
+
   /**
    * Connects the window to the desktop host.
    * @param {Object} application Owning Electron application controller.
@@ -28,7 +29,7 @@ class PRDC_JSLAB_LATEX_EDITOR_WINDOW {
     this.settings = new PRDC_JSLAB_LATEX_EDITOR_SETTINGS(this.store, id => application.currentString(id));
     this.wasm_build = new PRDC_JSLAB_LATEX_EDITOR_BUILD(randomUUID);
     ipcMain.handle('JSLAB_LATEX', async (event, action, ...args) => {
-      if(event.sender !== this.window?.webContents || event.senderFrame !== event.sender.mainFrame) return null;
+      if(event.sender !== this._contents(this.window) || event.senderFrame !== event.sender.mainFrame) return null;
       return this.request(action, args);
     });
   }
@@ -37,10 +38,11 @@ class PRDC_JSLAB_LATEX_EDITOR_WINDOW {
    * Opens or focuses the editor and queues an optional project.
    * @param {string} [file] Project folder or TeX source path.
    * @param {string} [main] Main source file under the project folder.
+   * @returns {void}
    */
   show(file, main) {
     if(file) this.pending_file = { file, main };
-    if(this.window) {
+    if(this.window && !this.window.isDestroyed()) {
       this.window.focus();
       this.notifyOpen();
       return;
@@ -53,34 +55,66 @@ class PRDC_JSLAB_LATEX_EDITOR_WINDOW {
     this.window = win;
     this.ready = false;
     this.allow_close = false;
+    this.close_requested = false;
     this.wasm_build.clear();
     const project = new PRDC_JSLAB_LATEX();
     this.project = project;
     win.setMenu(null);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', event => event.preventDefault());
-    win.once('ready-to-show', () => win.show());
+    win.once('ready-to-show', () => {
+      if(!win.isDestroyed()) win.show();
+    });
     win.on('close', event => {
-      if(this.allow_close || !this.ready) return;
+      const contents = this._contents(win);
+      if(this.application.is_app_quitting || this.allow_close || !this.ready || !contents) return;
       event.preventDefault();
-      win.webContents.send('JSLAB_LATEX_CLOSE');
+      if(this.close_requested) return;
+      this.close_requested = true;
+      contents.send('JSLAB_LATEX_CLOSE');
+    });
+    win.webContents.on('render-process-gone', () => {
+      if(this.window !== win || !this.close_requested || win.isDestroyed()) return;
+      this.allow_close = true;
+      win.close();
     });
     win.on('closed', () => {
+      this.wasm_build.clear();
+      this.project = null;
       this.window = null;
       this.pending_file = null;
-      project.cancel();
-      void project.clearPreview();
-      this.finishClose(true);
+      const cleanup = Promise.allSettled([this.closed_cleanup, project.dispose()]).then(() => true);
+      this.closed_cleanup = cleanup;
+      void cleanup.then(() => {
+        if(this.closed_cleanup === cleanup) this.closed_cleanup = null;
+      });
+      this.finishClose(true, cleanup);
     });
-    void win.loadFile(path.join(__dirname, '../../html/latex-editor.html')).catch(() => win.destroy());
+    void win.loadFile(path.join(__dirname, '../../html/latex-editor.html')).catch(() => {
+      if(!win.isDestroyed()) win.destroy();
+    });
+  }
+
+  /**
+   * Returns the current editor renderer while it can still receive requests.
+   * @param {*} win
+   * @returns {*}
+   */
+  _contents(win) {
+    if(!win || win !== this.window || win.isDestroyed()) return null;
+    const contents = win.webContents;
+    return contents.isDestroyed() || contents.isCrashed() ? null : contents;
   }
 
   /**
    * Delivers a project request when the renderer is ready.
+   * @returns {void}
    */
   notifyOpen() {
     if(!this.ready || !this.pending_file) return;
-    this.window.webContents.send('JSLAB_LATEX_OPEN', this.pending_file);
+    const contents = this._contents(this.window);
+    if(!contents) return;
+    contents.send('JSLAB_LATEX_OPEN', this.pending_file);
     this.pending_file = null;
   }
 
@@ -89,7 +123,7 @@ class PRDC_JSLAB_LATEX_EDITOR_WINDOW {
    * @returns {Promise<boolean>} Whether the editor was closed.
    */
   close() {
-    if(!this.window) return Promise.resolve(true);
+    if(!this.window || this.window.isDestroyed()) return this.closed_cleanup || Promise.resolve(true);
     if(!this.closing) {
       const closing = this.closing = new Promise(resolve => { this.resolve_close = resolve; });
       this.window.close();
@@ -99,11 +133,22 @@ class PRDC_JSLAB_LATEX_EDITOR_WINDOW {
   }
 
   /**
+   * Stops editor work after the application has committed to exit or restart.
+   * @returns {Promise<void>} Completion of current and previously closed projects.
+   */
+  async stop() {
+    this.wasm_build.clear();
+    await Promise.all([this.closed_cleanup, this.project?.dispose()]);
+  }
+
+  /**
    * Resolves any application request to close the editor.
    * @param {boolean} closed Whether the window closed.
+   * @param {Promise<boolean>} [cleanup] Completion of work owned by the closing window.
+   * @returns {void}
    */
-  finishClose(closed) {
-    this.resolve_close?.(closed);
+  finishClose(closed, cleanup) {
+    this.resolve_close?.(cleanup || closed);
     this.resolve_close = null;
     this.closing = null;
   }
@@ -113,8 +158,8 @@ class PRDC_JSLAB_LATEX_EDITOR_WINDOW {
    * @returns {Promise<boolean>} Whether reloading is approved.
    */
   async confirmReload() {
-    if(!this.window || this.window.isDestroyed()) return true;
-    return this.window.webContents.executeJavaScript('window.confirmLatexReload?.() ?? true', true);
+    return this.application._waitForWindowConfirmation(this.window,
+      contents => contents.executeJavaScript('window.confirmLatexReload?.() ?? true', true));
   }
 
   /**
@@ -130,16 +175,18 @@ class PRDC_JSLAB_LATEX_EDITOR_WINDOW {
 
   /**
    * Shows a native context action in the editor.
+   * @param {BrowserWindow} win Editor that requested the menu.
    * @param {number} label Translation ID for the primary action.
    * @param {string[]} [roles] Standard Electron clipboard commands.
    * @returns {Promise<boolean>} Whether the primary action was chosen.
    */
-  showActionMenu(label, roles = []) {
+  showActionMenu(win, label, roles = []) {
+    if(!this._contents(win)) return Promise.resolve(false);
     return new Promise(resolve => {
       const items = [{ label: this.application.currentString(label), click: () => resolve(true) }];
       if(roles.length) items.push({ type: 'separator' }, ...roles.map(role => ({ role })));
       const menu = Menu.buildFromTemplate(items);
-      menu.popup({ window: this.window, callback: () => resolve(false) });
+      menu.popup({ window: win, callback: () => resolve(false) });
     });
   }
 
@@ -151,6 +198,8 @@ class PRDC_JSLAB_LATEX_EDITOR_WINDOW {
    */
   async request(action, args) {
     const [first, second, third] = args;
+    const win = this.window;
+    const project = this.project;
     switch(action) {
       case 'ready':
         this.ready = true;
@@ -170,42 +219,42 @@ class PRDC_JSLAB_LATEX_EDITOR_WINDOW {
         });
         return this.bundle;
       case 'open': {
-        const { canceled, filePaths } = await dialog.showOpenDialog(this.window, { properties: ['openDirectory'] });
-        if(canceled) return;
+        const { canceled, filePaths } = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
+        if(canceled || !this._contents(win)) return;
         this.wasm_build.clear();
-        return this.restoreMain(await this.project.open(filePaths[0]));
+        return this.restoreMain(await project.open(filePaths[0]));
       }
       case 'open-path': {
         if(typeof first !== 'string' || !path.isAbsolute(first) || (second != null && typeof second !== 'string')) return null;
         this.wasm_build.clear();
-        const project = await this.project.open(first, second);
-        return !second && (await fs.stat(first).catch(() => null))?.isDirectory() ? this.restoreMain(project) : project;
+        const opened = await project.open(first, second);
+        return !second && (await fs.stat(first).catch(() => null))?.isDirectory() ? this.restoreMain(opened) : opened;
       }
       case 'choose-main': {
-        const file = await this.project.resolve(first);
-        return Boolean(file) && this.settings.saveMain(this.project.root, first);
+        const file = await project.resolve(first);
+        return Boolean(file) && this.settings.saveMain(project.root, first);
       }
       case 'file-menu': {
-        const file = await this.project.resolve(first);
+        const file = await project.resolve(first);
         if(!file || !/\.tex$/i.test(file)) return false;
-        return this.showActionMenu(754);
+        return this.showActionMenu(win, 754);
       }
       case 'jump-menu':
-        if(first === 'forward') return this.showActionMenu(704, ['cut', 'copy', 'paste']);
-        if(first === 'reverse') return this.showActionMenu(705, ['copy']);
+        if(first === 'forward') return this.showActionMenu(win, 704, ['cut', 'copy', 'paste']);
+        if(first === 'reverse') return this.showActionMenu(win, 705, ['copy']);
         return false;
       case 'new': {
-        if(!this.project.root) return;
-        const { canceled, filePath } = await dialog.showSaveDialog(this.window, {
-          defaultPath: path.join(this.project.root, 'main.tex'),
+        if(!project.root) return;
+        const { canceled, filePath } = await dialog.showSaveDialog(win, {
+          defaultPath: path.join(project.root, 'main.tex'),
           filters: [{ name: this.application.currentString(730), extensions: ['tex'] }]
         });
-        if(canceled) return;
+        if(canceled || !this._contents(win)) return;
         const filename = /\.tex$/i.test(filePath) ? filePath : filePath + '.tex';
-        const directory = await this.project.resolvePath(path.dirname(filename));
+        const directory = await project.resolvePath(path.dirname(filename));
         if(!directory) return null;
         await fs.writeFile(path.join(directory, path.basename(filename)), latex_document, { flag: 'wx' });
-        return { ...await this.project.scan(), file: path.relative(this.project.root, filename) };
+        return { ...await project.scan(), file: path.relative(project.root, filename) };
       }
       case 'scan': return this.project.scan();
       case 'read': return this.project.read(first);
@@ -219,37 +268,32 @@ class PRDC_JSLAB_LATEX_EDITOR_WINDOW {
       case 'wasm-files':
       case 'wasm-output': return this.wasm_build.request(this.project, action, first, second);
       case 'detect': return this.project.detect(this.store.get('latex-toolchain-bin'), first);
-      case 'toolchain': return new PRDC_JSLAB_LATEX().detect(this.store.get('latex-toolchain-bin'), first);
+      case 'toolchain': return project.detect(this.store.get('latex-toolchain-bin'), first, false);
       case 'locate': {
-        const { canceled, filePaths } = await dialog.showOpenDialog(this.window, { properties: ['openDirectory'] });
-        if(canceled) return null;
+        const { canceled, filePaths } = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
+        if(canceled || !this._contents(win)) return null;
         this.store.set('latex-toolchain-bin', filePaths[0]);
-        return this.project.detect(filePaths[0], first);
+        return project.detect(filePaths[0], first);
       }
       case 'install': return shell.openExternal('https://miktex.org/download');
       case 'compile': {
-        const compilation = this.project.compile(first, second, true);
-        this.compilation = compilation;
-        try {
-          const result = await compilation;
-          if(result && !result.cancelled) result.project = await this.project.scan();
-          return result;
-        } finally {
-          if(this.compilation === compilation) this.compilation = null;
-        }
+        const result = await project.compile(first, second, true);
+        if(result && !result.cancelled && this._contents(win)) result.project = await project.scan();
+        return result;
       }
       case 'cancel': return this.project.cancel();
       case 'forward': return this.project.forward(first, second, third);
       case 'reverse': return this.project.reverse(first, second, third);
       case 'focus': return this.application.windows.focusFeatureWindow(this.window);
       case 'close':
-        this.project.cancel();
-        await this.compilation?.catch(() => {});
-        await this.project.clearPreview();
+        await project.dispose();
+        if(!this._contents(win)) return;
         this.allow_close = true;
-        this.window.close();
+        win.close();
         return;
-      case 'keep-open': return this.finishClose(false);
+      case 'keep-open':
+        this.close_requested = false;
+        return this.finishClose(false);
     }
   }
 }

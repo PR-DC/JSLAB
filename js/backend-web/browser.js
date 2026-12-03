@@ -9,6 +9,7 @@
  * Reads browser host facts without constructing a renderer or scientific runtime.
  */
 class PRDC_JSLAB_WEB_BROWSER {
+
   /**
    * Finds the same-origin parent application bridge.
    * @returns {Object|null} Parent bridge when available.

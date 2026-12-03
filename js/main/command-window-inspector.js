@@ -146,6 +146,7 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_INSPECTOR.prototype, {
       obj.inspector_dialog_resolver = resolve;
       obj.win.gui.openDialog(obj.inspector_input_dialog);
       setTimeout(function() {
+        if(obj.inspector_dialog_resolver !== resolve) return;
         obj.inspector_input_field_1.trigger('focus');
         obj.inspector_input_field_1.select();
       }, 0);
@@ -475,7 +476,6 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_INSPECTOR.prototype, {
       this.errorInternal('@inspector: invalid payload.');
       return;
     }
-    this.win.workspace.updateWorkspace();
     this.addMessage('data-in', this.renderInspector(model));
   },
 

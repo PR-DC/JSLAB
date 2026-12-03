@@ -68,4 +68,27 @@ tests.add('Wire collision checks include diagonal imported connections', functio
     { left: 1, right: 3, top: 15, bottom: 18 }, 0), false);
 }, { tags: ['unit', 'simulate'] });
 
+tests.add('Connector lookup reads only its owning block and uses the current placement', function(assert) {
+  const { PRDC_JSLAB_SIMULATE_DIAGRAM } = require('../diagram');
+  const diagram = new PRDC_JSLAB_SIMULATE_DIAGRAM();
+  const placement = { x: 10, y: 20, rotation: 0 };
+  const reference = 'leg.joint.frame_a';
+  const port = { reference };
+  diagram.diagram_nodes = new Map([
+    ['unrelated', { get ports() { assert.fail('Connector lookup scanned an unrelated block'); } }],
+    ['leg', { component: { placement }, ports: [port] }]
+  ]);
+  diagram.componentPortLocal = item => {
+    assert.equal(item, port);
+    return { x: -2, y: 3 };
+  };
+  assert.deepEqual(diagram.portPosition(reference), { x: 8, y: -17 });
+  placement.x = 12;
+  assert.deepEqual(diagram.portPosition(reference), { x: 10, y: -17 });
+  placement.rotation = 90;
+  assert.deepEqual(diagram.portPosition(reference), { x: 15, y: -18 });
+  assert.equal(diagram.portPosition('missing.frame_a'), null);
+  assert.equal(diagram.portPosition('leg.missing'), null);
+}, { tags: ['unit', 'simulate'] });
+
 exports.MODULE_TESTS = tests;

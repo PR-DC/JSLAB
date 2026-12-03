@@ -12,6 +12,7 @@ class PRDC_JSLAB_BACKEND_TESTS_INSTANCE_ROUTER_TEST_HELPER {
 
   /**
    * Creates router harness.
+   * @returns {Object}
    */
   static createRouterHarness() {
     var opened = [];

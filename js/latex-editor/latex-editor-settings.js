@@ -14,6 +14,7 @@ const panel_keys = ['panel-latex-editor-columns', 'panel-latex-editor-source', '
  * Reads and validates persistent LaTeX Editor settings for both hosts.
  */
 class PRDC_JSLAB_LATEX_EDITOR_SETTINGS {
+
   /**
    * Connects settings to application storage and translations.
    * @param {Object} store Application storage service.

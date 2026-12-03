@@ -11,6 +11,7 @@ const { PRDC_JSLAB_DEBUGGER_STATE } = require("./debugger-state");
  * Routes debugger requests through explicit host operations.
  */
 class PRDC_JSLAB_DEBUGGER_DISPATCHER {
+
   /**
    * Converts a debugger operation into the response used by renderer clients.
    * @param {Function} operation Host debugger operation.

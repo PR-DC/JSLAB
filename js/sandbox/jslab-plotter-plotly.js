@@ -17,12 +17,13 @@ class PRDC_JSLAB_PLOTTER {
   constructor(jsl) {
     this.jsl = jsl;
     this.library = 'plotly';
-
+    this._layout_requests = new WeakMap();
   }
 
   /**
    * Sets the plot for the given figure identifier, displaying data and configuration.
    * @param {number} fid - The identifier for the figure to update.
+   * @returns {Promise<void>}
    */
   async plot(fid) {
     if(!this.jsl.inter.figures.open_figures.hasOwnProperty(fid)) {
@@ -30,7 +31,6 @@ class PRDC_JSLAB_PLOTTER {
       return;
     }
 
-    var obj = this;
     var figure = this.jsl.inter.figures.open_figures[fid];
     var plot = figure.plot;
     var context_plot = figure.context.plot;
@@ -48,6 +48,7 @@ class PRDC_JSLAB_PLOTTER {
       plot_traces = [plot_traces];
     }
     var ci = 0;
+    const palette = this.jsl.inter.color;
     figure.layout_3d = false;
 
     plot_traces.forEach(function(trace_options) {
@@ -87,7 +88,7 @@ class PRDC_JSLAB_PLOTTER {
           if(!trace.hasOwnProperty('line')) {
             trace.line = {};
           }
-          trace.line.color = obj.jsl.inter.color.colororder[ci];
+          if(palette.colororder.length) trace.line.color = palette.color(ci);
           ci += 1;
           trace.cliponaxis = false;
         }
@@ -112,29 +113,101 @@ class PRDC_JSLAB_PLOTTER {
 
     // Plot config
     var config = {
-      responsive: true,
       scrollZoom: true
     };
 
     var layout = {};
 
-    await context_plot.newPlot(plot, traces, layout, config);
-    figure.dom.getElementById('rotate-menu').style.display = "none";
+    const drawn = await context_plot.newPlot(plot, traces, layout, config);
+    if(this.jsl.inter.figures.open_figures[fid] === figure && figure.plot === plot &&
+        !context_plot.closed && context_plot.plot_cont === (drawn || plot_cont)) {
+      figure.dom.getElementById('rotate-menu').style.display = "none";
+    }
   }
 
   /**
-   * Updates the layout for the plot associated with the specified figure identifier.
+   * Schedules a layout update, sharing one queued draw while a figure is rendering.
    * @param {number} fid - The identifier for the figure whose layout is to be updated.
+   * @param {boolean} [report_error=true] Whether to report failures for callers that do not await the draw.
+   * @returns {Promise<void>|undefined} Completion of the scheduled draw.
    */
-  async updatePlotLayout(fid) {
+  updatePlotLayout(fid, report_error = true) {
     if(!this.jsl.inter.figures.open_figures.hasOwnProperty(fid)) {
       this.jsl.inter.env.error('@plotter/updatePlotLayout: ' + this.jsl.inter.lang.string(172));
       return;
     }
-    var figure = this.jsl.inter.figures.open_figures[fid];
-    var plot = figure.plot;
-    var context_plot = figure.context.plot;
-    var plot_cont = context_plot.plot_cont;
+    const figure = this.jsl.inter.figures.open_figures[fid];
+    const plot = figure.plot;
+    const context_plot = figure.context.plot;
+    const plot_cont = context_plot.plot_cont;
+    const isCurrent = () => this.jsl.inter.figures.open_figures[fid] === figure &&
+      figure.plot === plot && figure.context.plot === context_plot &&
+      !context_plot.closed && context_plot.plot_cont === plot_cont;
+    const previous = this._layout_requests.get(figure);
+    const active = previous?.isCurrent() ? previous : undefined;
+    if(active && !active.started) return active.promise;
+
+    const request = { isCurrent, started: false };
+    request.promise = this._runPlotLayout(figure, request, active?.promise);
+    this._layout_requests.set(figure, request);
+    if(report_error) {
+      request.promise.catch(error => {
+        if(isCurrent()) this.jsl.inter.env.error(String(error), false);
+      });
+    }
+    return request.promise;
+  }
+
+  /**
+   * Reads the completion of the latest layout requested for the current plot.
+   * @param {Object} figure Figure whose layout is being checked.
+   * @returns {Promise<void>|undefined} Pending draw, if any.
+   */
+  getPendingPlotLayout(figure) {
+    const request = this._layout_requests.get(figure);
+    if(request?.isCurrent()) return request.promise;
+  }
+
+  /**
+   * Draws the latest layout after the preceding draw and releases the queued slot.
+   * @param {Object} figure Figure that owns the draw.
+   * @param {Object} request Queued draw and its ownership check.
+   * @param {Promise<void>|undefined} previous Completion of the preceding draw.
+   * @returns {Promise<void>} Completion of this draw.
+   */
+  async _runPlotLayout(figure, request, previous) {
+    await previous?.catch(() => {});
+    try {
+      if(!request.isCurrent()) return;
+      request.started = true;
+      await this._applyPlotLayout(figure, request.isCurrent);
+    } finally {
+      if(this._layout_requests.get(figure) === request) this._layout_requests.delete(figure);
+    }
+  }
+
+  /**
+   * Computes and applies layout changes while the draw still owns the current container.
+   * @param {Object} figure Figure whose current layout options are read.
+   * @param {Function} isCurrent Checks whether the draw still owns its container.
+   * @returns {Promise<void>} Completion of the layout changes.
+   */
+  async _applyPlotLayout(figure, isCurrent) {
+    const plot = figure.plot;
+    const context_plot = figure.context.plot;
+    const plot_cont = context_plot.plot_cont;
+    var applyLayout = async changes => {
+      if(!isCurrent()) return false;
+      try {
+        await context_plot.relayout(changes);
+        if(!isCurrent()) return false;
+        context_plot.resize();
+        return isCurrent();
+      } catch(error) {
+        if(isCurrent()) throw error;
+        return false;
+      }
+    };
 
     // Plot layout
     var layout = {
@@ -496,65 +569,28 @@ class PRDC_JSLAB_PLOTTER {
       }
     }
 
-    await context_plot.relayout(layout);
-    context_plot.resize();
+    if(!await applyLayout(layout)) return;
 
     if(plot.lim_update) {
       plot.lim_update = false;
-      var layout2 = {};
-      if(figure.layout_3d) {
-        if(plot.hasOwnProperty('xlim_val')) {
-          if(plot.xlim_val[0] == 'auto') {
-            plot.xlim_val[0] = plot_cont._fullLayout.scene.xaxis.range[0];
-          }
-          if(plot.xlim_val[1] == 'auto') {
-            plot.xlim_val[1] = plot_cont._fullLayout.scene.xaxis.range[1];
-          }
-          layout2['scene.xaxis.range'] = plot.xlim_val;
-          layout2['scene.xaxis.autorange'] = false;
+      const ranges = {};
+      const axes = figure.layout_3d ? ['x', 'y', 'z'] : ['x', 'y'];
+      for(const axis of axes) {
+        const property = axis + 'lim_val';
+        if(!Object.hasOwn(plot, property)) continue;
+        const axis_name = axis + 'axis';
+        const bounds = plot[property];
+        if(bounds[0] === 'auto' || bounds[1] === 'auto') {
+          const full_layout = plot_cont._fullLayout;
+          const automatic = (figure.layout_3d ? full_layout.scene : full_layout)[axis_name].range;
+          plot[property] = [
+            bounds[0] === 'auto' ? automatic[0] : bounds[0],
+            bounds[1] === 'auto' ? automatic[1] : bounds[1]
+          ];
         }
-        if(plot.hasOwnProperty('ylim_val')) {
-          if(plot.ylim_val[0] == 'auto') {
-            plot.ylim_val[0] = plot_cont._fullLayout.scene.yaxis.range[0];
-          }
-          if(plot.ylim_val[1] == 'auto') {
-            plot.ylim_val[1] = plot_cont._fullLayout.scene.yaxis.range[1];
-          }
-          layout2['scene.yaxis.range'] = plot.ylim_val;
-          layout2['scene.yaxis.autorange'] = false;
-        }
-        if(plot.hasOwnProperty('zlim_val')) {
-          if(plot.zlim_val[0] == 'auto') {
-            plot.zlim_val[0] = plot_cont._fullLayout.scene.zaxis.range[0];
-          }
-          if(plot.zlim_val[1] == 'auto') {
-            plot.zlim_val[1] = plot_cont._fullLayout.scene.zaxis.range[1];
-          }
-          layout2['scene.zaxis.range'] = plot.zlim_val;
-          layout2['scene.zaxis.autorange'] = false;
-        }
-      } else {
-        if(plot.hasOwnProperty('xlim_val')) {
-          if(plot.xlim_val[0] == 'auto') {
-            plot.xlim_val[0] = plot_cont._fullLayout.xaxis.range[0];
-          }
-          if(plot.xlim_val[1] == 'auto') {
-            plot.xlim_val[1] = plot_cont._fullLayout.xaxis.range[1];
-          }
-          layout2['xaxis.range'] = plot.xlim_val;
-        }
-        if(plot.hasOwnProperty('ylim_val')) {
-          if(plot.ylim_val[0] == 'auto') {
-            plot.ylim_val[0] = plot_cont._fullLayout.yaxis.range[0];
-          }
-          if(plot.ylim_val[1] == 'auto') {
-            plot.ylim_val[1] = plot_cont._fullLayout.yaxis.range[1];
-          }
-          layout2['yaxis.range'] = plot.ylim_val;
-        }
+        if(!figure.layout_3d) ranges[axis_name + '.range'] = plot[property];
       }
-      await context_plot.relayout(layout2);
-      context_plot.resize();
+      if(Object.keys(ranges).length && !await applyLayout(ranges)) return;
     }
 
     if(figure.layout_3d) {
@@ -585,12 +621,13 @@ class PRDC_JSLAB_PLOTTER {
         zoom = plot.zoom_val;
       }
 
-      if(plot.axis_style_val == 'equal') {
-        var xRangeSize = Math.abs(xRange[1] - xRange[0]);
-        var yRangeSize = Math.abs(yRange[1] - yRange[0]);
-        var zRangeSize = Math.abs(zRange[1] - zRange[0]);
-        var maxRange = Math.max(xRangeSize, yRangeSize, zRangeSize);
+      const xRangeSize = Math.abs(xRange[1] - xRange[0]);
+      const yRangeSize = Math.abs(yRange[1] - yRange[0]);
+      const zRangeSize = Math.abs(zRange[1] - zRange[0]);
+      const maxRange = Math.max(xRangeSize, yRangeSize, zRangeSize);
+      const usableRange = Number.isFinite(maxRange) && maxRange > 0;
 
+      if(plot.axis_style_val == 'equal' && usableRange) {
         layout3["scene.aspectratio"] =  {
           x: xRangeSize / maxRange * zoom,
           y: yRangeSize / maxRange * zoom,
@@ -604,7 +641,7 @@ class PRDC_JSLAB_PLOTTER {
         };
       }
 
-      var radius = maxRange / 2;
+      var radius = usableRange ? maxRange / 2 : 1;
       var azimuthRad = plot.view_val[0] * Math.PI / 180;
       var elevationRad = plot.view_val[1] * Math.PI / 180;
 
@@ -619,16 +656,16 @@ class PRDC_JSLAB_PLOTTER {
       layout3['scene.camera.eye'] = eye;
       layout3['scene.camera.up'] = up;
 
-      await context_plot.relayout(layout3);
-      context_plot.resize();
+      await applyLayout(layout3);
     }
   }
 
   /**
-   * Updates plot data for a specified figure.
+   * Updates plot data when the specified figure has a renderer.
    * @param {string} fid - The identifier of the figure to update.
    * @param {Object} traces - The trace data to be updated in the plot.
    * @param {number} N - The new data length or index for updating the plot.
+   * @returns {void}
    */
   updateData(fid, traces, N) {
     if(!this.jsl.inter.figures.open_figures.hasOwnProperty(fid)) {
@@ -636,13 +673,14 @@ class PRDC_JSLAB_PLOTTER {
       return;
     }
     var figure = this.jsl.inter.figures.open_figures[fid];
-    figure.context.plot.updateData(traces, N);
+    figure.context?.plot?.updateData(traces, N);
   }
 
   /**
-   * Updates plot data for a specified figure.
+   * Updates plot data by trace ID when the specified figure has a renderer.
    * @param {string} fid - Identifier of the figure to update.
    * @param {Object|Object[]} data - Single trace or array of traces, each with an `id` and properties to restyle.
+   * @returns {void}
    */
   updateDataById(fid, data) {
     if(!this.jsl.inter.figures.open_figures.hasOwnProperty(fid)) {
@@ -650,25 +688,13 @@ class PRDC_JSLAB_PLOTTER {
       return;
     }
     var figure = this.jsl.inter.figures.open_figures[fid];
-    figure.context.plot.updateDataById(data);
-  }
-
-  /**
-   * Handles plot resizing for a specified figure identifier.
-   * @param {number} fid - The identifier for the figure to resize.
-   */
-  onResize(fid) {
-    if(!this.jsl.inter.figures.open_figures.hasOwnProperty(fid)) {
-      this.jsl.inter.env.error('@plotter/onResize: ' + this.jsl.inter.lang.string(172));
-      return;
-    }
-    var figure = this.jsl.inter.figures.open_figures[fid];
-    figure.context.plot.resize();
+    figure.context?.plot?.updateDataById(data);
   }
 
   /**
    * Removes the plot container for a specified figure identifier.
    * @param {number} fid - The identifier for the figure from which to remove the plot container.
+   * @returns {void}
    */
   remove(fid) {
     if(!this.jsl.inter.figures.open_figures.hasOwnProperty(fid)) {
@@ -676,16 +702,14 @@ class PRDC_JSLAB_PLOTTER {
       return;
     }
     var figure = this.jsl.inter.figures.open_figures[fid];
-    var plot_cont = figure.context.plot.plot_cont;
-    if(plot_cont) {
-      plot_cont.remove();
-    }
+    figure.context.plot.remove();
   }
 
   /**
    * Sets the plot data from JSON.
    * @param {number} fid - The identifier for the figure to update.
    * @param {Array} data Data for the plot.
+   * @returns {Promise<void>}
    */
   async fromJSON(fid, data) {
     var figure = this.jsl.inter.figures.open_figures[fid];
@@ -724,6 +748,7 @@ class PRDC_JSLAB_PLOTTER {
    *
    * @param {Object} figure  – runtime figure wrapper (has .plot, .dom, …)
    * @param {Object} data    – JSON produced by Plotly.toJSON / graphJson
+   * @returns {void}
    */
   _JsonToOptions(figure, data) {
     var plot = figure.plot;

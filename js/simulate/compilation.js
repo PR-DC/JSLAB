@@ -25,6 +25,7 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Connects controls for compiler execution, output and results.
+   * @returns {void}
    */
   _bindCompilationEvents() {
 
@@ -46,6 +47,7 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
     });
 
     document.getElementById('simulate-animation').addEventListener('click', function() {
+      if(obj._animation_openings?.get(obj.result)?.has(undefined)) return;
       obj.openAnimation().catch(error => obj.appendOutput(obj.simpleCompilerError(error), true));
     });
 
@@ -60,6 +62,8 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Expands or collapses the Messages panel.
+   * @param {*} expanded
+   * @returns {void}
    */
   setConsoleExpanded(expanded) {
     document.getElementById('simulate-console').classList.toggle('collapsed', !expanded);
@@ -67,6 +71,9 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Replaces the Messages contents with a timestamped diagnostic.
+   * @param {string} text
+   * @param {*} error
+   * @returns {void}
    */
   setOutput(text, error) {
     var obj = this;
@@ -79,6 +86,9 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Appends a timestamped message and reveals the latest output.
+   * @param {string} text
+   * @param {*} error
+   * @returns {*}
    */
   appendOutput(text, error) {
     var obj = this;
@@ -107,6 +117,7 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
    * Displays an accessible failure inside its owning dialog without discarding edits.
    * @param {HTMLElement} dialog Active operation dialog.
    * @param {string} text Diagnostic text already translated by its owner.
+   * @returns {void}
    */
   showDialogError(dialog, text) {
     var message = dialog.querySelector('.simulate-dialog-error');
@@ -125,6 +136,7 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
   /**
    * Clears stale dialog failures when an operation is reopened or corrected.
    * @param {HTMLElement} dialog Owning operation dialog.
+   * @returns {void}
    */
   clearDialogError(dialog) {
     var message = dialog.querySelector('.simulate-dialog-error');
@@ -135,6 +147,8 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Formats compiler diagnostics with localized severity and source positions.
+   * @param {*} response
+   * @returns {*}
    */
   diagnosticOutput(response) {
     var diagnostics = response && Array.isArray(response.diagnostics) ? response.diagnostics : [];
@@ -143,6 +157,8 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Converts a compiler failure to a concise message for the user.
+   * @param {*} error
+   * @returns {*}
    */
   simpleCompilerError(error) {
     return PRDC_OMJSL_DIAGNOSTICS.error(error, language.lang);
@@ -150,6 +166,7 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Refreshes the visible operation status and elapsed time.
+   * @returns {void}
    */
   renderCompilerStatus() {
     var obj = this;
@@ -164,6 +181,8 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Displays translated solver progress and appends changed operation messages.
+   * @param {string} text
+   * @returns {void}
    */
   setCompilerStatus(text) {
     var obj = this;
@@ -200,6 +219,8 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Starts the elapsed-time display for a compiler operation.
+   * @param {*} action
+   * @returns {void}
    */
   startCompilerActivity(action) {
     var obj = this;
@@ -213,6 +234,7 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Stops the operation timer and clears its progress state.
+   * @returns {void}
    */
   stopCompilerActivity() {
     var obj = this;
@@ -226,6 +248,8 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Updates input and action controls while a request is running.
+   * @param {*} state
+   * @returns {void}
    */
   setBusy(state) {
     var obj = this;
@@ -245,6 +269,7 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Interrupts the active compiler request and restores the window controls.
+   * @returns {void}
    */
   cancelCompiler() {
     var obj = this;
@@ -259,6 +284,7 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Publishes the completed simulation data to the persistent workspace.
+   * @returns {Promise<void>}
    */
   async publishResult() {
     const { host } = this.platform;
@@ -267,6 +293,7 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
       return;
     }
     const published = await host.invoke('JSLAB_SIMULATE_RESULT', {
+      request_id: obj.automation_request?.request_id,
       file_name: obj.projectFileName(),
       model_name: obj.model ? obj.model.name : '',
       result: obj.result,
@@ -280,6 +307,8 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Checks that simulation results contain the mechanism coordinates.
+   * @param {*} value
+   * @returns {boolean}
    */
   hasAnimationData(value) {
     return !!(value && value.scene && /<shape>/.test(value.scene.xml || ''));
@@ -288,31 +317,52 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
   /**
    * Opens the mechanism animation with the current simulation results.
    * @param {Object} [options] Playback settings.
+   * @param {string} [request_id] Script operation that requested the animation.
    * @returns {Promise<number|false|undefined>} Figure ID when the host opens the animation.
    */
-  async openAnimation(options) {
+  async openAnimation(options, request_id) {
     const { host } = this.platform;
     var obj = this;
     if(!obj.result || !obj.animation_available || obj.busy) {
       return;
     }
-    return host.invoke('JSLAB_SIMULATE_ANIMATION', {
+    const result = obj.result;
+    const openings = obj._animation_openings ??= new Map();
+    let pending = openings.get(result);
+    const key = request_id ?? options;
+    if(pending?.has(key)) return pending.get(key);
+    const request = {
+      request_id,
       file_name: obj.projectFileName(),
       model_name: obj.model ? obj.model.name : '',
       components: obj.model ? obj.model.components : [],
       connections: obj.model ? obj.model.connections : [],
       visualization: obj.visualization,
       options
+    };
+    if(!pending) {
+      pending = new Map();
+      openings.set(result, pending);
+    }
+    const opening = Promise.resolve().then(() => host.invoke('JSLAB_SIMULATE_ANIMATION', request)).finally(() => {
+      pending.delete(key);
+      if(!pending.size) openings.delete(result);
     });
+    pending.set(key, opening);
+    return opening;
   }
 
   /**
    * Resolves workspace expressions and translates values for compilation.
+   * @returns {Promise<*>}
    */
   async resolvedCompilerSource() {
     const { host } = this.platform;
     var obj = this;
     var source = obj.editor.getValue();
+    const request_id = obj.automation_request?.request_id;
+    const resolveBinding = expression => host.invoke('JSLAB_SIMULATE_RESOLVE',
+      request_id == null ? expression : { expression, request_id });
     if(!obj.component_bindings.size && !obj.parameter_bindings.size) {
       return source;
     }
@@ -330,7 +380,7 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
       }
       var parameter_response = obj.automation_parameter_values.has(name) ?
         { success: true, js_value: obj.automation_parameter_values.get(name) } :
-        await host.invoke('JSLAB_SIMULATE_RESOLVE', expression);
+        await resolveBinding(expression);
       if(!parameter_response || !parameter_response.success) {
         throw new Error(language.currentString("omjsl-8469")
           .replace('{parameter}', name).replace('{error}',
@@ -370,7 +420,7 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
       if(!component) {
         continue;
       }
-      var response = await host.invoke('JSLAB_SIMULATE_RESOLVE', expression);
+      var response = await resolveBinding(expression);
       if(!response || !response.success) {
         throw new Error(language.currentString("omjsl-8466").replace('{block}', component_name)
           .replace('{property}', property_name)
@@ -429,6 +479,8 @@ class PRDC_JSLAB_SIMULATE_COMPILATION {
 
   /**
    * Checks, builds or simulates the model while reporting progress and results.
+   * @param {*} action
+   * @returns {Promise<*>}
    */
   async runCompiler(action) {
     var obj = this;

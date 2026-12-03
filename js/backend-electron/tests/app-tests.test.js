@@ -15,6 +15,7 @@ const tests = new PRDC_JSLAB_TESTS();
  * Provides an isolated aggregate report location without starting application suites.
  */
 class PRDC_JSLAB_ELECTRON_APP_TEST_FIXTURE {
+
   /**
    * Captures exits and creates a task-specific report directory.
    */
@@ -34,6 +35,7 @@ class PRDC_JSLAB_ELECTRON_APP_TEST_FIXTURE {
 
   /**
    * Removes only the report and the two directories created by this fixture.
+   * @returns {void}
    */
   dispose() {
     clearTimeout(this.runner.timer);

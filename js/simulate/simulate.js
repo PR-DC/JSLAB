@@ -62,6 +62,7 @@ class PRDC_JSLAB_WIN_SIMULATE {
 
   /**
    * Initializes state, connects controls and starts the compiler bridge.
+   * @returns {void}
    */
   onReady() {
     this._initializeWindowState();
@@ -89,6 +90,7 @@ class PRDC_JSLAB_WIN_SIMULATE {
 
   /**
    * Connects controls for window state and lifecycle.
+   * @returns {void}
    */
   _bindWindowEvents() {
     const { host } = this.platform;
@@ -117,6 +119,10 @@ class PRDC_JSLAB_WIN_SIMULATE {
       if(obj.diagram_resize_frame) {
         cancelAnimationFrame(obj.diagram_resize_frame);
       }
+      if(obj.diagram_fit_frame !== null) {
+        cancelAnimationFrame(obj.diagram_fit_frame);
+        obj.diagram_fit_frame = null;
+      }
       obj.stopCompilerActivity();
       obj.compiler.close();
     });
@@ -124,6 +130,7 @@ class PRDC_JSLAB_WIN_SIMULATE {
 
   /**
    * Initializes model, compiler and view state before binding controls.
+   * @returns {void}
    */
   _initializeWindowState() {
     var obj = this;
@@ -149,6 +156,7 @@ class PRDC_JSLAB_WIN_SIMULATE {
     obj.diagram_view = { x: 0, y: 0, scale: 4 };
     obj.diagram_viewport = null;
     obj.diagram_resize_frame = null;
+    obj.diagram_fit_frame = null;
     obj.diagram_fitted = false;
     obj.diagram_drag = null;
     obj.connection_drag = null;
@@ -239,6 +247,8 @@ class PRDC_JSLAB_WIN_SIMULATE {
 
   /**
    * Closes all model overlays except the requested dialog.
+   * @param {*} except
+   * @returns {void}
    */
   closeSimulateDialogs(except) {
     this.hideContextMenu();
@@ -261,6 +271,7 @@ class PRDC_JSLAB_WIN_SIMULATE {
 
   /**
    * Connects controls for host messages and scripted simulation requests.
+   * @returns {void}
    */
   _bindAutomationEvents() {
     const { host } = this.platform;
@@ -295,7 +306,7 @@ class PRDC_JSLAB_WIN_SIMULATE {
           return;
         }
         (async function() {
-          const request = obj.automation_request = { id: Number(data.id) };
+          const request = obj.automation_request = { id: Number(data.id), request_id: data.request_id };
           const ensureActive = () => {
             if(request.cancelled) throw Error(language.currentString(675));
           };
@@ -337,7 +348,7 @@ class PRDC_JSLAB_WIN_SIMULATE {
             }
             if(options.animation) {
               const animation_options = typeof options.animation == 'object' ? options.animation : { loop: true };
-              const figure = await obj.openAnimation(animation_options);
+              const figure = await obj.openAnimation(animation_options, request.request_id);
               ensureActive();
               if(!figure) throw new Error(language.currentString(677));
             }

@@ -33,7 +33,17 @@ function testFun() {
 }
 
 // Test for local class
+
+/**
+ * Stores a rectangle's dimensions for the workspace test.
+ */
 class Rectangle {
+
+  /**
+   * Stores the height and width.
+   * @param {number} height Rectangle height.
+   * @param {number} width Rectangle width.
+   */
   constructor(height, width) {
     var aaa = 7;
     this.height = height;

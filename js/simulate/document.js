@@ -13,6 +13,7 @@ class PRDC_JSLAB_SIMULATE_DOCUMENT {
 
   /**
    * Connects controls for project opening, saving and parsing.
+   * @returns {void}
    */
   _bindDocumentEvents() {
 
@@ -56,6 +57,8 @@ class PRDC_JSLAB_SIMULATE_DOCUMENT {
 
   /**
    * Updates the current project path and the displayed filename.
+   * @param {*} value
+   * @returns {void}
    */
   setFilePath(value) {
     var obj = this;
@@ -67,6 +70,7 @@ class PRDC_JSLAB_SIMULATE_DOCUMENT {
 
   /**
    * Returns the current project filename without exposing its internal class name.
+   * @returns {*}
    */
   projectFileName() {
     const { path } = this.platform;
@@ -77,6 +81,7 @@ class PRDC_JSLAB_SIMULATE_DOCUMENT {
 
   /**
    * Parses the current source and refreshes model controls and graphics.
+   * @returns {Promise<void>}
    */
   async parseModel() {
     const { host } = this.platform;
@@ -136,6 +141,7 @@ class PRDC_JSLAB_SIMULATE_DOCUMENT {
 
   /**
    * Schedules parsing after source edits and discards superseded requests.
+   * @returns {void}
    */
   scheduleParse() {
     var obj = this;
@@ -148,6 +154,8 @@ class PRDC_JSLAB_SIMULATE_DOCUMENT {
 
   /**
    * Loads a project or imports a Modelica file and restores its settings.
+   * @param {*} file
+   * @returns {Promise<boolean>}
    */
   async openModel(file) {
     const { host } = this.platform;
@@ -234,6 +242,8 @@ class PRDC_JSLAB_SIMULATE_DOCUMENT {
 
   /**
    * Saves the project and records the contents sent to the host.
+   * @param {*} save_as
+   * @returns {Promise<*>}
    */
   async saveModel(save_as) {
     const state = this.projectState();

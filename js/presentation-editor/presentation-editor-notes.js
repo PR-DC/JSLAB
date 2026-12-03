@@ -96,6 +96,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_NOTES {
 
   /**
    * Handles notes textarea input for the active slide.
+   * @returns {void}
    */
   updateSlideNotesFromInput() {
     if(!this.slide_notes_body) {

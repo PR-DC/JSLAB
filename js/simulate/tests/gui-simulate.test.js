@@ -135,6 +135,27 @@ guiTest(tests, 'simulate', 'Simulate renders parsed parameters, components and w
     assert.equal(fixture.query('#simulate-component-dialog').hidden, false);
   });
 
+guiTest(tests, 'simulate', 'Simulate fits the diagram once for requests in the same frame',
+  ['#simulate-diagram-fit'], async function(assert, fixture) {
+    const { window } = fixture;
+    const controller = window.win_simulate;
+    await fixture.waitFor(() => fixture.document.querySelector('.simulate-tree-root'), 'project tree');
+    await new Promise(resolve => window.requestAnimationFrame(resolve));
+    let fits = 0;
+    controller.fitDiagram = () => {
+      fits++;
+      controller.diagram_fitted = true;
+    };
+    fixture.click('.simulate-tree-root');
+    fixture.click('#simulate-diagram-fit');
+    fixture.click('#simulate-diagram-fit');
+    await new Promise(resolve => window.requestAnimationFrame(resolve));
+    assert.equal(fits, 1);
+    fixture.click('#simulate-diagram-fit');
+    await new Promise(resolve => window.requestAnimationFrame(resolve));
+    assert.equal(fits, 2);
+  });
+
 guiTest(tests, 'simulate', 'Simulate automatic icon labels fit at different diagram scales',
   [], async function(assert, fixture) {
     const { renderAnnotation, readMetadata } = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
@@ -239,6 +260,8 @@ guiTest(tests, 'simulate', 'Simulate compiler controls publish workspace results
     assert.deepEqual(results[0][1].result.columns,
       ['time', 'body.frame_a.r_0[1]', 'body.frame_a.r_0[2]', 'body.frame_a.r_0[3]']);
     fixture.click('#simulate-animation');
+    await fixture.waitFor(() => fixture.calls.some(call => call[0] === 'JSLAB_SIMULATE_ANIMATION'),
+      'animation request');
     assert.equal(fixture.calls.filter(function(call) {
       return call[0] === 'JSLAB_SIMULATE_ANIMATION';
     }).length, 1);
@@ -254,7 +277,7 @@ guiTest(tests, 'simulate', 'Simulate compiler controls publish workspace results
 
 guiTest(tests, 'simulate', 'Simulate scripts can change parameters, run and start looped animation',
   ['#simulate-simulate'], async function(assert, fixture) {
-    fixture.emit('SimulateWindow', 'automation', { id: 17, filepath: '', options: {
+    fixture.emit('SimulateWindow', 'automation', { id: 17, request_id: 'script-request-17', filepath: '', options: {
       parameters: { gain: 5 }, run: true, animation: { loop: true, interval_ms: 20 }
     } });
     await fixture.waitFor(function() {
@@ -266,11 +289,14 @@ guiTest(tests, 'simulate', 'Simulate scripts can change parameters, run and star
       return call[0] === 'JSLAB_SIMULATE_AUTOMATION_RESULT' && call[1].id === 17;
     });
     assert.equal(response[1].success, true);
+    const published = fixture.calls.find(call => call[0] === 'JSLAB_SIMULATE_RESULT');
+    assert.equal(published[1].request_id, 'script-request-17');
     assert.equal(fixture.window.parameter_bindings.get('gain'), '5');
     var animation = fixture.calls.find(function(call) {
       return call[0] === 'JSLAB_SIMULATE_ANIMATION';
     });
     assert.equal(animation[1].options.loop, true);
+    assert.equal(animation[1].request_id, 'script-request-17');
   });
 
 guiTest(tests, 'simulate', 'Simulate diagram supports block, wire, pan and zoom interactions',

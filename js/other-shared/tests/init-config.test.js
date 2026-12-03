@@ -13,6 +13,7 @@ class PRDC_JSLAB_SHARED_TESTS_INIT_CONFIG_TEST_HELPER {
   /**
    * Runs init config.
    * @param {*} args Args.
+   * @returns {Object}
    */
   static runInitConfig(args) {
     var source = fs.readFileSync(path.join(__dirname, '..', 'init-config.js'), 'utf8');
@@ -22,6 +23,7 @@ class PRDC_JSLAB_SHARED_TESTS_INIT_CONFIG_TEST_HELPER {
      * Class for test app config.
      */
     class TEST_APP_CONFIG {
+
       /**
        * Initializes test app config.
        */

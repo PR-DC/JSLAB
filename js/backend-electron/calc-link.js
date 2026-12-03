@@ -41,6 +41,8 @@ class PRDC_JSLAB_CALC_LINK extends PRDC_JSLAB_SPREADSHEET_LINK {
 
   /**
    * Validates LibreOffice formatting properties.
+   * @param {Object} options Options for the operation.
+   * @returns {*}
    */
   _formatOptions(options) {
     if(!options || typeof options != 'object' || Array.isArray(options)) {

@@ -43,7 +43,7 @@ tests.add('worker figure facades preserve synchronous handles and dispatch every
   assert.equal(ui.figures.size, 0);
   await ui.flush();
   assert.equal(ui.pending.size, 0);
-  assert.equal(ui.tasks.length, 0);
+  assert.equal(ui.tasks.size, 0);
 }, { tags: ['unit', 'web', 'debugger'] });
 
 tests.add('worker bridge reports asynchronous UI failures through flush and ignores expired responses', async assert => {
@@ -56,6 +56,80 @@ tests.add('worker bridge reports asynchronous UI failures through flush and igno
   assert.equal(ui.pending.size, 0);
   ui.response({ id: 'expired', value: true });
   await ui.flush();
+}, { tags: ['unit', 'web', 'debugger'] });
+
+tests.add('settled browser UI requests release their results without waiting for the next evaluation', async assert => {
+  const jsl = { _Promise: Promise };
+  const ui = new PRDC_JSLAB_WEB_WORKER_UI(jsl, new Map(), () => {});
+  const completed = Array.from({ length: 500 }, () => ui.request({ kind: 'figure-method' }));
+  for(const id of ui.pending.keys()) {
+    ui.response({ id, value: new Uint8Array(16) });
+  }
+  await Promise.all(completed);
+  assert.equal(ui.tasks.size, 0);
+  assert.equal(ui.pending.size, 0);
+
+  const earlier = ui.request({ kind: 'plot' }).catch(error => error);
+  const earlier_id = ui.sequence;
+  const later = ui.request({ kind: 'plot' }).catch(error => error);
+  ui.response({ id: ui.sequence, error: 'later failure' });
+  await later;
+  const flushing = assert.rejects(ui.flush(), /earlier failure/);
+  ui.response({ id: earlier_id, error: 'earlier failure' });
+  await earlier;
+  await flushing;
+  assert.equal(ui.tasks.size, 0);
+  assert.equal(ui.first_task_failure, undefined);
+}, { tags: ['unit', 'web', 'debugger'] });
+
+tests.add('worker debugger reuses source map decoding across scheduled callbacks', assert => {
+  const url = 'jslab://test/worker.js';
+  let mapping_reads = 0;
+  const source = {
+    path: '/workspace/worker.jsl',
+    map: {
+      version: 3,
+      sources: ['worker.jsl'],
+      names: [],
+      get mappings() { mapping_reads++; return 'AAMG'; }
+    }
+  };
+  const debug_sources = new Map([[url, source]]);
+  const source_errors = { parseFrame: () => ({ path: url, line: 1, column: 1, function_name: 'schedule' }) };
+  const jsl = { inter: { execution: {}, eval: { source_errors, debug_sources } } };
+  const runtime = new PRDC_JSLAB_WEB_DEBUGGER_RUNTIME(jsl, new SharedArrayBuffer(65536));
+  for(let index = 0; index < 100; index++) {
+    const [frame] = runtime._frames('source frame');
+    assert.equal(frame.path, source.path);
+    assert.equal(frame.line, 7);
+    assert.equal(frame.column, 4);
+  }
+  assert.equal(mapping_reads, 1);
+
+  debug_sources.set(url, { path: source.path, map: { version: 3, sources: ['worker.jsl'], names: [], mappings: 'AASA' } });
+  assert.equal(runtime._frames('source frame')[0].line, 10);
+  debug_sources.delete(url);
+  assert.deepEqual(runtime._frames('source frame'), []);
+}, { tags: ['unit', 'web', 'debugger'] });
+
+tests.add('worker debugger releases old checkpoint metadata between evaluations', assert => {
+  const jsl = { inter: { execution: {} } };
+  const runtime = new PRDC_JSLAB_WEB_DEBUGGER_RUNTIME(jsl, new SharedArrayBuffer(65536));
+  const evaluate = () => undefined;
+  const background = JSON.stringify({ path: '/workspace/timer.jsl', line: 2, column: 1 });
+  const checkpoint = JSON.stringify({ path: '/workspace/timer.jsl', line: 3, column: 1 });
+  for(let run = 0; run < 100; run++) {
+    runtime.begin();
+    const location = JSON.stringify({ path: '/workspace/editor.jsl', line: run + 1, column: 1 });
+    runtime.checkpoint(location, evaluate);
+    assert.equal(runtime.last_point.location.line, run + 1);
+    const frame = runtime.enter(background, evaluate);
+    runtime.checkpoint(checkpoint, evaluate, frame);
+    assert.equal(runtime.live.get(frame).last.location.path, '/workspace/timer.jsl');
+    assert.equal(runtime.live.get(frame).last.location.line, 3);
+    runtime.leave(frame);
+    assert.equal(runtime.metadata.size, 3);
+  }
 }, { tags: ['unit', 'web', 'debugger'] });
 
 tests.add('worker object descriptors do not invoke getters and bound large arrays', assert => {

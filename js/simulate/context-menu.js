@@ -14,6 +14,7 @@ class PRDC_JSLAB_SIMULATE_CONTEXT_MENU {
 
   /**
    * Connects diagram and model-tree context actions and dismissal events.
+   * @returns {void}
    */
   _bindContextMenuEvents() {
     this.context_menu = document.createElement('ul');
@@ -46,6 +47,7 @@ class PRDC_JSLAB_SIMULATE_CONTEXT_MENU {
   /**
    * Shows actions for the block, connection or empty diagram under the pointer.
    * @param {MouseEvent} event Diagram or model-tree context event.
+   * @returns {void}
    */
   showContextMenu(event) {
     event.preventDefault();
@@ -99,6 +101,7 @@ class PRDC_JSLAB_SIMULATE_CONTEXT_MENU {
    * @param {number|string} id Translation identifier.
    * @param {Function} callback Controller operation.
    * @param {boolean} [disabled] Whether the operation is unavailable.
+   * @returns {void}
    */
   _appendContextAction(action, id, callback, disabled = false) {
     const item = document.createElement('li');
@@ -121,6 +124,7 @@ class PRDC_JSLAB_SIMULATE_CONTEXT_MENU {
 
   /**
    * Closes the diagram menu before another interaction starts.
+   * @returns {void}
    */
   hideContextMenu() {
     this.context_menu.style.display = 'none';

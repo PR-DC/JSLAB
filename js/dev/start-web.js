@@ -37,6 +37,7 @@ class PRDC_JSLAB_DEV_WEB_PREVIEW {
 
   /**
    * Starts the HTTP server and loads the preview window.
+   * @returns {Promise<*>}
    */
   static async start() {
     const test_url = process.argv.find(argument => argument.startsWith('--gui-test-url='));
@@ -71,6 +72,7 @@ class PRDC_JSLAB_DEV_WEB_PREVIEW {
    * @param {string} base Allowed loopback origin.
    * @param {string} [initial=base] First page to load.
    * @param {boolean} [testing=false] Whether this is an isolated GUI test window.
+   * @returns {Promise<void>}
    */
   static async open(base, initial = base, testing = false) {
     const win = new BrowserWindow({

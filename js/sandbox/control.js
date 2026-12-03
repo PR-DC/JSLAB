@@ -124,7 +124,7 @@ class PRDC_JSLAB_LIB_CONTROL {
    * Simulates a discrete model or a continuous model with zero-order-held input.
    * @param {Object} sys Transfer function or state-space model.
    * @param {Array} u Input samples in time order, with one column per input.
-   * @param {number[]} [t] Uniform sample times.
+   * @param {number[]|TypedArray} [t] Uniform sample times.
    * @param {number} [Ts] Sample interval for a continuous model.
    * @param {number|number[]} [x0] Initial state in the supplied or realized coordinates.
    * @returns {Object} Output samples y, sample times t, and state trajectory x.
@@ -132,47 +132,60 @@ class PRDC_JSLAB_LIB_CONTROL {
    */
   lsim(sys, u, t, Ts, x0) {
     let model = this._model(sys);
-    const dt = model.Ts || Ts || (t?.length > 1 ? t[1] - t[0] : 1);
+    const period = this._samplePeriod(model);
+    const dt = period || (Ts ?? (t?.length > 1 ? (t[t.length - 1] - t[0]) / (t.length - 1) : 1));
     if(!Number.isFinite(dt) || dt <= 0) throw new RangeError('lsim requires a positive sample interval.');
-    if(!t?.length) t = Array.from(u, (_, i) => i * dt);
-    if(t.length !== u.length || Array.from(t).some((value, i) => !Number.isFinite(value) ||
-        (i && Math.abs((value - t[i - 1]) / dt - 1) > 1e-7))) {
+    const samples = u.length;
+    t ??= Array.from({ length: samples }, (_, i) => i * dt);
+    if(t.length !== samples || !this._isUniformTimeGrid(t, dt)) {
       throw new RangeError('lsim requires one sample per time point on a uniform grid.');
     }
-    if(!model.Ts) model = this._c2dZOH(model, dt);
+    if(!period) model = this._c2dZOH(model, dt);
     const { A, B, C, D, n, m, p } = this._stateSpace(model);
-    const input = Array.from(u, value => typeof value === 'number' ? [value] : value);
-    if(input.some(row => row?.length !== m || !Array.from(row).every(Number.isFinite))) {
-      throw new RangeError('lsim requires one finite input sample per input channel and time point.');
+    const input = new Float64Array(samples * m);
+    const input_error = 'lsim requires one finite input sample per input channel and time point.';
+    for(let i = 0; i < samples; i++) {
+      const row = u[i];
+      if(m === 1 && Number.isFinite(row)) {
+        input[i] = row;
+        continue;
+      }
+      if(row?.length !== m) throw new RangeError(input_error);
+      for(let channel = 0; channel < m; channel++) {
+        const value = row[channel];
+        if(!Number.isFinite(value)) throw new RangeError(input_error);
+        input[i * m + channel] = value;
+      }
     }
     const state = typeof x0 === 'number' ? [x0] : x0 ?? Array(n).fill(0);
     if(state.length !== n || !Array.from(state).every(Number.isFinite)) {
       throw new RangeError('Initial state must contain one finite value per state.');
     }
     const coefficients = [...A.flat(), ...B.flat(), ...Array(n * m).fill(0), ...C.flat(), ...D.flat()];
-    const response = this.jsl.inter.env.native_module.control('simulate', [coefficients, state, input.flatMap(row => Array.from(row))],
-      [n, m, p, u.length], u.length * (p + n));
-    const outputs = this._rows(response, u.length, p);
-    return { y: p === 1 ? outputs.flat() : outputs, t, x: this._rows(response.slice(u.length * p), u.length, n) };
+    const response = this.jsl.inter.env.native_module.control('simulate', [coefficients, state, input],
+      [n, m, p, samples], samples * (p + n));
+    const y = p === 1 ? response.slice(0, samples) : this._rows(response, samples, p);
+    return { y, t, x: this._rows(response, samples, n, samples * p) };
   }
 
   /**
    * Simulates the unit step response of a single-input system.
    * @param {Object} sys Transfer function or state-space model.
-   * @param {number|number[]} [Tfinal=10] Final time or explicit sample grid.
+   * @param {number|number[]|TypedArray} [Tfinal=10] Final time or explicit sample grid.
    * @returns {Object} Output samples, times, and state trajectory.
    * @public
    */
   step(sys, Tfinal = 10) {
     const t = this._responseTimes(sys, Tfinal);
-    return this.lsim(sys, Array(t.length).fill(1), t, Array.isArray(Tfinal) ? undefined : sys.Ts || Tfinal / 100);
+    const dt = typeof Tfinal === 'number' ? this._samplePeriod(sys) || Tfinal / 100 : undefined;
+    return this.lsim(sys, Array(t.length).fill(1), t, dt);
   }
 
   /**
    * Simulates the free response from a nonzero initial state.
    * @param {Object} sys State-space model.
    * @param {number|number[]} x0 Initial state.
-   * @param {number|number[]} [time=10] Final time or uniform grid.
+   * @param {number|number[]|TypedArray} [time=10] Final time or uniform grid.
    * @returns {Object} Output, time, and state samples.
    * @public
    */
@@ -180,14 +193,14 @@ class PRDC_JSLAB_LIB_CONTROL {
     const model = this._model(sys);
     const { m } = this._stateSpace(model);
     const t = this._responseTimes(model, time);
-    return this.lsim(model, t.map(() => Array(m).fill(0)), t, undefined, x0);
+    return this.lsim(model, Array.from({ length: t.length }, () => Array(m).fill(0)), t, undefined, x0);
   }
 
   /**
    * Computes the unit-area impulse response of a single-input system.
    * Continuous-time direct feedthrough is an impulse and is omitted from sampled output.
    * @param {Object} sys Transfer function or state-space model.
-   * @param {number|number[]} [time=10] Final time or uniform grid.
+   * @param {number|number[]|TypedArray} [time=10] Final time or uniform grid.
    * @returns {Object} Output, time, and state samples.
    * @public
    */
@@ -196,7 +209,8 @@ class PRDC_JSLAB_LIB_CONTROL {
     const { B, m } = this._stateSpace(model);
     if(m !== 1) throw new RangeError('impulse requires a single-input model.');
     const t = this._responseTimes(model, time);
-    if(model.Ts) return this.lsim(model, t.map((_, i) => i ? 0 : 1 / model.Ts), t);
+    const period = this._samplePeriod(model);
+    if(period) return this.lsim(model, Array.from({ length: t.length }, (_, i) => i ? 0 : 1 / period), t);
     return this.lsim(model, Array(t.length).fill(0), t, undefined, B.map(row => row[0]));
   }
 
@@ -204,7 +218,7 @@ class PRDC_JSLAB_LIB_CONTROL {
    * Plots the simulated output using the workspace figure API.
    * @param {Object} sys Transfer function or state-space model.
    * @param {Array} u Input samples.
-   * @param {number[]} [t] Sample times.
+   * @param {number[]|TypedArray} [t] Sample times.
    * @returns {Object} Plot handle.
    * @public
    */
@@ -215,7 +229,7 @@ class PRDC_JSLAB_LIB_CONTROL {
   /**
    * Plots the unit step response using the workspace figure API.
    * @param {Object} sys Single-input model.
-   * @param {number|number[]} [time=10] Final time or sample grid.
+   * @param {number|number[]|TypedArray} [time=10] Final time or sample grid.
    * @returns {Object} Plot handle.
    * @public
    */
@@ -232,7 +246,7 @@ class PRDC_JSLAB_LIB_CONTROL {
    */
   freqresp(sys, w) {
     const { num, den } = sys.A === undefined ? sys : this.ss2tf(sys);
-    const period = sys.Ts === -1 ? 1 : sys.Ts ?? 0;
+    const period = this._samplePeriod(sys);
     if(!Number.isFinite(period) || period < 0 || !num?.length || !den?.length || !den.some(value => value !== 0)) {
       throw new RangeError('freqresp requires a valid SISO model.');
     }
@@ -293,7 +307,7 @@ class PRDC_JSLAB_LIB_CONTROL {
    */
   margin(sys, tolerance = Math.sqrt(Number.EPSILON)) {
     const { num, den } = this.tfdata(sys);
-    const period = sys.Ts === -1 ? 1 : sys.Ts ?? 0;
+    const period = this._samplePeriod(sys);
     if(!num.length || !den.some(value => value !== 0) || !Number.isFinite(period) || period < 0 ||
         !Number.isFinite(tolerance) || tolerance <= 0) {
       throw new RangeError('margin requires a valid SISO model and a positive tolerance.');
@@ -567,10 +581,11 @@ class PRDC_JSLAB_LIB_CONTROL {
 
   /**
    * Builds a parallel-form PID with optional first-order derivative roll-off.
+   * Discrete controllers use backward Euler for integral and derivative terms.
    * @param {number} [Kp=1] Proportional gain.
    * @param {number} [Ki=0] Integral gain.
    * @param {number} [Kd=0] Derivative gain.
-   * @param {number} [Tf=0] Derivative filter time constant. Use a positive value for a proper derivative controller.
+   * @param {number} [Tf=0] Derivative filter time constant. A positive value makes a continuous derivative controller proper.
    * @param {number} [Ts=0] Sample time of the returned transfer function.
    * @returns {Object} Controller transfer function.
    * @public
@@ -578,6 +593,18 @@ class PRDC_JSLAB_LIB_CONTROL {
   pid(Kp = 1, Ki = 0, Kd = 0, Tf = 0, Ts = 0) {
     if(![Kp, Ki, Kd, Tf, Ts].every(Number.isFinite) || Tf < 0 || (Ts < 0 && Ts !== -1)) {
       throw new RangeError('pid requires finite gains, a nonnegative filter constant, and a valid sample time.');
+    }
+    if(Ts) {
+      const dt = Ts === -1 ? 1 : Ts;
+      const integral = Ki * dt;
+      if(!Kd) return Ki ? this.tf([Kp + integral, -Kp], [1, -1], Ts) : this.tf([Kp], [1], Ts);
+      // In z, integration is dt*z/(z - 1) and filtered differentiation is (z - 1)/((dt + Tf)*z - Tf).
+      const filter = Tf / (Tf + dt);
+      const derivative = Kd / (Tf + dt);
+      if(!Ki) return this.tf([Kp + derivative, -Kp * filter - derivative], [1, -filter], Ts);
+      return this.tf([Kp + integral + derivative,
+        -Kp * (1 + filter) - integral * filter - 2 * derivative,
+        Kp * filter + derivative], [1, -1 - filter, filter], Ts);
     }
     if(Kd === 0) Tf = 0;
     const num = Ki ? [Kp * Tf + Kd, Kp + Ki * Tf, Ki] : [Kp * Tf + Kd, Kp];
@@ -668,17 +695,17 @@ class PRDC_JSLAB_LIB_CONTROL {
    * @public
    */
   tfest(t, u, y, np, nz, method = 'LeastSquares') {
-    const dt = t[1] - t[0];
+    const duration = t[t.length - 1] - t[0];
+    const dt = duration / (t.length - 1);
     if(!['LeastSquares', 'Powell', 'NelderMead'].includes(method) ||
         !Number.isSafeInteger(np) || !Number.isSafeInteger(nz) ||
         nz < 0 || np < nz || t.length <= np + nz + 1 || t.length !== u.length || t.length !== y.length ||
-        !Number.isFinite(dt) || dt <= 0 || Array.from(t).some((time, i) => !Number.isFinite(time) ||
-          (i && Math.abs((time - t[i - 1]) / dt - 1) > 1e-7))) {
+        !Number.isFinite(dt) || dt <= 0 || !this._isUniformTimeGrid(t, dt)) {
       throw new RangeError('tfest requires uniform samples, a proper model order, and a supported estimation method.');
     }
     if(method !== 'LeastSquares') return this._fitTransferLegacy(t, u, y, np, nz, method);
     const fit = this.jsl.inter.env.native_module.control('fit', [u, y],
-      [t.length, np, nz, dt * (t.length - 1)], np + nz + 2);
+      [t.length, np, nz, duration], np + nz + 2);
     return { sys: this.tf(fit.slice(np + 1), [1, ...fit.slice(1, np + 1)]), error: fit[0] };
   }
 
@@ -854,10 +881,11 @@ class PRDC_JSLAB_LIB_CONTROL {
    * @param {number[]} data Flat values.
    * @param {number} rows Number of rows.
    * @param {number} columns Number of columns.
+   * @param {number} [offset=0] Index of the first value in the flat array.
    * @returns {number[][]} Matrix.
    */
-  _rows(data, rows, columns) {
-    return Array.from({ length: rows }, (_, i) => data.slice(i * columns, (i + 1) * columns));
+  _rows(data, rows, columns, offset = 0) {
+    return Array.from({ length: rows }, (_, i) => data.slice(offset + i * columns, offset + (i + 1) * columns));
   }
 
   /**
@@ -871,21 +899,52 @@ class PRDC_JSLAB_LIB_CONTROL {
   }
 
   /**
+   * Resolves the sample interval, using one unit for unspecified discrete time.
+   * @param {Object} sys Linear model.
+   * @returns {number} Sample interval, or zero for continuous time.
+   */
+  _samplePeriod(sys) {
+    return sys.Ts === -1 ? 1 : sys.Ts ?? 0;
+  }
+
+  /**
    * Resolves a final time or an explicit time grid for sampled responses.
    * @param {Object} sys Linear model.
-   * @param {number|number[]} time Final time or sample times.
-   * @returns {number[]} Sample times.
+   * @param {number|number[]|TypedArray} time Final time or sample times.
+   * @returns {number[]|TypedArray} Sample times.
    */
   _responseTimes(sys, time) {
-    if(Array.isArray(time)) {
+    if(Array.isArray(time) || (ArrayBuffer.isView(time) && typeof time.length === 'number')) {
       if(!time.length) throw new RangeError('The response time grid cannot be empty.');
       return time;
     }
-    const dt = sys.Ts || time / 100;
+    const dt = this._samplePeriod(sys) || time / 100;
     if(!Number.isFinite(time) || time <= 0 || !Number.isFinite(dt) || dt <= 0) {
       throw new RangeError('Response time and sample interval must be positive and finite.');
     }
     return Array.from({ length: Math.floor(time / dt + 1e-10) + 1 }, (_, i) => i * dt);
+  }
+
+  /**
+   * Checks uniform sampling up to interval tolerance and timestamp rounding.
+   * @param {ArrayLike<number>} times Supplied sample times.
+   * @param {number} dt Positive sample interval.
+   * @returns {boolean} Whether the times form an increasing uniform grid.
+   */
+  _isUniformTimeGrid(times, dt) {
+    const tolerance = dt * 1e-7;
+    let previous;
+    for(let i = 0; i < times.length; i++) {
+      const time = times[i];
+      if(!Number.isFinite(time)) return false;
+      if(i) {
+        const elapsed = time - previous;
+        const roundoff = Number.EPSILON * Math.max(Math.abs(time), Math.abs(previous));
+        if(elapsed <= 0 || Math.abs(elapsed - dt) > tolerance + roundoff) return false;
+      }
+      previous = time;
+    }
+    return true;
   }
 
   /**

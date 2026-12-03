@@ -14,6 +14,7 @@ class PRDC_JSLAB_SIMULATE_COMPILER {
   /**
    * Connects compiler operations to the active platform backend.
    * @param {Object} platform Desktop or browser compiler adapter.
+   * @returns {void}
    */
   static configure(platform) {
     this._platform = platform;

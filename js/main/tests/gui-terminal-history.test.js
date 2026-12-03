@@ -16,6 +16,7 @@ class PRDC_JSLAB_MAIN_TESTS_GUI_TERMINAL_HISTORY_TEST_HELPER {
    * @param {*} cm Cm.
    * @param {string} name Name.
    * @param {Object} [options] Options.
+   * @returns {*}
    */
   static key(f, cm, name, options = {}) {
     var event = new f.window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...options });
@@ -26,6 +27,7 @@ class PRDC_JSLAB_MAIN_TESTS_GUI_TERMINAL_HISTORY_TEST_HELPER {
   /**
    * Handles setup.
    * @param {*} c C.
+   * @returns {*}
    */
   static setup(c) {
     c.command_history.clearHistory();

@@ -40,6 +40,12 @@ class PRDC_JSLAB_SETTINGS {
     $("#settings-container .set-language").val(language.lang);
 
     this.refreshAssistantSettings();
+    if(win.platform.kind === 'electron' && $('#mcp-sharing').length) {
+      this.mcp_shared = false;
+      $('#mcp-sharing-toggle').on('click', () => this._updateMcpSharing(!this.mcp_shared));
+      $('#mcp-sharing').prop('hidden', false);
+      void this._updateMcpSharing();
+    }
 
     $('#settings-container .clear-openai-api-key').on('click', async function() {
       await obj._setAssistantSettings({ clear: true });
@@ -62,7 +68,28 @@ class PRDC_JSLAB_SETTINGS {
   }
 
   /**
+   * Reads or changes agent access for this desktop session.
+   * @param {boolean} [enable] Requested sharing state. Omit to read the current state.
+   * @returns {Promise<void>}
+   */
+  async _updateMcpSharing(enable) {
+    const button = $('#mcp-sharing-toggle').prop('disabled', true);
+    const error_message = $('#mcp-sharing-error').prop('hidden', true);
+    try {
+      this.mcp_shared = await this.win.platform.host.invoke('JSLAB_MCP_SHARING', enable);
+      if(enable !== undefined && this.mcp_shared !== enable) error_message.prop('hidden', false);
+    } catch(error) {
+      error_message.prop('hidden', false);
+    } finally {
+      const action = this.mcp_shared ? 635 : 634;
+      button.find('str').attr('sid', action).text(language.currentString(action));
+      button.prop('disabled', false);
+    }
+  }
+
+  /**
    * Reads only whether a token is saved; plaintext never returns to the renderer.
+   * @returns {Promise<void>}
    */
   async refreshAssistantSettings() {
     try {
@@ -79,6 +106,7 @@ class PRDC_JSLAB_SETTINGS {
 
   /**
    * Invokes the host settings handler when available.
+   * @returns {*}
    */
   _getAssistantSettings() {
     try {
@@ -92,6 +120,8 @@ class PRDC_JSLAB_SETTINGS {
 
   /**
    * Saves or clears the token through the host credential adapter.
+   * @param {*} settings
+   * @returns {*}
    */
   _setAssistantSettings(settings) {
     try {

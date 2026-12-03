@@ -10,6 +10,7 @@ const parser = require('@babel/parser');
  * Reads remote descriptors without transferring user objects or invoking getters.
  */
 class PRDC_JSLAB_DEBUGGER_INSPECTOR {
+
   /**
    * Initializes the debugger inspector instance.
    * @param {*} host Host.
@@ -21,6 +22,7 @@ class PRDC_JSLAB_DEBUGGER_INSPECTOR {
   /**
    * Handles preview.
    * @param {*} value Value.
+   * @returns {*}
    */
   preview(value) {
     if(!value) {
@@ -38,6 +40,7 @@ class PRDC_JSLAB_DEBUGGER_INSPECTOR {
   /**
    * Handles rows.
    * @param {*} variables Variables.
+   * @returns {*}
    */
   rows(variables) {
     return (variables || []).map(item => [item.name, item.type || item.value?.type || '',
@@ -46,6 +49,10 @@ class PRDC_JSLAB_DEBUGGER_INSPECTOR {
 
   /**
    * Rejects stale asynchronous responses after frame selection, stepping or resume.
+   * @param {string} method
+   * @param {*} args
+   * @param {*} token
+   * @returns {Promise<*>}
    */
   async request(method, args, token) {
     this.check(token);
@@ -60,6 +67,7 @@ class PRDC_JSLAB_DEBUGGER_INSPECTOR {
   /**
    * Checks.
    * @param {*} token Token.
+   * @returns {void}
    */
   check(token) {
     if(!token || token !== this.host.token()) {
@@ -69,6 +77,9 @@ class PRDC_JSLAB_DEBUGGER_INSPECTOR {
 
   /**
    * Reuses the normal inspector model, with bounded descriptor rows and explicit edits.
+   * @param {*} variable
+   * @param {Object} [options] Options for the operation.
+   * @returns {Promise<*>}
    */
   async inspect(variable, options = {}) {
     if(!options || typeof options !== 'object' || Array.isArray(options)) {
@@ -120,6 +131,8 @@ class PRDC_JSLAB_DEBUGGER_INSPECTOR {
 
   /**
    * Parses only the application's generated inspector commands; never evaluates arguments.
+   * @param {*} command
+   * @returns {Promise<boolean>}
    */
   async handle(command) {
     let program;

@@ -25,6 +25,7 @@ class PRDC_JSLAB_WIN_ASSISTANT {
 
   /**
    * Initializes window state, controls and host events after the document loads.
+   * @returns {void}
    */
   onReady() {
     const { host, fs, path, store } = this.platform;
@@ -129,6 +130,8 @@ class PRDC_JSLAB_WIN_ASSISTANT {
 
   /**
    * Updates timestamp visibility and its persisted toolbar state.
+   * @param {*} state
+   * @returns {void}
    */
   setTimestamp(state) {
     var obj = this;
@@ -143,6 +146,8 @@ class PRDC_JSLAB_WIN_ASSISTANT {
 
   /**
    * Updates automatic scrolling and its persisted toolbar state.
+   * @param {*} state
+   * @returns {void}
    */
   setAutoscroll(state) {
     var obj = this;
@@ -156,6 +161,10 @@ class PRDC_JSLAB_WIN_ASSISTANT {
 
   /**
    * Appends an accessible, timestamped message and follows automatic scrolling.
+   * @param {*} role
+   * @param {string} text
+   * @param {*} class_name
+   * @returns {*}
    */
   appendMessage(role, text, class_name) {
     var obj = this;
@@ -181,6 +190,8 @@ class PRDC_JSLAB_WIN_ASSISTANT {
 
   /**
    * Updates input and action controls while a request is running.
+   * @param {*} state
+   * @returns {void}
    */
   setBusy(state) {
     var obj = this;
@@ -195,6 +206,8 @@ class PRDC_JSLAB_WIN_ASSISTANT {
 
   /**
    * Converts host invocation errors to concise, localized chat messages.
+   * @param {*} error
+   * @returns {*}
    */
   getErrorMessage(error) {
     var text = String(error && error.message ? error.message : error || '');
@@ -207,6 +220,7 @@ class PRDC_JSLAB_WIN_ASSISTANT {
 
   /**
    * Sends the current prompt and displays its reply or a localized error.
+   * @returns {Promise<void>}
    */
   async sendMessage() {
     const { host } = this.platform;
@@ -265,6 +279,7 @@ class PRDC_JSLAB_ASSISTANT {
 
   /**
    * Returns whether the host has an API key available.
+   * @returns {*}
    */
   hasApiKey() {
     return this.storage.hasSecret(this._api_key_name);
@@ -272,6 +287,8 @@ class PRDC_JSLAB_ASSISTANT {
 
   /**
    * Validates a new API key and delegates storage to the host.
+   * @param {*} token
+   * @returns {boolean}
    */
   setApiKey(token) {
     token = String(token || '').trim();
@@ -284,6 +301,7 @@ class PRDC_JSLAB_ASSISTANT {
 
   /**
    * Removes the stored API key.
+   * @returns {boolean}
    */
   clearApiKey() {
     this.storage.deleteSecret(this._api_key_name);
@@ -293,6 +311,7 @@ class PRDC_JSLAB_ASSISTANT {
 
   /**
    * Obtains the API key from the host for one provider request.
+   * @returns {*}
    */
   _getApiKey() {
     var token = this.storage.getSecret(this._api_key_name);
@@ -304,6 +323,7 @@ class PRDC_JSLAB_ASSISTANT {
 
   /**
    * Starts a new API conversation.
+   * @returns {void}
    */
   resetConversation() {
     this.previous_response_id = null;
@@ -312,6 +332,7 @@ class PRDC_JSLAB_ASSISTANT {
 
   /**
    * Cancels the active HTTP request.
+   * @returns {void}
    */
   cancel() {
     if(this.abort_controller) {
@@ -322,6 +343,7 @@ class PRDC_JSLAB_ASSISTANT {
 
   /**
    * Returns the tools exposed to the model.
+   * @returns {Array}
    */
   _tools() {
     return [
@@ -363,6 +385,8 @@ class PRDC_JSLAB_ASSISTANT {
 
   /**
    * Extracts visible text from a Responses API response.
+   * @param {*} response
+   * @returns {*}
    */
   _outputText(response) {
     if(typeof response.output_text == 'string') {
@@ -384,6 +408,8 @@ class PRDC_JSLAB_ASSISTANT {
 
   /**
    * Executes one declared model tool.
+   * @param {*} call
+   * @returns {Promise<*>}
    */
   async _executeTool(call) {
     var args;
@@ -401,6 +427,9 @@ class PRDC_JSLAB_ASSISTANT {
 
   /**
    * Sends one JSON request to the Responses API.
+   * @param {*} token
+   * @param {*} body
+   * @returns {Promise<*>}
    */
   async _request(token, body) {
     var response = await this.fetch('https://api.openai.com/v1/responses', {
@@ -476,6 +505,8 @@ class PRDC_JSLAB_ASSISTANT {
 
   /**
  * Returns the bounded main-window context exposed to Assistant tools.
+ * @param {*} controller
+ * @returns {Object}
  */
   static mainContext(controller) {
     return { current_path: controller.folder_navigation.current_path,
@@ -485,6 +516,8 @@ class PRDC_JSLAB_ASSISTANT {
 
   /**
  * Returns the bounded active-document context exposed to Assistant tools.
+ * @param {*} controller
+ * @returns {(null|Object)}
  */
   static editorContext(controller) {
     const manager = controller.script_manager;
@@ -498,6 +531,9 @@ class PRDC_JSLAB_ASSISTANT {
 
   /**
  * Replaces the active selection after the host obtains user approval.
+ * @param {*} controller
+ * @param {string} text
+ * @returns {void}
  */
   static replaceSelection(controller, text) {
     const manager = controller.script_manager;

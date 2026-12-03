@@ -61,15 +61,22 @@ if(globalThis.gui_browser) {
       await controller.select('images/example.pdf');
       const pdf_pages = controller.asset_pdf.count;
       await controller.select('sections/part.tex');
+      const released_asset = controller.asset_pdf.count === 0;
       controller.code.setValue('Saved browser source');
       await controller.save();
       controller.code.setValue('Unsaved browser source');
+      const frame = win.iframe;
+      const release = frame.contentWindow.__JSLAB_RENDERER_CLOSE__;
+      frame.contentWindow.__JSLAB_RENDERER_CLOSE__ = () => {
+        release();
+        globalThis.latex_preview_released = frame.isConnected && controller.pdf.closed && controller.asset_pdf.closed;
+      };
       jslab_web.window_manager.close(win.id);
-      return { transcript, pdf_pages, source: jslab_web.fs.readTextFileSync('/workspace/latex-check/sections/part.tex'),
+      return { transcript, pdf_pages, released_asset, source: jslab_web.fs.readTextFileSync('/workspace/latex-check/sections/part.tex'),
         saved, rejected, main: reopened.main, sizes: settings.panels[panel], history: settings.search_history,
         preferences: settings.preferences };
     });
-    assert.deepEqual(state, { transcript: 'Browser transcript', pdf_pages: 1, source: 'Saved browser source',
+    assert.deepEqual(state, { transcript: 'Browser transcript', pdf_pages: 1, released_asset: true, source: 'Saved browser source',
       saved: true, rejected: false, main: 'sections/part.tex', sizes: [40, 60], history: ['figure'],
       preferences: { engine: 'pdflatex', draft: false, reuse: false, halt: false, wrap: true } });
     await gui_browser.waitFor(() => {
@@ -78,6 +85,7 @@ if(globalThis.gui_browser) {
     }, 'unsaved close confirmation');
     await gui_browser.click('#close-dialog-discard', editor_frame);
     await gui_browser.waitFor(() => !jslab_web.window_manager.windows.has('latex-editor-window'), 'LaTeX editor closed');
+    assert.equal(await gui_browser.evaluate(() => globalThis.latex_preview_released), true);
   }, { tags: ['gui', 'web', 'integration'], timeout_ms: 20000 });
 
   tests.add('Web LaTeX Editor owns the compile shortcut and keeps diagnostics out of the Command Window', async function(assert) {

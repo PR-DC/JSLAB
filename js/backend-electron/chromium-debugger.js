@@ -17,6 +17,7 @@ const { isInternalDebugFrame } = require('../other-shared/debugger-frames');
  * The renderer owns resource cleanup; this controller owns execution completion.
  */
 class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
+
   /**
    * Initializes the debugger instance.
    * @param {Object} contents Sandbox webContents.
@@ -29,6 +30,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
     this.execution_id = null;
     this.object_handles = new Set();
     this.sources = new Map();
+    this.source_registrations = new Map();
     this.workers = new Map();
     this.async_stack = [];
     this.object_targets = new Map();
@@ -57,6 +59,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Attaches before user code can start.
+   * @returns {Promise<void>}
    */
   async attach() {
     if(this.closed) {
@@ -105,6 +108,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Handles begin.
    * @param {string} id Execution identity supplied by the sandbox.
+   * @returns {void}
    */
   begin(id) {
     if(!['idle', 'starting'].includes(this.state)) {
@@ -117,6 +121,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Reserves the sandbox before delivering an evaluation over ordinary IPC.
+   * @returns {void}
    */
   reserve() {
     if(this.state !== 'idle') {
@@ -129,6 +134,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Handles finish.
    * @param {string} id Completed execution identity.
+   * @returns {void}
    */
   finish(id) {
     if(id !== this.execution_id || this.state === 'stopping') {
@@ -143,6 +149,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Requests a pause without requiring an application checkpoint.
+   * @returns {Promise<*>}
    */
   async pause() {
     await this.ready;
@@ -158,6 +165,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Handles resume.
    * @param {string} [action='continue'] Continue, stepInto, stepOver or stepOut.
+   * @returns {Promise<*>}
    */
   async resume(action = 'continue') {
     const methods = { continue: 'Debugger.resume', stepInto: 'Debugger.stepInto',
@@ -210,6 +218,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
    * @param {string} expression Expression, optionally allowing explicit mutations.
    * @param {number} [frame_index=0] Selected call frame.
    * @param {boolean} [allow_side_effects=false] Permit deliberate debug commands.
+   * @returns {Promise<Object>}
    */
   async evaluate(expression, frame_index, allow_side_effects = false) {
     this._requirePaused();
@@ -239,13 +248,34 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Registers original source mappings before the renderer evaluates the script.
    * @param {Object} source Generated URL, original path and source map.
+   * @returns {Promise<void>}
    */
   async registerSource(source) {
     await this.ready;
-    if(this.sources.has(source.url)) {
+    if(this.closed) return;
+    const pending = this.source_registrations.get(source.url);
+    if(pending) return pending;
+    if(this.sources.has(source.url)) return;
+    const registration = this._registerSource(source);
+    this.source_registrations.set(source.url, registration);
+    try {
+      await registration;
+    } finally {
+      this.source_registrations.delete(source.url);
+    }
+  }
+
+  /**
+   * Creates a source map and binds its breakpoints while the sandbox is live.
+   * @param {Object} source Generated URL, original path and source map.
+   * @returns {Promise<void>}
+   */
+  async _registerSource(source) {
+    const consumer = await new SourceMapConsumer(source.map);
+    if(this.closed) {
+      consumer.destroy();
       return;
     }
-    const consumer = await new SourceMapConsumer(source.map);
     this.sources.set(source.url, { path: source.path, consumer: consumer, catches: source.catches || [] });
     for(const breakpoint of this.breakpoints.values()) {
       if(breakpoint.path === source.path) {
@@ -258,6 +288,9 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
    * Updates the breakpoint.
    * @param {string} path Original .jsl path.
    * @param {number} line One-based line.
+   * @param {string} [condition]
+   * @param {boolean} [enabled]
+   * @returns {Promise<Object>}
    */
   async setBreakpoint(path, line, condition = '', enabled = true) {
     await this.ready;
@@ -281,6 +314,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Handles remove breakpoint.
    * @param {string} id Logical breakpoint ID.
+   * @returns {Promise<Object>}
    */
   async removeBreakpoint(id) {
     if(!this.breakpoints.has(id) && typeof id === 'string') {
@@ -303,6 +337,8 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Resolves console script names using the persistent workspace's search paths.
+   * @param {*} request
+   * @returns {Promise<*>}
    */
   async resolveSourcePath(request) {
     if(path.isAbsolute(request)) {
@@ -325,6 +361,8 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Configures exception stops; uncaught means uncaught by user code.
+   * @param {*} state
+   * @returns {Promise<*>}
    */
   async setExceptionPause(state) {
     this._validateExceptionPause(state);
@@ -342,6 +380,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Clears configured breakpoints, optionally including exception stops.
+   * @returns {Promise<*>}
    */
   async clearBreakpoints() {
     for(const id of Array.from(this.breakpoints.keys())) {
@@ -353,6 +392,8 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Selects a paused worker or the main sandbox for frame inspection/stepping.
+   * @param {*} [session_id]
+   * @returns {*}
    */
   selectTarget(session_id = null) {
     const worker = session_id && this.workers.get(session_id);
@@ -371,6 +412,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Handles settings changed.
    * @private
+   * @returns {void}
    */
   _settingsChanged() {
     const settings = this.settings();
@@ -396,6 +438,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Handles interrupt.
    * @private
+   * @returns {Promise<*>}
    */
   async _interrupt() {
     await this.ready;
@@ -406,15 +449,19 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
     try {
       let wake;
       if(!was_paused) {
-        // Pause before invalidation so an awaiting script cannot start between
-        // termination and cleanup. The wake script also covers an idle target.
+        // Arm the pause before running a breakable statement in an idle target.
+        // Otherwise the wake can finish before Chromium installs the pause.
         let timer;
+        let request;
         const paused = new Promise((resolve, reject) => {
-          this.stop_pause = { resolve: resolve, reject: reject };
+          request = this.stop_pause = { resolve, reject };
           timer = setTimeout(() => reject(new Error('Sandbox did not pause for interruption; a native operation may be blocking.')), 5000);
         });
-        this._command('Debugger.pause').catch(error => this.stop_pause?.reject(error));
-        wake = this._command('Runtime.evaluate', { expression: 'void 0' }).catch(() => {});
+        wake = this._command('Debugger.pause').then(() => {
+          if(this.stop_pause === request && !this.main_paused) {
+            return this._command('Runtime.evaluate', { expression: 'debugger;' }).catch(() => {});
+          }
+        }, request.reject);
         try {
           await paused;
         } finally {
@@ -477,6 +524,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Releases mappings when the sandbox is replaced.
+   * @returns {void}
    */
   dispose() {
     if(this.closed) {
@@ -487,6 +535,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
       source.consumer.destroy();
     }
     this.sources.clear();
+    this.source_registrations.clear();
     this.frames = [];
     this.object_handles.clear();
     this.workers.clear();
@@ -497,9 +546,12 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Handles bind breakpoint.
    * @private
+   * @param {*} breakpoint
+   * @param {string} url
+   * @returns {Promise<void>}
    */
   async _bindBreakpoint(breakpoint, url) {
-    if(breakpoint.enabled === false) {
+    if(this.closed || breakpoint.enabled === false) {
       return;
     }
     const source = this.sources.get(url);
@@ -511,12 +563,16 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
     const result = await this._command('Debugger.setBreakpointByUrl', {
       url: url, lineNumber: position.line - 1, columnNumber: 0, condition: breakpoint.condition || ''
     });
-    breakpoint.bindings.push(result.breakpointId);
+    if(!this.closed) breakpoint.bindings.push(result.breakpointId);
   }
 
   /**
    * Handles message.
    * @private
+   * @param {string} method
+   * @param {*} params
+   * @param {*} session_id
+   * @returns {Promise<void>}
    */
   async _message(method, params, session_id) {
     if(this.closed) {
@@ -658,6 +714,9 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Captures bounded historical async ancestry separately from inspectable live scopes.
+   * @param {*} params
+   * @param {*} target
+   * @returns {Promise<*>}
    */
   async _asyncStack(params, target) {
     const history = [];
@@ -697,6 +756,10 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Applies a native V8 live edit; rejected edits leave the executable source unchanged.
+   * @param {*} request
+   * @param {*} code
+   * @param {Object} [options] Options for the operation.
+   * @returns {Promise<Object>}
    */
   async updateScript(request, code, options = {}) {
     this._requirePaused();
@@ -716,7 +779,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
       throw Error('The script has not been compiled yet.');
     }
     const expression = '(() => { const j = globalThis.__jsl_internal__; const old = j.current_script; j.current_script = ' + JSON.stringify(request) +
-      '; try { return { success: true, value: j.inter.eval.rewriteCode(' + JSON.stringify(code) + ') }; } catch(error) { return { success: false, error: error.message }; } finally { j.current_script = old; } })()';
+      '; try { return { success: true, value: j.inter.eval.rewriteCode(' + JSON.stringify(code) + ', false) }; } catch(error) { return { success: false, error: error.message }; } finally { j.current_script = old; } })()';
     const transformed = await this._command('Runtime.evaluate', { expression, returnByValue: true, silent: true });
     const reply = transformed.result?.value;
     if(!reply?.success) {
@@ -733,10 +796,15 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
       return { applied: false, status: 'Validated' };
     }
     const consumer = await new SourceMapConsumer(rewritten.debug_source.map);
+    if(this.closed) {
+      consumer.destroy();
+      throw Error('Sandbox is closed.');
+    }
     this.sources.get(url).consumer.destroy();
     this.sources.set(url, { path: request, consumer, catches: rewritten.debug_source.catches || [] });
     await this._command('Runtime.evaluate', { expression: 'globalThis.__jsl_internal__.inter.eval.debug_sources.set(' +
       JSON.stringify(url) + ', ' + JSON.stringify({ path: request, map: rewritten.debug_source.map }) + ')', silent: true });
+    if(this.closed) throw Error('Sandbox is closed.');
     if(result.callFrames?.length) {
       this.main_frames = this.frames = this._mapFrames(result.callFrames);
     }
@@ -747,6 +815,8 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Explicitly restarts a selected frame; preceding side effects may execute again.
+   * @param {number} [index]
+   * @returns {Promise<Object>}
    */
   async restartFrame(index = 0) {
     this._requirePaused();
@@ -759,6 +829,9 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Resolves Electron's first-line CommonJS wrapper prefix from compiled source.
+   * @param {Array} [frames]
+   * @param {*} target
+   * @returns {Promise<void>}
    */
   async _prepareFrames(frames = [], target) {
     for(const frame of frames) {
@@ -815,6 +888,8 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Maps an ordinary module error's first-line column using its actual compiled script.
+   * @param {*} frame
+   * @returns {Promise<*>}
    */
   async originalModulePosition(frame) {
     if(frame.line !== 1 || !path.isAbsolute(frame.path || '')) {
@@ -853,6 +928,9 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Maps main/worker scopes and remembers the inspector target owning each handle.
+   * @param {Array} [frames]
+   * @param {*} target
+   * @returns {*}
    */
   _mapFrames(frames = [], target) {
     return frames.map(frame => {
@@ -887,6 +965,8 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Reads catch ranges for ordinary CommonJS modules that do not need rewriting.
+   * @param {string} url
+   * @returns {*}
    */
   _moduleCatchRanges(url) {
     if(!path.isAbsolute(url) || /[\\/](?:node_modules|js[\\/]sandbox)[\\/]/.test(url)) {
@@ -942,6 +1022,10 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Handles command.
    * @private
+   * @param {string} method
+   * @param {Object} [params]
+   * @param {*} session_id
+   * @returns {*}
    */
   _command(method, params = {}, session_id) {
     if(this.closed) {
@@ -954,6 +1038,9 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Handles preview.
    * @private
+   * @param {*} value
+   * @param {*} target
+   * @returns {(void|Object)}
    */
   _preview(value, target) {
     if(!value) {
@@ -972,6 +1059,8 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Handles publish.
    * @private
+   * @param {Object} [extra]
+   * @returns {void}
    */
   _publish(extra = {}) {
     if(this.callbacks.state) {
@@ -982,6 +1071,8 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Handles error.
    * @private
+   * @param {*} error
+   * @returns {void}
    */
   _error(error) {
     if(this.callbacks.error) {
@@ -991,6 +1082,8 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
    * Normalizes Chromium file URLs to the paths used by V8 error stacks.
+   * @param {string} [url]
+   * @returns {*}
    */
   static _normalizeScriptURL(url = '') {
     try {

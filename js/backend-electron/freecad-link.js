@@ -5,6 +5,9 @@
  * info@pr-dc.com
  */
 
+const { setTimeout, clearTimeout } = require('node:timers');
+const { setTimeout: wait } = require('node:timers/promises');
+
 /**
  * Class for JSLAB FreeCADLink.
  */
@@ -16,73 +19,89 @@ class PRDC_JSLAB_FREECAD_LINK {
    */
   constructor(jsl) {
     this.jsl = jsl;
+    this.loaded = false;
   }
 
   /**
    * Starts the FreeCAD application and establishes a TCP connection for remote procedure calls.
    * Attempts to start FreeCAD if it's not running and connects to its TCP server.
-   * @param {string} exe - The executable path of FreeCAD.
-   * @param {Object} options - Configuration options such as port and host.
+   * @param {string} [exe] The local FreeCAD executable to start if needed.
+   * @param {Object} [options] Connection and timeout options.
+   * @returns {Promise<void>}
    */
-  async start(exe, options) {
+  async start(exe, options = {}) {
+    this._disconnect(this._session);
     this.exe = exe;
-
-    this.port = 11077;
-    this.host = 'localhost';
-    this.timeout = 3000; // [ms]
-    this.script_timeout = 30000; // [ms]
-    this.startup_timeout = 10000; // [ms]
-
-    this.loaded = false;
-
-    if(options.hasOwnProperty('port')) {
-      this.port = options.port;
-    }
-    if(options.hasOwnProperty('host')) {
-      this.host = options.host;
-    }
-    if(options.hasOwnProperty('timeout')) {
-      this.timeout = options.timeout;
-    }
-    if(options.hasOwnProperty('script_timeout')) {
-      this.script_timeout = options.script_timeout;
-    }
-    if(options.hasOwnProperty('startup_timeout')) {
-      this.startup_timeout = options.startup_timeout;
-    }
-
-    var [flag, pids] = this.jsl.inter.system.isProgramRunning('FreeCAD.exe');
-    if(flag) {
-      this.loaded = true;
-      this.jsl.inter.env.disp('@FreeCADLink: ' + this.jsl.inter.lang.string(179));
-      await this.findServer();
-    } else {
-      this.jsl.inter.system.exec('"' + this.exe + '" --single-instance');
-      var [flag, pids] = this.jsl.inter.system.isProgramRunning('FreeCAD.exe');
-      if(flag) {
-        this.loaded = true;
-        await this.findServer();
-      } else {
-        this.jsl.inter.env.disp('@FreeCADLink: ' + this.jsl.inter.lang.string(180));
+    this.port = options?.port ?? 11077;
+    this.host = options?.host ?? 'localhost';
+    this.timeout = options?.timeout ?? 3000;
+    this.script_timeout = options?.script_timeout ?? 30000;
+    this.startup_timeout = options?.startup_timeout ?? 10000;
+    const deadline = performance.now() + Number(this.startup_timeout);
+    const session = this._session = { controller: new AbortController(), requests: new Set() };
+    session.unregister = this.jsl.addForCleanup(session, () => this._disconnect(session));
+    const { env, lang, system } = this.jsl.inter;
+    const failed = () => {
+      if(this._session === session && !this.loaded) {
+        env.disp('@FreeCADLink: ' + lang.string(180));
+        this._disconnect(session);
       }
+    };
+    let child;
+    try {
+      const reply = await this._request(session, 'PING|', Math.min(1000, deadline - performance.now()));
+      if(this._session !== session) return;
+      if(reply) {
+        this.loaded = true;
+        env.disp('@FreeCADLink: ' + lang.string(179));
+        return;
+      }
+      const local = ['localhost', '127.0.0.1', '::1'].includes(String(this.host).toLowerCase());
+      if(exe && local && performance.now() < deadline &&
+        (process.platform !== 'win32' || !system.isProgramRunning('FreeCAD.exe')[0])) {
+        try {
+          child = env.spawn(exe, ['--single-instance'], { cwd: this.jsl.current_path, windowsHide: true, stdio: 'ignore' });
+          child.once('error', failed);
+        } catch {
+          failed();
+          return;
+        }
+      }
+      await this.findServer(deadline);
+    } finally {
+      child?.removeListener('error', failed);
+      if(!this.loaded) this._disconnect(session);
     }
   }
 
   /**
    * Attempts to locate the FreeCAD TCP server within the network, respecting the startup timeout.
    * Checks if the TCP server is reachable by sending a 'PING' command.
+   * @param {number} [deadline] Monotonic timestamp at which to stop probing.
+   * @returns {Promise<void>}
    */
-  async findServer() {
-    var t = this.jsl.inter.tic();
-    while(true) {
-      if(await this.send('PING|', 1000)) {
-        break;
-      } else if(this.jsl.inter.toc(t) > this.startup_timeout / 1000) {
-        this.loaded = false;
-        this.jsl.inter.env.disp('@FreeCADLink: ' + this.jsl.inter.lang.string(181));
-        break;
+  async findServer(deadline = performance.now() + Number(this.startup_timeout)) {
+    const session = this._session;
+    if(!session) return;
+    const signal = session.controller.signal;
+    while(!signal.aborted && performance.now() < deadline) {
+      const response = await this._request(session, 'PING|', Math.min(1000, deadline - performance.now()));
+      if(signal.aborted) return;
+      if(response) {
+        this.loaded = true;
+        this.jsl.inter.env.disp('@FreeCADLink: ' + this.jsl.inter.lang.string(179));
+        return;
       }
-      await this.jsl.inter.waitSeconds(0.5);
+      try {
+        await wait(Math.max(0, Math.min(500, deadline - performance.now())), undefined, { signal });
+      } catch(error) {
+        if(signal.aborted) return;
+        throw error;
+      }
+    }
+    if(this._session === session) {
+      this.jsl.inter.env.disp('@FreeCADLink: ' + this.jsl.inter.lang.string(181));
+      this._disconnect(session);
     }
   }
 
@@ -90,61 +109,91 @@ class PRDC_JSLAB_FREECAD_LINK {
    * Sends a message to the FreeCAD TCP server and waits for a response.
    * Manages the TCP communication by ensuring message integrity and handling timeouts.
    * @param {string} message - The message to send.
-   * @param {number} timeout - Timeout in milliseconds to wait for a response.
-   * @returns {Buffer|boolean} - The response from the server or false if the request times out.
+   * @param {number} [timeout] Timeout in milliseconds.
+   * @returns {Promise<string|false>} The complete response, or false when the request cannot complete.
    */
-  async send(message, timeout) {
-    var obj = this;
-    var buf_in = [];
-    var N_in;
-    var got_header = false;
+  async send(message, timeout = this.timeout) {
+    if(!this.loaded) return false;
+    return this._request(this._session, message, timeout);
+  }
 
-    if(this.jsl.inter.format.isUndefined(timeout)) {
-      timeout = this.timeout;
-    }
-    if(this.loaded) {
-      var t = this.jsl.inter.tic();
+  /**
+   * Sends one length-prefixed UTF-8 request on its own TCP connection.
+   * @param {Object} session Session to which the request belongs.
+   * @param {string} message Message content.
+   * @param {number} timeout Milliseconds to receive the complete response.
+   * @returns {Promise<string|false>} A complete frame or a failed request.
+   */
+  async _request(session, message, timeout) {
+    const delay = Number(timeout);
+    if(!session || session !== this._session || !Number.isFinite(delay) || delay <= 0) return false;
+    const payload = Buffer.from(message, 'utf8');
+    if(payload.length > 65535) return false;
+    const frame = Buffer.alloc(2 + payload.length);
+    frame.writeUInt16BE(payload.length);
+    payload.copy(frame, 2);
 
-      this.tcp_com = this.jsl.inter.networking.tcp(this.host, this.port, function() {
-        var length = message.length;
-        var buf_out = Buffer.alloc(2 + length);
-        buf_out.writeUInt16BE(length, 0);
-        buf_out.write(message, 2, 'utf8');
-        obj.tcp_com.write(buf_out);
-      });
-      while(true) {
-        await this.jsl.inter.waitMSeconds(1);
-        if(this.jsl.inter.toc(t) < timeout / 1000) {
-          if(!got_header && this.tcp_com.availableBytes() > 2) {
-            got_header = true;
-            var data = this.tcp_com.read();
-            var header = data.splice(0, 2);
-            N_in = (header[0] << 8) | header[1];
-            buf_in.push(...data);
-            if(buf_in.length == N_in) {
-              break;
-            }
-          } else if(got_header && this.tcp_com.availableBytes() > 0) {
-            var data = this.tcp_com.read();
-            if(data.length) {
-              buf_in.push(...data);
-              if(buf_in.length >= N_in) {
-                buf_in = buf_in.slice(0, N_in);
-                break;
-              }
-            }
+    const NativePromise = this.jsl._Promise || Promise;
+    return new NativePromise(resolve => {
+      let socket, response;
+      const header = Buffer.alloc(2);
+      let header_size = 0, received = 0;
+      const finish = result => {
+        if(!session.requests.delete(finish)) return;
+        clearTimeout(timer);
+        try {
+          if(socket) {
+            socket.com.removeListener('close', failed);
+            socket.com.removeListener('end', failed);
+            socket.close();
           }
-        } else {
-          break;
+        } catch {
+          result = false;
         }
+        resolve(result);
+      };
+      const failed = () => finish(false);
+      session.requests.add(finish);
+      const timer = setTimeout(failed, Math.min(delay, 2147483647));
+      try {
+        socket = this.jsl.inter.networking.tcp(this.host, this.port, () => {
+          if(session.requests.has(finish)) {
+            try { socket.write(frame); } catch { failed(); }
+          }
+        });
+        socket.setOnError(failed);
+        socket.com.once('close', failed);
+        socket.com.once('end', failed);
+        socket.setOnData(chunk => {
+          if(!session.requests.has(finish)) return;
+          let offset = 0;
+          if(!response) {
+            offset = chunk.copy(header, header_size);
+            header_size += offset;
+            if(header_size < 2) return;
+            response = Buffer.alloc(header.readUInt16BE());
+          }
+          received += chunk.copy(response, received, offset);
+          if(received === response.length) finish(response.toString());
+        });
+      } catch {
+        failed();
       }
+    });
+  }
 
-      this.tcp_com.close();
-      if(buf_in.length) {
-        return Buffer.from(buf_in).toString();
-      }
-    }
-    return false;
+  /**
+   * Retires startup and all requests belonging to the current link.
+   * @param {Object} [session] The session to retire.
+   * @returns {void}
+   */
+  _disconnect(session) {
+    if(!session || this._session !== session) return;
+    this._session = undefined;
+    this.loaded = false;
+    session.controller.abort();
+    session.unregister();
+    for(const finish of session.requests) finish(false);
   }
 
   /**
@@ -154,6 +203,7 @@ class PRDC_JSLAB_FREECAD_LINK {
    * @returns {Array} - An array of parsed message components.
    */
   inputParser(message) {
+    if(message === false) return [];
     var params = [];
     var str = message.toString();
 
@@ -170,6 +220,7 @@ class PRDC_JSLAB_FREECAD_LINK {
    * Displays a message from FreeCAD in the JSLAB interface.
    * Parses and displays messages specifically tagged as 'MSG' from FreeCAD.
    * @param {string} message - The message received from FreeCAD.
+   * @returns {void}
    */
   showMessage(message) {
     var params = this.inputParser(message);
@@ -181,11 +232,16 @@ class PRDC_JSLAB_FREECAD_LINK {
   /**
    * Closes the FreeCAD application gracefully.
    * Sends a quit command and handles the termination of the TCP connection.
+   * @returns {Promise<*>}
    */
   async quit() {
     if(this.loaded) {
-      var response = await this.send('CMD|QUIT', 1000);
-      return this.inputParser(response);
+      const session = this._session;
+      try {
+        return this.inputParser(await this.send('CMD|QUIT', 1000));
+      } finally {
+        this._disconnect(session);
+      }
     } else {
       this.jsl.inter.env.disp('@FreeCADLink: ' + this.jsl.inter.lang.string(182));
     }
@@ -197,6 +253,7 @@ class PRDC_JSLAB_FREECAD_LINK {
    * Sends a command to open a file and handles responses to confirm file access.
    * @param {string} filePath - The path to the file to be opened.
    * @param {number} timeout - Timeout in milliseconds to wait for a response.
+   * @returns {Promise<*>}
    */
   async open(filePath, timeout) {
     if(this.loaded) {
@@ -217,6 +274,7 @@ class PRDC_JSLAB_FREECAD_LINK {
    * Sends an import command and handles responses to confirm the import operation.
    * @param {string} filePath - The path of the file to be imported.
    * @param {number} timeout - Timeout in milliseconds to wait for a response.
+   * @returns {Promise<*>}
    */
   async importFile(filePath, timeout) {
     if(this.loaded) {
@@ -237,6 +295,7 @@ class PRDC_JSLAB_FREECAD_LINK {
    * Sends a command to create a new document and handles the document creation response.
    * @param {string} filename - Optional filename for the new document.
    * @param {number} timeout - Timeout in milliseconds to wait for a response.
+   * @returns {Promise<*>}
    */
   async newDocument(filename, timeout) {
     if(this.loaded) {
@@ -261,6 +320,7 @@ class PRDC_JSLAB_FREECAD_LINK {
    * Saves the current document in FreeCAD.
    * Sends a save command and handles responses to confirm the save operation.
    * @param {number} timeout - Timeout in milliseconds to wait for a response.
+   * @returns {Promise<*>}
    */
   async save(timeout) {
     if(this.loaded) {
@@ -277,6 +337,7 @@ class PRDC_JSLAB_FREECAD_LINK {
    * Sends a save as command and handles responses to confirm the operation.
    * @param {string} filePath - The new file path for the document.
    * @param {number} timeout - Timeout in milliseconds to wait for a response.
+   * @returns {Promise<*>}
    */
   async saveAs(filePath, timeout) {
     if(this.loaded) {
@@ -292,6 +353,7 @@ class PRDC_JSLAB_FREECAD_LINK {
    * Closes the current document in FreeCAD.
    * Sends a close command and handles responses to confirm the document closure.
    * @param {number} timeout - Timeout in milliseconds to wait for a response.
+   * @returns {Promise<*>}
    */
   async close(timeout) {
     if(this.loaded) {
@@ -308,6 +370,7 @@ class PRDC_JSLAB_FREECAD_LINK {
    * Sends an evaluate command with the specified command string.
    * @param {string} command - The command to be evaluated in FreeCAD.
    * @param {number} timeout - Timeout in milliseconds to wait for a response.
+   * @returns {Promise<*>}
    */
   async evaluate(command, timeout) {
     if(this.loaded) {
@@ -325,6 +388,7 @@ class PRDC_JSLAB_FREECAD_LINK {
    * @param {string} script - The script to run.
    * @param {string|array} param - Parameters to pass to the script.
    * @param {number} timeout - Timeout in milliseconds to wait for a response.
+   * @returns {Promise<*>}
    */
   async callScript(script, param, timeout) {
     if(this.loaded) {
@@ -348,6 +412,7 @@ class PRDC_JSLAB_FREECAD_LINK {
    * Retrieves the area of the selected object in FreeCAD.
    * Sends a measure area command and parses the response to extract the area value.
    * @param {number} timeout - Timeout in milliseconds to wait for a response.
+   * @returns {Promise<*>}
    */
   async getArea(timeout) {
     if(this.loaded) {
@@ -368,6 +433,7 @@ class PRDC_JSLAB_FREECAD_LINK {
    * Retrieves the volume of the selected object in FreeCAD.
    * Sends a measure volume command and parses the response to extract the volume value.
    * @param {number} timeout - Timeout in milliseconds to wait for a response.
+   * @returns {Promise<*>}
    */
   async getVolume(timeout) {
     if(this.loaded) {

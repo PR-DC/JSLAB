@@ -6,7 +6,7 @@
  */
 const { PRDC_JSLAB_TEST, PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 const { PRDC_JSLAB_GUI_TESTER } = require('../../dev/gui-test-lifecycle');
-const { webTestWithCommandErrors } = require('./browser-test-utils');
+const { webTest, webTestWithCommandErrors } = require('./browser-test-utils');
 var tests = new PRDC_JSLAB_TESTS();
 exports.MODULE_TESTS = tests;
 if(!global.gui_browser) {
@@ -55,6 +55,41 @@ webTestWithCommandErrors(tests, 'normal browser primitive and async errors have 
   }
   GUI.eq((await GUI.app.sandbox_api.evaluate('2 + 3')).value, 5);
   return true;
+});
+
+webTest(tests, 'browser module reloads reuse source maps and preserve locations for edited versions', async function() {
+  const app = GUI.app;
+  const path = '/workspace/source-map-reload-fixture.js';
+  const source = 'module.exports = () => {\n  return null.fixture;\n};';
+  const request = JSON.stringify(path);
+  app.fs.writeTextFileSync(path, source);
+  try {
+    const reloaded = await app.sandbox_api.evaluate(`
+      var source_map_fixture_first = require(${request});
+      for(let i = 0; i < 20; i++) {
+        unrequire(${request});
+        require(${request});
+      }
+      [...jsl.inter.eval.debug_sources.values()].filter(source => source.path === ${request}).length;
+    `);
+    GUI.eq(reloaded.value, 1);
+
+    app.fs.writeTextFileSync(path, '// edited\n' + source);
+    const mapped = await app.sandbox_api.evaluate(`await (async () => {
+      const locations = [];
+      for(const invoke of [source_map_fixture_first, require(${request})]) {
+        try { invoke(); } catch(error) {
+          const details = await jsl.inter.eval.source_errors.describe(error);
+          locations.push([details.location.path, details.location.line]);
+        }
+      }
+      return JSON.stringify(locations);
+    })();`);
+    GUI.eq(mapped.value, JSON.stringify([[path, 2], [path, 3]]));
+  } finally {
+    app.fs.removeSync(path);
+    await app.sandbox_api.evaluate('delete jsl.context.source_map_fixture_first;');
+  }
 });
 
 tests.add('GUI runner fails on sandbox errors even when the scenario passed and the Command Window was cleared', async function(assert) {

@@ -30,6 +30,7 @@
 
     /**
      * Returns bridge.
+     * @returns {*}
      */
     static getBridge() {
       if(typeof globalThis != "undefined") {
@@ -48,6 +49,7 @@
     /**
      * Requests completions.
      * @param {*} data Data.
+     * @returns {*}
      */
     static requestCompletions(data) {
       if(typeof ipcRenderer != "undefined" &&
@@ -74,6 +76,7 @@
      * @param {*} keywords Keywords.
      * @param {*} getToken Get token.
      * @param {Object} options Options.
+     * @returns {*}
      */
     static scriptHint(editor, keywords, getToken, options) {
 
@@ -132,6 +135,7 @@
      * @param {*} editor Editor.
      * @param {Function} callback Callback.
      * @param {Object} options Options.
+     * @returns {*}
      */
     static javascriptHint(editor, callback, options) {
       return PRDC_JSLAB_CODE_CUSTOM_JAVASCRIPT_HINT_HELPER.scriptHint(editor, javascriptKeywords,
@@ -145,6 +149,7 @@
      * Shows argument hint.
      * @param {*} editor Editor.
      * @param {string} text Text.
+     * @returns {void}
      */
     static showArgumentHint(editor, text) {
       if(!editor || typeof editor.getWrapperElement != 'function' || typeof document == 'undefined') {
@@ -176,6 +181,7 @@
      * Handles expression before property.
      * @param {*} input Input.
      * @param {*} token Token.
+     * @returns {*}
      */
     static expressionBeforeProperty(input, token) {
       var prefix = input.slice(0, Math.max(0, input.length - token.string.length));
@@ -192,6 +198,7 @@
      * @param {*} keywords Keywords.
      * @param {Object} options Options.
      * @param {*} cur Cur.
+     * @returns {Promise}
      */
     static getCompletions(editor, token, context, keywords, options, cur) {
       return new Promise(function(resolve) {

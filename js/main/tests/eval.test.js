@@ -12,6 +12,7 @@ class PRDC_JSLAB_MAIN_TESTS_EVAL_TEST_HELPER {
 
   /**
    * Creates eval harness.
+   * @returns {Object}
    */
   static createEvalHarness() {
     var sent = [];

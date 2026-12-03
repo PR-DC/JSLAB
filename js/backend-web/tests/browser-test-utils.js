@@ -18,6 +18,7 @@ class PRDC_JSLAB_WEB_TESTS_BROWSER_UTILS {
    * @param {string} name Name.
    * @param {*} fun Fun.
    * @param {*} args Args.
+   * @returns {*}
    */
   static webTest(tests, name, fun, ...args) {
     return PRDC_JSLAB_WEB_TESTS_BROWSER_UTILS.webTestWithCommandErrors(tests, name, [], fun, ...args);
@@ -30,6 +31,7 @@ class PRDC_JSLAB_WEB_TESTS_BROWSER_UTILS {
    * @param {Array<string|RegExp>} expected_command_errors Expected error messages.
    * @param {Function} fun Browser scenario.
    * @param {...*} args Browser scenario arguments.
+   * @returns {void}
    */
   static webTestWithCommandErrors(tests, name, expected_command_errors, fun, ...args) {
     tests.add(name, async function(assert) {
@@ -142,6 +144,7 @@ class PRDC_JSLAB_WEB_TESTS_BROWSER_UTILS {
   /**
    * Imports a chosen entry in the active browser Simulate library dialog.
    * @param {string} name Source filename.
+   * @returns {void}
    */
   static selectSimulateEntry(name) {
     const doc = jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument;

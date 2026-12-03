@@ -67,27 +67,60 @@ class PRDC_JSLAB_GEOGRAPHY_MAP {
    * @returns {Promise<void>}
    */
   async createWindow() {
+    if(this._opening) return this._opening;
+    if(this.ready) return;
+    const opening = this._opening = (async () => {
+      try {
+        await this._openWindow();
+      } catch(error) {
+        const windows = this.jsl.inter.windows;
+        if(this._opening === opening && windows._isWindowCurrent(this.wid, this.win)) {
+          try {
+            await windows.closeWindow(this.wid);
+          } catch(close_error) {
+            throw new AggregateError([error, close_error], 'Map initialization and window cleanup failed.');
+          }
+        }
+        throw error;
+      } finally {
+        if(this._opening === opening) this._opening = undefined;
+      }
+    })();
+    return opening;
+  }
+
+  /**
+   * Initializes a new Leaflet view after its window dependencies are ready.
+   * @returns {Promise<void>} View initialization.
+   */
+  async _openWindow() {
     var wid = this.jsl.inter.windows.openWindow('leaflet.html');
     this.wid = wid;
-    this.win = this.jsl.inter.windows.open_windows[wid];
-    await this.jsl.inter.windows.open_windows[wid].ready;
-    var context = this.jsl.inter.windows.open_windows[wid].context;
-    context.imports_ready = false;
-    while(!context.imports_ready) {
-      if(typeof context.L != 'undefined') {
-        context.imports_ready = true;
-      }
-      if(!context.imports_ready) {
-        await this.jsl.inter.non_blocking.waitMSeconds(1);
-      }
-    }
+    const windows = this.jsl.inter.windows;
+    const win = this.win = windows.open_windows[wid];
+    const view_token = this._view_token = Symbol();
+    this.ready = false;
+    win._closedSignal().addEventListener('abort', () => {
+      if(this._view_token !== view_token) return;
+      this.ready = false;
+      this._opening = undefined;
+      this.context = null;
+      this.leaflet_obj = null;
+      this.win = null;
+    }, { once: true });
+    await windows._waitForWindowResource(win, () => win.ready);
+    windows._requireCurrentWindow(wid, win);
+    if(this._view_token !== view_token) return;
+    const context = win.context;
+    await windows._waitForWindowCondition(wid, () => !!context.L && !!context.map_view);
+    windows._requireCurrentWindow(wid, win);
+    if(this._view_token !== view_token) return;
+    context.imports_ready = true;
     this.context = context;
     context.map_cont = context.document.getElementById('map-cont');
     context.map_cont.style = 'position: absolute;top:0;left:0;right:0;bottom:0;';
-    this.leaflet_obj = context.L.map('map-cont',
-      { attributionControl: false }
-    ).setView([this.lat, this.lon], this.zoom);
-    context.L.tileLayer(this.tileset_url).addTo(this.leaflet_obj);
+    this.leaflet_obj = context.map_view.createLeaflet('map-cont', [this.lat, this.lon], this.zoom, this.tileset_url);
+    if(!this.leaflet_obj) throw Error(this.jsl.inter.lang.string(785));
     this.ready = true;
   }
 
@@ -96,25 +129,23 @@ class PRDC_JSLAB_GEOGRAPHY_MAP {
    * This will update the internal state and move the Leaflet map if it is ready.
    * @param {number} lat - Latitude.
    * @param {number} lon - Longitude.
+   * @returns {void}
    */
   setCenter(lat, lon) {
     this.lat = lat;
     this.lon = lon;
-    if(this.ready && this.leaflet_obj) {
-      this.leaflet_obj.setView([lat, lon], this.zoom);
-    }
+    if(this.ready) this.context.map_view.setLeafletView([lat, lon], this.zoom);
   }
 
   /**
    * Sets the zoom level of the map.
    * This will update the internal state and adjust the Leaflet map if it is ready.
    * @param {number} zoom - The zoom level.
+   * @returns {void}
    */
   setZoom(zoom) {
     this.zoom = zoom;
-    if(this.ready && this.leaflet_obj) {
-      this.leaflet_obj.setZoom(zoom);
-    }
+    if(this.ready) this.context.map_view.setLeafletZoom(zoom);
   }
 
   /**
@@ -124,7 +155,9 @@ class PRDC_JSLAB_GEOGRAPHY_MAP {
    * @returns {PRDC_JSLAB_GEOGRAPHY_MAP_MARKER|null} - The marker instance or null if map is not ready.
    */
   addMarker(lat, lon) {
-    return new PRDC_JSLAB_GEOGRAPHY_MAP_MARKER(this.jsl, this, lat, lon);
+    if(!this.ready) return null;
+    const marker = this.context.map_view.addLeafletMarker([lat, lon]);
+    return marker ? new PRDC_JSLAB_GEOGRAPHY_MAP_MARKER(this.jsl, this, lat, lon, marker) : null;
   }
 }
 
@@ -141,12 +174,14 @@ class PRDC_JSLAB_GEOGRAPHY_MAP_MARKER {
    * @param {PRDC_JSLAB_GEOGRAPHY_MAP} map - The map instance.
    * @param {number} lat - Latitude.
    * @param {number} lon - Longitude.
+   * @param {Object} marker Leaflet marker created by the map renderer.
    */
-  constructor(jsl, map, lat, lon) {
+  constructor(jsl, map, lat, lon, marker) {
     this.jsl = jsl;
     this.map = map;
+    this._view_token = map._view_token;
 
-    this.leaflet_obj = this.map.context.L.marker([lat, lon]).addTo(this.map.leaflet_obj);
+    this.leaflet_obj = marker;
     this.lat = lat;
     this.lon = lon;
   }
@@ -154,24 +189,22 @@ class PRDC_JSLAB_GEOGRAPHY_MAP_MARKER {
   /**
    * Sets a custom icon for the marker.
    * @param {Object} iconOptions - Leaflet icon options: { iconUrl: '...', iconSize: [...], iconAnchor: [...], etc. }
+   * @returns {void}
    */
   setIcon(iconOptions) {
-    if(this.leaflet_obj && this.map.ready) {
-      let customIcon = this.map.context.L.icon(iconOptions);
-      this.leaflet_obj.setIcon(customIcon);
-      this.leaflet_obj.setRotationOrigin('center center');
+    if(this.map.ready && this.map._view_token === this._view_token) {
+      this.map.context.map_view.setLeafletMarkerIcon(this.leaflet_obj, iconOptions, false);
     }
   }
 
   /**
    * Sets a custom icon for the marker.
    * @param {Object} iconOptions - Leaflet divIcon options: { iconUrl: '...', iconSize: [...], iconAnchor: [...], etc. }
+   * @returns {void}
    */
   setDivIcon(iconOptions) {
-    if(this.leaflet_obj && this.map.ready) {
-      let customIcon = this.map.context.L.divIcon(iconOptions);
-      this.leaflet_obj.setIcon(customIcon);
-      this.leaflet_obj.setRotationOrigin('center center');
+    if(this.map.ready && this.map._view_token === this._view_token) {
+      this.map.context.map_view.setLeafletMarkerIcon(this.leaflet_obj, iconOptions, true);
     }
   }
 
@@ -179,12 +212,13 @@ class PRDC_JSLAB_GEOGRAPHY_MAP_MARKER {
    * Sets the position of the marker.
    * @param {number} lat - New latitude.
    * @param {number} lon - New longitude.
+   * @returns {void}
    */
   setPosition(lat, lon) {
     this.lat = lat;
     this.lon = lon;
-    if(this.leaflet_obj && this.map.ready) {
-      this.leaflet_obj.setLatLng([lat, lon]);
+    if(this.map.ready && this.map._view_token === this._view_token) {
+      this.map.context.map_view.setLeafletMarkerPosition(this.leaflet_obj, [lat, lon]);
     }
   }
 
@@ -193,10 +227,11 @@ class PRDC_JSLAB_GEOGRAPHY_MAP_MARKER {
    * Leaflet markers can be rotated via CSS transform if using a DivIcon or a custom class.
    * This example uses a simple inline style transform if the marker's icon supports it.
    * @param {number} rotation - Rotation angle in degrees.
+   * @returns {void}
    */
   setRotation(rotation) {
-    if(this.leaflet_obj && this.map.ready) {
-      this.leaflet_obj.setRotationAngle(rotation);
+    if(this.map.ready && this.map._view_token === this._view_token) {
+      this.map.context.map_view.setLeafletMarkerRotation(this.leaflet_obj, rotation);
     }
   }
 }

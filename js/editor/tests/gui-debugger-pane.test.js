@@ -14,6 +14,7 @@ class PRDC_JSLAB_EDITOR_TESTS_GUI_DEBUGGER_PANE_TEST_HELPER {
    * Handles setup.
    * @param {*} fixture Fixture.
    * @param {*} [platform] Platform.
+   * @returns {Object}
    */
   static setup(fixture, platform = 'desktop') {
     const calls = [];

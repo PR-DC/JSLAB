@@ -30,8 +30,9 @@ class PRDC_JSLAB_LATEX_WASM_COMPILER {
   async compile(main, settings) {
     if(this.job) return null;
     const job = this.job = {};
+    const cancelled = new Promise(resolve => { job.finish = resolve; });
     try {
-      const snapshot = await this.host.snapshot(main);
+      const snapshot = await Promise.race([this.host.snapshot(main), cancelled]);
       if(job.cancelled) return { cancelled: true };
       if(!snapshot) return null;
       const source_files = [...snapshot.files];
@@ -48,13 +49,13 @@ class PRDC_JSLAB_LATEX_WASM_COMPILER {
         source_files.push({ path: virtual_main, contents: source_paths.get(snapshot.main).contents });
       }
       const worker = this.worker ||= this.host.createWorker();
-      const result = await new Promise((resolve, reject) => {
-        job.finish = resolve;
+      const compile = new Promise((resolve, reject) => {
         worker.onmessage = ({ data }) => resolve(data);
         worker.onerror = event => reject(new Error(event.message));
         worker.onmessageerror = () => reject(new Error('BusyTeX'));
         worker.postMessage({ project: snapshot.project, main: virtual_main, files: source_files, settings });
       });
+      const result = await Promise.race([compile, cancelled]);
       if(job.cancelled) return { cancelled: true };
       if(result.error) throw new Error(result.error);
       let pages;
@@ -109,10 +110,12 @@ class PRDC_JSLAB_LATEX_WASM_COMPILER {
 
   /**
    * Terminates the worker, including in-progress downloads and TeX execution.
+   * @returns {void}
    */
   stopWorker() {
-    this.worker?.terminate();
+    const worker = this.worker;
     this.worker = null;
+    worker?.terminate();
   }
 
   /**
@@ -121,9 +124,13 @@ class PRDC_JSLAB_LATEX_WASM_COMPILER {
    */
   cancel() {
     if(!this.job || this.job.committing) return false;
-    this.job.cancelled = true;
-    this.stopWorker();
-    this.job.finish?.(null);
+    const job = this.job;
+    job.cancelled = true;
+    try {
+      this.stopWorker();
+    } finally {
+      job.finish(null);
+    }
     return true;
   }
 

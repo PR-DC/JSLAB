@@ -11,6 +11,7 @@ const { PRDC_JSLAB_PRESENTATION_CONTENT } = require('../windows/presentation-con
  * Adapts workspace storage and blob resources to embedded presentation previews.
  */
 class PRDC_JSLAB_WEB_PRESENTATION_TRANSPORT {
+
   /**
    * Connects a shared presentation controller to browser host services.
    * @param {Object} presentation Shared presentation controller.
@@ -43,50 +44,60 @@ class PRDC_JSLAB_WEB_PRESENTATION_TRANSPORT {
 
   /**
    * Opens one presentation preview window in web mode.
+   * @param {string} file_path Workspace presentation directory.
+   * @param {string} type Preview mode, inferred from the project in the browser.
+   * @param {AbortSignal} [signal] Lifetime of the workspace opening the preview.
+   * @returns {Promise<Window|false>} Preview context or false when opening is cancelled.
    */
-  async open(file_path) {
-    var wid;
-    var win;
-    var context;
-    var iframe;
-    var root_name;
-    wid = this.jsl.inter.windows.openWindow('blank.html');
-    win = this.jsl.inter.windows.open_windows[wid];
-    await win.ready;
-    context = win.context;
-    root_name = this.jsl.inter.env.pathBaseName(file_path) || 'Presentation';
+  async open(file_path, type, signal) {
+    const windows = this.jsl.inter.windows;
+    const wid = windows.openWindow('blank.html');
+    const win = windows.open_windows[wid];
+    try {
+      await this.presentation._waitForCapture(win.ready, signal);
+      if(signal?.aborted) return false;
+      windows._requireCurrentWindow(wid, win);
+      const context = win.context;
+      const root_name = this.jsl.inter.env.pathBaseName(file_path) || 'Presentation';
 
-    context.document.title = root_name;
-    context.document.body.innerHTML = '';
-    context.document.documentElement.style.height = '100%';
-    context.document.body.style.margin = '0';
-    context.document.body.style.padding = '0';
-    context.document.body.style.overflow = 'hidden';
-    context.document.body.style.height = '100%';
-    context.document.body.style.display = 'flex';
+      context.document.title = root_name;
+      context.document.body.innerHTML = '';
+      context.document.documentElement.style.height = '100%';
+      context.document.body.style.margin = '0';
+      context.document.body.style.padding = '0';
+      context.document.body.style.overflow = 'hidden';
+      context.document.body.style.height = '100%';
+      context.document.body.style.display = 'flex';
 
-    iframe = context.document.createElement('iframe');
-    iframe.style.border = '0';
-    iframe.style.width = '100%';
-    iframe.style.height = '100%';
-    iframe.style.flex = '1 1 auto';
-    iframe.style.display = 'block';
-    iframe.srcdoc = this._buildPresentationDocument(file_path);
-    context.document.body.appendChild(iframe);
+      const iframe = context.document.createElement('iframe');
+      iframe.style.border = '0';
+      iframe.style.width = '100%';
+      iframe.style.height = '100%';
+      iframe.style.flex = '1 1 auto';
+      iframe.style.display = 'block';
+      iframe.srcdoc = this.jsl.inter.env.bridge.buildPresentationDocument(file_path, wid);
+      context.document.body.appendChild(iframe);
 
-    await win.setTitle(root_name);
-    return context;
+      await this.presentation._waitForCapture(win.setTitle(root_name), signal);
+      if(signal?.aborted) return false;
+      windows._requireCurrentWindow(wid, win);
+      return context;
+    } catch(error) {
+      if(!signal?.aborted) await windows._closeFailedWindow(wid, win, error);
+      throw error;
+    } finally {
+      if(signal?.aborted && windows._isWindowCurrent(wid, win)) await win.close();
+    }
   }
 
   /**
    * Builds a browser preview document for one workspace presentation.
-   * @param {string} root_path
+   * @param {string} root_path Workspace project directory.
+   * @param {AbortSignal} signal Lifetime of the preview window.
    * @returns {string}
    */
-  _buildPresentationDocument(root_path) {
-    if(this.jsl.inter.env.is_worker) {
-      return this.jsl.inter.env.bridge.buildPresentationDocument(root_path);
-    }
+  _buildPresentationDocument(root_path, signal) {
+    if(signal.aborted) return '';
     var normalized_root_path = this.jsl.inter.env.pathNormalize(root_path);
     var html_text = this.jsl.inter.file_system.readFile(
       this.jsl.inter.env.pathJoin(normalized_root_path, 'index.html'), 'utf8');
@@ -95,6 +106,9 @@ class PRDC_JSLAB_WEB_PRESENTATION_TRANSPORT {
     var doc = parser.parseFromString(String(html_text || ''), 'text/html');
     var obj = this;
     var resource_urls = {};
+    signal.addEventListener('abort', () => {
+      for(const url of new Set(Object.values(resource_urls))) URL.revokeObjectURL(url);
+    }, { once: true });
     var workspace_files = [];
     var standalone_mode = config.presentation_mode == 'standalone';
     var embedded_loader_override = PRDC_JSLAB_PRESENTATION_CONTENT.embeddedLoaderSource(standalone_mode);

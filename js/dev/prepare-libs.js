@@ -13,6 +13,7 @@ class PRDC_JSLAB_DEV_PREPARE_LIBS_HELPER {
 
   /**
    * Runs the module entry point.
+   * @returns {Promise<void>}
    */
   static async main() {
     for(const lib of config.COMPRESSED_LIBS) {
@@ -32,11 +33,13 @@ class PRDC_JSLAB_DEV_PREPARE_LIBS_HELPER {
   }
 
   // Function to extract .7z with progress
+
   /**
    * Handles extract with progress.
    * @param {*} lib Lib.
    * @param {*} archive Archive.
    * @param {*} dest Dest.
+   * @returns {Promise<Promise>}
    */
   static async extractWithProgress(lib, archive, dest) {
     return new Promise((resolve, reject) => {

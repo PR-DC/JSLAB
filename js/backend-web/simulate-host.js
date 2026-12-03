@@ -17,6 +17,7 @@ class PRDC_JSLAB_WEB_SIMULATE_HOST extends PRDC_JSLAB_WEB_RENDERER_HOST {
 
   /**
    * Creates host services for a same-origin managed Simulate frame.
+   * @param {*} bridge
    */
   constructor(bridge) {
     super({ bridge });
@@ -66,7 +67,7 @@ class PRDC_JSLAB_WEB_SIMULATE_HOST extends PRDC_JSLAB_WEB_RENDERER_HOST {
       return this._getCodec().parse(data);
     }
     if(channel == 'JSLAB_SIMULATE_RESOLVE') {
-      return this.bridge.resolveSimulateValue(data);
+      return this.bridge.resolveSimulateValue(typeof data === 'string' ? data : data?.expression, data?.request_id);
     }
     if(channel == 'JSLAB_SIMULATE_OPEN') {
       return this._openProject(data);
@@ -78,7 +79,7 @@ class PRDC_JSLAB_WEB_SIMULATE_HOST extends PRDC_JSLAB_WEB_RENDERER_HOST {
       return this.bridge.publishSimulation(data);
     }
     if(channel == 'JSLAB_SIMULATE_ANIMATION') {
-      return this.bridge.openSimulationAnimation(data);
+      return this.bridge.openSimulationAnimation(data, globalThis);
     }
     throw new Error('Unsupported Simulate host operation: ' + channel);
   }
@@ -105,6 +106,7 @@ class PRDC_JSLAB_WEB_SIMULATE_HOST extends PRDC_JSLAB_WEB_RENDERER_HOST {
    * Handles result delivery and the shared controller's window actions.
    * @param {string} channel Host event channel.
    * @param {*} data Host event data.
+   * @returns {void}
    */
   send(channel, data) {
     if(channel == 'JSLAB_SIMULATE_AUTOMATION_RESULT') {
@@ -140,7 +142,7 @@ class PRDC_JSLAB_WEB_SIMULATE_HOST extends PRDC_JSLAB_WEB_RENDERER_HOST {
     const id = ++this._sequence;
     return new Promise(resolve => {
       this._automation = { id, request_id, resolve };
-      this.emit('SimulateWindow', 'automation', { id, filepath, options });
+      this.emit('SimulateWindow', 'automation', { id, request_id: request_id || undefined, filepath, options });
     });
   }
 
@@ -159,6 +161,7 @@ class PRDC_JSLAB_WEB_SIMULATE_HOST extends PRDC_JSLAB_WEB_RENDERER_HOST {
 
   /**
    * Settles pending script requests when the managed frame is destroyed.
+   * @returns {void}
    */
   dispose() {
     if(this._automation) {

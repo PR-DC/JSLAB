@@ -47,55 +47,104 @@ class PRDC_JSLAB_LATEX_EDITOR_PREVIEW {
   /**
    * Opens a PDF and restores the current page when possible.
    * @param {Uint8Array} data PDF file bytes.
+   * @returns {Promise<void>}
    */
   async load(data) {
+    if(this.closed) return;
     const generation = ++this.load_generation;
+    await this.stopLoad();
+    if(generation !== this.load_generation) return;
     const loading = this.pdfjs.getDocument({
       data, isEvalSupported: false,
       cMapUrl: new URL('../node_modules/pdfjs-dist/cmaps/', location.href).href,
       cMapPacked: true,
       standardFontDataUrl: new URL('../node_modules/pdfjs-dist/standard_fonts/', location.href).href
     });
+    const pending = this.loading = { task: loading };
+    const cancelled = new Promise(resolve => { pending.cancel = resolve; });
     let loaded;
     try {
-      loaded = await loading.promise;
+      loaded = await Promise.race([loading.promise, cancelled]);
     } catch(error) {
+      if(this.loading !== pending) return;
+      this.loading = null;
       await loading.destroy();
       throw error;
     }
-    if(generation !== this.load_generation) {
-      await loaded.destroy();
-      return;
-    }
+    if(this.loading !== pending) return;
+    this.loading = null;
     const previous = this.document;
     this.document = loaded;
     this.point = null;
-    await this.render(Math.min(this.number, this.count), true);
-    if(previous) await previous.destroy();
+    await Promise.all([
+      this.render(Math.min(this.number, this.count), true),
+      Promise.resolve().then(() => previous?.destroy())
+    ]);
   }
 
   /**
    * Releases the loaded PDF and resets the viewport.
+   * @returns {Promise<void>}
    */
   async clear() {
     this.load_generation++;
     this.generation++;
-    this.stopRender();
     const previous = this.document;
     this.document = null;
     this.container.querySelector('.latex-page')?.remove();
     this.number = 1;
     this.point = null;
     this.page_view = null;
-    if(previous) await previous.destroy();
+    const stopping = Promise.all([
+      this.stopLoad(),
+      Promise.resolve().then(() => previous?.destroy())
+    ]);
+    try {
+      this.stopRender();
+    } finally {
+      await stopping;
+    }
+  }
+
+  /**
+   * Prevents any new preview loads after the editor closes.
+   * @returns {Promise<void>} Completion of preview resource cleanup.
+   */
+  async close() {
+    if(this.closed) return;
+    this.closed = true;
+    await this.clear();
+  }
+
+  /**
+   * Cancels the pending PDF load and releases its worker even before it produces a document.
+   * @returns {Promise<void>} Completion of loading-task destruction.
+   */
+  async stopLoad() {
+    const pending = this.loading;
+    if(!pending) return;
+    this.loading = null;
+    pending.cancel();
+    await pending.task.destroy();
   }
 
   /**
    * Cancels pending canvas and text-layer rendering.
+   * @returns {void}
    */
   stopRender() {
-    this.paint?.cancel();
-    this.text?.cancel();
+    const paint = this.paint;
+    const text = this.text;
+    const cancel = this.cancel_render;
+    this.paint = null;
+    this.text = null;
+    this.cancel_render = null;
+    cancel?.();
+    try {
+      paint?.cancel();
+    } finally {
+      text?.cancel();
+    }
   }
 
   /**
@@ -103,16 +152,25 @@ class PRDC_JSLAB_LATEX_EDITOR_PREVIEW {
    * @param {number} number One-based PDF page.
    * @param {boolean} preserve Retain the current scroll offset.
    * @param {Object|null} hit Optional SyncTeX location to highlight.
+   * @returns {Promise<void>}
    */
   async render(number = this.number, preserve = false, hit = null) {
     if(!this.count || !Number.isInteger(number) || number < 1 || number > this.count) return;
     const generation = ++this.generation;
     this.stopRender();
+    const cancelled = new Promise(resolve => { this.cancel_render = resolve; });
     const same_page = number === this.number;
     const left = this.container.scrollLeft;
     const top = this.container.scrollTop;
-    const page = await this.document.getPage(number);
-    if(generation !== this.generation) return;
+    let page;
+    try {
+      page = await Promise.race([this.document.getPage(number), cancelled]);
+    } catch(error) {
+      if(generation !== this.generation) return;
+      this.cancel_render = null;
+      throw error;
+    }
+    if(!page || generation !== this.generation) return;
     const rotation = (page.rotate + this.rotation) % 360;
     const natural = page.getViewport({ scale: 1, rotation });
     const width = this.container.clientWidth;
@@ -131,16 +189,26 @@ class PRDC_JSLAB_LATEX_EDITOR_PREVIEW {
     const layer = document.createElement('div');
     layer.className = 'textLayer';
     frame.append(canvas, layer);
-    this.paint = page.render({
+    const paint = this.paint = page.render({
       canvasContext: canvas.getContext('2d'), viewport,
       transform: [pixel_ratio, 0, 0, pixel_ratio, 0, 0]
     });
-    this.text = new this.pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: layer, viewport });
+    const rendered = paint.promise;
+    // Observe cancellation even if creating the text layer fails synchronously.
+    void rendered.catch(() => {});
     try {
-      await Promise.all([this.paint.promise, this.text.render()]);
+      const text = this.text = new this.pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: layer, viewport });
+      if(!await Promise.race([Promise.all([rendered, text.render()]), cancelled])) return;
     } catch(error) {
       if(generation !== this.generation) return;
+      this.stopRender();
       throw error;
+    } finally {
+      if(generation === this.generation) {
+        this.paint = null;
+        this.text = null;
+        this.cancel_render = null;
+      }
     }
     if(generation !== this.generation) return;
     this.container.querySelector('.latex-page')?.remove();
@@ -196,6 +264,7 @@ class PRDC_JSLAB_LATEX_EDITOR_PREVIEW {
   /**
    * Highlights a SyncTeX result in the rendered page.
    * @param {Object} hit SyncTeX coordinates and bounding box.
+   * @returns {void}
    */
   highlight(hit) {
     const { frame, base, viewport } = this.page_view;

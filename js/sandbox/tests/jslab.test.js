@@ -35,13 +35,26 @@ tests.add('formatLang replaces placeholders', function(assert) {
 }, { tags: ['unit', 'core'] });
 
 tests.add('Class registry stores registered class path', function(assert) {
+
   /**
    * Class for test class for registry.
    */
   class TestClassForRegistry {}
   var ok = jsl.registerClassDefinition('TestClassForRegistry', TestClassForRegistry, 'C:/tmp/test-class.js');
   assert.equal(ok, true);
-  assert.equal(jsl.getClassDefinitionPath('TestClassForRegistry'), jsl.env.pathNormalize('C:/tmp/test-class.js'));
+  const shadow = Object.getOwnPropertyDescriptor(jsl.context, 'hasOwnProperty');
+  try {
+
+    /** Represents a saved class whose name is also inherited by ordinary objects. */
+    class hasOwnProperty {}
+    assert.equal(jsl.registerClassDefinition('hasOwnProperty', hasOwnProperty, 'C:/tmp/own-class.js'), true);
+    assert.equal(jsl.getClassDefinitionPath('hasOwnProperty'), jsl.env.pathNormalize('C:/tmp/own-class.js'));
+    assert.equal(jsl.getClassDefinitionPath('TestClassForRegistry'), jsl.env.pathNormalize('C:/tmp/test-class.js'));
+  } finally {
+    delete jsl.class_registry.hasOwnProperty;
+    if(shadow) Object.defineProperty(jsl.context, 'hasOwnProperty', shadow);
+    else delete jsl.context.hasOwnProperty;
+  }
 }, { tags: ['unit', 'core'] });
 
 tests.add('Workspace property scan tracks newly added globals', function(assert) {

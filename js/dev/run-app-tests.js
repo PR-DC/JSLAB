@@ -13,6 +13,7 @@ const { PRDC_JSLAB_TESTER } = require('../other-shared/tester');
  * Collects main-process and renderer test results for development test launches.
  */
 class PRDC_JSLAB_DEV_APP_TEST_RUNNER {
+
   /**
    * Connects the development runner to the owning application and its arguments.
    * @param {Object} app Electron application.
@@ -37,6 +38,7 @@ class PRDC_JSLAB_DEV_APP_TEST_RUNNER {
 
   /**
    * Starts local suites and, when requested, waits for renderer suite reports.
+   * @returns {void}
    */
   start() {
     if(this.auto_exit) {
@@ -76,6 +78,7 @@ class PRDC_JSLAB_DEV_APP_TEST_RUNNER {
    * @param {string} folder Suite folder.
    * @param {Object|null} summary Test results.
    * @param {*} error Suite failure, if any.
+   * @returns {void}
    */
   reportResult(folder, summary, error) {
     const suite = String(folder || '').trim();
@@ -100,6 +103,7 @@ class PRDC_JSLAB_DEV_APP_TEST_RUNNER {
   /**
    * Writes the aggregate report and exits the test application exactly once.
    * @param {boolean} timed_out Whether the test deadline expired.
+   * @returns {void}
    */
   finalize(timed_out) {
     if(this.done) {

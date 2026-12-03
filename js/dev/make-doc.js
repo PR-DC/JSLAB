@@ -21,6 +21,7 @@ class PRDC_JSLAB_DEV_MAKE_DOC_HELPER {
   /**
    * Handles process doc.
    * @param {*} module Module.
+   * @returns {Promise<*>}
    */
   static async processDoc(module) {
     var docs_out;
@@ -69,6 +70,7 @@ class PRDC_JSLAB_DEV_MAKE_DOC_HELPER {
      * @param {*} category Category.
      * @param {Object} jslab_doc_flat Documentation indexed by category.
    * @param {Object} jslab_doc_flat Documented API grouped by category.
+     * @returns {*}
      */
   static getLatexByCodeCategory(category, jslab_doc_flat) {
 

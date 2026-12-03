@@ -9,6 +9,7 @@
  * Defines feature windows while hosts provide native or in-page surfaces.
  */
 class PRDC_JSLAB_WINDOW_MANAGER {
+
   /**
    * Connects application state and its translation service.
    * @param {Object} application Application controller.

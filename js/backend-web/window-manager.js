@@ -6,6 +6,7 @@
  */
 
 const { PRDC_JSLAB_WINDOW_MANAGER } = require('../windows/window-manager');
+const { PRDC_JSLAB_EXECUTION } = require('../sandbox/jslab-execution');
 const { PRDC_JSLAB_SIMULATE_ASSETS } = require('./simulate-assets');
 const { PRDC_JSLAB_SIMULATE_PROJECT } = require('../simulate/project');
 const { PRDC_JSLAB_SIMULATE_AUTOMATION } = require('../simulate/automation');
@@ -141,11 +142,13 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
     }
     element.appendChild(iframe);
 
-    var ready = new Promise(function(resolve) {
-      iframe.addEventListener('load', function() {
-        resolve(iframe.contentWindow);
-      }, { once: true });
+    let resolve_ready;
+    const ready = new Promise(resolve => {
+      resolve_ready = resolve;
     });
+    const finishLoading = () => resolve_ready(iframe.contentWindow);
+    iframe.addEventListener('load', finishLoading, { once: true });
+    const lifetime = new AbortController();
 
     this.container.appendChild(element);
 
@@ -167,6 +170,12 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
       element: element,
       header: header,
       ready: ready,
+      closed_signal: lifetime.signal,
+      cancelReady: () => {
+        lifetime.abort();
+        iframe.removeEventListener('load', finishLoading);
+        resolve_ready(null);
+      },
       restore_bounds: null,
       onClose: typeof options.onClose == 'function' ? options.onClose : function() {},
       setTitle: function(new_title) {
@@ -190,6 +199,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Focuses.
    * @param {*} id Id.
+   * @returns {boolean}
    */
   focus(id) {
     var target = this.windows.get(id);
@@ -218,6 +228,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Shows.
    * @param {*} id Id.
+   * @returns {*}
    */
   show(id) {
     var target = this.windows.get(id);
@@ -232,6 +243,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Hides.
    * @param {*} id Id.
+   * @returns {boolean}
    */
   hide(id) {
     var target = this.windows.get(id);
@@ -250,6 +262,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Handles minimize.
    * @param {*} id Id.
+   * @returns {boolean}
    */
   minimize(id) {
     var target = this.windows.get(id);
@@ -269,6 +282,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Restores.
    * @param {*} id Id.
+   * @returns {*}
    */
   restore(id) {
     if(!this.windows.has(id)) {
@@ -280,6 +294,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Handles center.
    * @param {*} id Id.
+   * @returns {boolean}
    */
   center(id) {
     var target = this.windows.get(id);
@@ -296,6 +311,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Moves top.
    * @param {*} id Id.
+   * @returns {*}
    */
   moveTop(id) {
     return this.focus(id);
@@ -306,6 +322,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * @param {*} id Id.
    * @param {number} width Width.
    * @param {number} height Height.
+   * @returns {boolean}
    */
   setSize(id, width, height) {
     var target = this.windows.get(id);
@@ -324,6 +341,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * @param {*} id Id.
    * @param {*} left Left.
    * @param {*} top Top.
+   * @returns {boolean}
    */
   setPos(id, left, top) {
     var target = this.windows.get(id);
@@ -340,6 +358,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * Sets resizable.
    * @param {*} id Id.
    * @param {*} state State.
+   * @returns {boolean}
    */
   setResizable(id, state) {
     var target = this.windows.get(id);
@@ -356,6 +375,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * Sets movable.
    * @param {*} id Id.
    * @param {*} state State.
+   * @returns {boolean}
    */
   setMovable(id, state) {
     var target = this.windows.get(id);
@@ -372,6 +392,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * Sets aspect ratio.
    * @param {*} id Id.
    * @param {*} aspect_ratio Aspect ratio.
+   * @returns {boolean}
    */
   setAspectRatio(id, aspect_ratio) {
     var target = this.windows.get(id);
@@ -390,6 +411,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * Sets opacity.
    * @param {*} id Id.
    * @param {*} opacity Opacity.
+   * @returns {boolean}
    */
   setOpacity(id, opacity) {
     var target = this.windows.get(id);
@@ -407,6 +429,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * Sets fullscreen.
    * @param {*} id Id.
    * @param {*} state State.
+   * @returns {boolean}
    */
   setFullscreen(id, state) {
     var target = this.windows.get(id);
@@ -426,6 +449,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * Sets title.
    * @param {*} id Id.
    * @param {string} title Title.
+   * @returns {boolean}
    */
   setTitle(id, title) {
     var target = this.windows.get(id);
@@ -439,6 +463,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Returns size.
    * @param {*} id Id.
+   * @returns {(boolean|Array)}
    */
   getSize(id) {
     var target = this.windows.get(id);
@@ -454,6 +479,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Returns pos.
    * @param {*} id Id.
+   * @returns {(boolean|Array)}
    */
   getPos(id) {
     var target = this.windows.get(id);
@@ -469,6 +495,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Toggles maximize.
    * @param {*} id Id.
+   * @returns {boolean}
    */
   toggleMaximize(id) {
     var target = this.windows.get(id);
@@ -486,12 +513,14 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   }
 
   /**
-   * Closes.
-   * @param {*} id Id.
+   * Closes a managed window if its renderer accepts closure.
+   * @param {string} id Window identifier.
+   * @param {boolean} [notify_on_close=true] Whether to call the window's close notification.
+   * @returns {boolean} Whether the window was closed.
    */
-  close(id) {
+  close(id, notify_on_close = true) {
     var target = this.windows.get(id);
-    if(!target || target.confirming_reload) {
+    if(!target || target.closing || target.confirming_reload) {
       return false;
     }
     try {
@@ -504,10 +533,25 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
     } catch(err) {
       console.error(err);
     }
-    target.element.remove();
+    target.closing = true;
+    target.cancelReady();
+    const context = target.iframe?.contentWindow;
+    const cleanup = this._releaseFrameRenderers(target.iframe);
+    try {
+      this.application.worker_debugger?.remote?.releaseWindowCallbacks?.(context);
+    } catch(error) {
+      console.error(error);
+    }
+    if(cleanup) {
+      target.element.classList.add('hidden');
+      delete target.element.dataset.windowId;
+      void this._removeAfterFrameCleanup(target.element, cleanup);
+    } else {
+      target.element.remove();
+    }
     this.windows.delete(id);
     try {
-      target.onClose(target);
+      if(notify_on_close) target.onClose(target);
     } catch(err) {
       console.error(err);
     }
@@ -517,8 +561,48 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   }
 
   /**
+   * Keeps a closing iframe alive while its cleanup runs, with a fallback if it stalls.
+   * @param {HTMLElement} element Closed window's original DOM element.
+   * @param {Promise<void>} cleanup Renderer cleanup.
+   * @returns {Promise<void>} Physical removal completion.
+   */
+  async _removeAfterFrameCleanup(element, cleanup) {
+    let deadline;
+    try {
+      await Promise.race([cleanup, new Promise(resolve => { deadline = setTimeout(resolve, 3000); })]);
+    } finally {
+      clearTimeout(deadline);
+      element.remove();
+    }
+  }
+
+  /**
+   * Releases renderers in managed frames and their same-origin descendants.
+   * @param {HTMLIFrameElement} frame Frame scheduled for removal.
+   * @returns {Promise<void>|undefined} Pending asynchronous cleanup for this frame and its descendants.
+   */
+  _releaseFrameRenderers(frame) {
+    const document = frame?.contentDocument;
+    if(!document) return;
+    const pending = Array.from(document.querySelectorAll('iframe'), child => this._releaseFrameRenderers(child)).filter(Boolean);
+    try {
+      const released = frame.contentWindow?.__JSLAB_RENDERER_CLOSE__?.();
+      const completion = PRDC_JSLAB_EXECUTION.callbackCompletion(released, Promise);
+      if(completion) {
+        pending.push(completion.catch(error => {
+          if(frame.isConnected && frame.contentDocument === document) console.error(error);
+        }));
+      }
+    } catch(error) {
+      console.error(error);
+    }
+    if(pending.length) return Promise.all(pending).then(() => {});
+  }
+
+  /**
    * Checks open editors and runs the reload while approved editors are still inactive.
    * @param {Function} reload Reload operation after every editor approves.
+   * @returns {Promise<void>}
    */
   async confirmReload(reload) {
     const approved = [];
@@ -545,6 +629,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
    * Returns a snapshot of the current state.
+   * @returns {*}
    */
   snapshot() {
     return [...this.windows.values()].map(function(win) {
@@ -562,6 +647,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Attaches window interactions.
    * @param {*} win Win.
+   * @returns {void}
    */
   _attachWindowInteractions(win) {
     var obj = this;
@@ -708,6 +794,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Applies resizable state.
    * @param {*} win Win.
+   * @returns {void}
    */
   _applyResizableState(win) {
     win.element.style.minWidth = win.min_width + 'px';
@@ -722,6 +809,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Applies movable state.
    * @param {*} win Win.
+   * @returns {void}
    */
   _applyMovableState(win) {
     win.header.classList.toggle('static', !win.movable);
@@ -730,6 +818,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Applies aspect ratio.
    * @param {*} win Win.
+   * @returns {void}
    */
   _applyAspectRatio(win) {
     if(!win.aspect_ratio) {
@@ -742,6 +831,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Creates resize handles.
    * @param {*} win Win.
+   * @returns {void}
    */
   _createResizeHandles(win) {
     var directions = ['n', 'e', 's', 'w', 'nw', 'ne', 'sw', 'se'];
@@ -759,6 +849,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * @param {*} win Win.
    * @param {*} resize_state Resize state.
    * @param {Object} event Event.
+   * @returns {void}
    */
   _resizeWindow(win, resize_state, event) {
     var min_width = win.min_width;
@@ -853,6 +944,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Handles maximize window.
    * @param {*} win Win.
+   * @returns {void}
    */
   _maximizeWindow(win) {
     if(win.maximized) {
@@ -875,6 +967,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Restores window.
    * @param {*} win Win.
+   * @returns {void}
    */
   _restoreWindow(win) {
     if(!win.maximized) {
@@ -892,6 +985,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
    * Handles sync taskbar.
+   * @returns {void}
    */
   _syncTaskbar() {
 
@@ -949,6 +1043,8 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
    * Cancels a pending simulation owned by this browser workspace.
+   * @param {*} request_id
+   * @returns {*}
    */
   _cancelSimulateProject(request_id) {
     return this._simulate_requests?.cancel(request_id, this.application) || false;
@@ -997,6 +1093,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * @param {string} filepath Optional project path.
    * @param {Object} options Simulation and animation options.
    * @param {string} request_id Owning script request identity.
+   * @param {Object} [operation]
    * @returns {Promise<Object>} Completed operation response.
    */
   async _openSimulateWindow(filepath, options, request_id, operation = {}) {
@@ -1004,6 +1101,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
     const id = 'simulate-window';
     let win = this.application.window_manager.windows.get(id);
     if(!win) {
+      const lifetime = new AbortController();
       let closed;
       const closed_result = new Promise(resolve => {
         closed = resolve;
@@ -1017,13 +1115,17 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
         left: Math.max(0, Math.min(12, (available_width - width) / 2)),
         top: Math.max(0, Math.min(12, (available_height - height) / 2)),
         src: new URL('./html/simulate-web.html', document.baseURI).href,
-        onClose: () => closed({ success: false, error: this.application.language.currentString(675) }) });
+        onClose: () => {
+          lifetime.abort();
+          closed({ success: false, error: this.application.language.currentString(675) });
+        } });
+      win.simulate_signal = lifetime.signal;
       win.simulate_closed = closed_result;
     }
     this.focusFeatureWindow(win);
     return Promise.race([win.simulate_closed, (async () => {
-      await win.ready;
-      const api = await win.iframe.contentWindow.__JSLAB_WEB_SIMULATE_READY__;
+      const frame = await win.ready;
+      const api = frame && !win.closing && await frame.__JSLAB_WEB_SIMULATE_READY__;
       if(operation.cancelled || this.application.window_manager.windows.get(id) !== win) {
         return { success: false, error: this.application.language.currentString(675) };
       }
@@ -1040,6 +1142,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
    * Opens a new untitled editor file and window.
+   * @returns {Promise<void>}
    */
   async _openNewEditorWindow() {
     var index = 1;
@@ -1059,6 +1162,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * @param {string} file_path
    * @param {number} [lineno]
    * @param {number} [column]
+   * @returns {Promise<*>}
    */
   async _openEditorWindow(file_path, lineno, column) {
     var win = this._ensureEditorWindow();
@@ -1067,6 +1171,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
     if(typeof file_path == 'string' && file_path.length) {
       var editor_api = await this._getEditorWindowApi(win);
+      if(!editor_api) return false;
       await editor_api.openFile(file_path, lineno, column);
     }
     return win;
@@ -1076,11 +1181,11 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * Opens the editor from sandbox code.
    * @param {string} file_path
    * @param {number} [lineno]
+   * @returns {Promise<boolean>}
    */
   async openEditorFromSandbox(file_path, lineno) {
     if(typeof file_path == 'string' && file_path.length) {
-      await this._openEditorWindow(file_path, lineno);
-      return true;
+      return Boolean(await this._openEditorWindow(file_path, lineno));
     }
     await this._openNewEditorWindow();
     return true;
@@ -1111,13 +1216,14 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
   /**
    * Waits for the shared editor window API.
    * @param {Object} win
-   * @returns {Promise<Object>}
+   * @returns {Promise<Object|false>} Editor API if its window stayed open.
    */
   async _getEditorWindowApi(win) {
-    await win.ready;
+    const frame = await win.ready;
     for(var i = 0; i < 20; i++) {
+      if(!frame || win.closing) return false;
       try {
-        var api = win.iframe.contentWindow && win.iframe.contentWindow.__JSLAB_WEB_EDITOR__;
+        var api = frame.__JSLAB_WEB_EDITOR__;
         if(api && typeof api.openFile == 'function') {
           return api;
         }
@@ -1179,9 +1285,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
       return {
         win: editor_win,
         context: editor_win.iframe.contentWindow,
-        ready: editor_win.ready.then(function() {
-          return editor_win.iframe.contentWindow;
-        })
+        ready: editor_win.ready
       };
     }
 
@@ -1209,24 +1313,31 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
         }
       }
     });
+    win.sandbox_owned = file_name !== 'presentation-editor.html' && file_name !== 'documentation.html';
 
-    win.ready.then(() => {
+    win.ready.then(context => {
+      if(!context || win.closing) return;
       try {
-        var content_title = win.iframe.contentDocument && win.iframe.contentDocument.title;
-        if(content_title) {
-          win.setTitle(content_title);
-        }
+        if(context.document?.title) win.setTitle(context.document.title);
       } catch{}
-      return win.iframe.contentWindow;
     });
 
     return {
       win: win,
       context: win.iframe.contentWindow,
-      ready: win.ready.then(function() {
-        return win.iframe.contentWindow;
-      })
+      ready: win.ready
     };
+  }
+
+  /**
+   * Retires windows owned by the resetting sandbox through their usual close hooks.
+   * @returns {void}
+   */
+  closeSandboxWindows() {
+    const manager = this.application.window_manager;
+    for(const win of [...manager.windows.values()]) {
+      if(win.sandbox_owned && manager.windows.get(win.id) === win) manager.close(win.id);
+    }
   }
 
   /**
@@ -1236,15 +1347,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
    * @returns {boolean}
    */
   closeManagedWindow(wid, options) {
-    var opts = options || {};
-    var target = this.application.window_manager.windows.get(String(wid));
-    if(!target) {
-      return false;
-    }
-    if(opts.notifySandbox === false) {
-      target.onClose = function() {};
-    }
-    return this.application.window_manager.close(String(wid));
+    return this.application.window_manager.close(String(wid), options?.notifySandbox !== false);
   }
 
   /**
@@ -1339,12 +1442,14 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
    * Brings the existing Editor forward and opens its bottom debugger area.
+   * @returns {Promise<*>}
    */
   async _openEditorDebugger() {
     const win = this._ensureEditorWindow();
     this.application.window_manager.show(this.application.editor_window_id);
     this.application.window_manager.focus(this.application.editor_window_id);
     const api = await this._getEditorWindowApi(win);
+    if(!api) return false;
     api.updateDebugState(this.application.runtime._workerDebugState());
     api.showDebugger();
     return win;
@@ -1352,6 +1457,7 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
  * Opens the common Assistant controller inside a managed browser window.
+ * @returns {Promise<*>}
  */
   async _openAssistantWindow() {
     const definition = this.getFeatureDefinition('assistant');
@@ -1365,11 +1471,13 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
     });
     this.focusFeatureWindow(win);
     await win.ready;
-    return win;
+    return win.closing ? false : win;
   }
 
   /**
  * Checks whether a managed surface still belongs to the window manager.
+ * @param {*} win
+ * @returns {boolean}
  */
   _isWindowClosed(win) {
     return this.windows.get(win.id) !== win;
@@ -1377,6 +1485,8 @@ class PRDC_JSLAB_WEB_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
 
   /**
  * Shows and focuses a feature's in-page window surface.
+ * @param {*} win
+ * @returns {void}
  */
   _showWindowSurface(win) {
     this.show(win.id);

@@ -1317,184 +1317,213 @@ await om_link.close();
       code_navigation.innerHTML += '<li><a class="documentation-link" href="'+page+'">'+page+'</a></li>';
     }
 
+    const documentation_viewer = {
+
+      /**
+       * Shows the requested documentation page.
+       * @param {string} page_name Page or category name.
+       * @param {boolean} [keep_url=false] Whether to retain the current hash.
+       * @returns {void}
+       */
+      setPage(page_name, keep_url = false) {
+        if(page_name != 'Search' && page_name == current_page) {
+          return;
+        }
+        if(!keep_url) {
+          window.location.hash = page_name;
+        }
+
+        if(current_page) {
+          document.querySelectorAll('#left-panel a[href="'+current_page+'"]').forEach(a => {
+            a.classList.remove('active');
+          });
+        }
+        current_page = page_name;
+        document.querySelectorAll('#left-panel a[href="'+page_name+'"]').forEach(a => {
+          a.classList.add('active');
+        });
+
+        if(page_name in main_pages_data) {
+          data_cont.innerHTML = main_pages_data[page_name]['data'];
+          navigation_page.innerText = main_pages_data[page_name]['title'];
+        } else if(page_name in code_data) {
+          data_cont.innerHTML = this.getHtmlByCodeCategory(page_name);
+          navigation_page.innerText = page_name;
+        } else if(page_name == 'Search') {
+          data_cont.innerHTML = this.getHtmlBySearch();
+          navigation_page.innerText = page_name;
+        }
+      },
+
+      /**
+       * Renders the current search results.
+       * @returns {string} Search results markup.
+       */
+      getHtmlBySearch() {
+        var data = this.helpSearch(document.getElementById('search-input').value);
+        if(Object.keys(data).length) {
+          return this.getHtml(data);
+        } else {
+          return '<div id="search-no-results">No results found.</div>';
+        }
+      },
+
+      /**
+       * Renders the workspace API entries for a category.
+       * @param {string} category Workspace API category.
+       * @returns {string} Category markup.
+       */
+      getHtmlByCodeCategory(category) {
+        return this.getHtml(code_data[category], category);
+      },
+
+      /**
+       * Formats workspace API entries for display.
+       * @param {Object} data Workspace API entries.
+       * @param {string} [category_in] Shared category of the entries.
+       * @returns {string} API reference markup.
+       */
+      getHtml(data, category_in) {
+         // Helper function to escape HTML special characters
+        function escapeHtml(string) {
+          if(typeof string !== 'string') {
+            return string;
+          }
+          return string
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;')
+            .replace(/`/g, '&#96;');
+        }
+
+        var html = '';
+        for (var item_name in data) {
+          var item = data[item_name];
+          var category = category_in;
+          if(!category) {
+            category = item.category;
+          }
+          if(item.kind === 'function') {
+            // Generate the function signature
+            const params = item.params
+              ? item.params
+                  .map(param => {
+                    if(param.type === 'Object' && param.properties) {
+                      // Generate nested object structure for 'opts'
+                      const nested_signature = param.properties
+                        .map(prop =>
+                          prop.optional
+                            ? `[${escapeHtml(prop.name)}]`
+                            : `${escapeHtml(prop.name)}`
+                        )
+                        .join(', ');
+
+                      // Format the 'opts' parameter
+                      return param.optional
+                        ? `[${escapeHtml(param.name)}{ ${nested_signature} }]`
+                        : `${escapeHtml(param.name)}{ ${nested_signature} }`;
+                    } else {
+                      // Handle simple parameters with optionality and default values
+                      return param.optional
+                        ? `[${escapeHtml(param.name)}${param.default ? `=${escapeHtml(param.default)}` : ''}]`
+                        : `${escapeHtml(param.name)}${param.default ? `=${escapeHtml(param.default)}` : ''}`;
+                    }
+                  })
+                  .join(', ')
+              : "";
+
+            // Function methods - same as before with escaped data
+            html += `<h2><code>${escapeHtml(item.name)}(${params})</code><span><a class="mark" href="#${encodeURIComponent(category)}/${encodeURIComponent(item.name)}" id="${escapeHtml(item.name)}">#</a></span></h2>`;
+
+            if(item.since) {
+              html += `<div class="api_metadata"><span>Added in: v${escapeHtml(item.since)}</span></div>`;
+            }
+
+            if(item.params && item.params.length > 0) {
+              html += '<ul>';
+              item.params.forEach(param => {
+                const type = param.type && param.type.names && param.type.names[0] ? param.type.names[0] : 'Unknown';
+                html += `<li><code>${escapeHtml(param.name)}</code> <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Data_structures#${encodeURIComponent(type)}" class="type">&lt;${escapeHtml(type)}&gt;</a> ${escapeHtml(param.description || '')}</li>`;
+              });
+              html += '</ul>';
+            }
+
+            if(item.returns && item.returns.length > 0) {
+              const returnType = item.returns[0].type && item.returns[0].type.names && item.returns[0].type.names[0] ? item.returns[0].type.names[0] : 'Unknown';
+              html += `<ul><li>Returns: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/${encodeURIComponent(returnType)}" class="type">&lt;${escapeHtml(returnType)}&gt;</a> ${escapeHtml(item.returns[0].description || '')}</li></ul>`;
+            }
+
+            if(item.description) {
+              html += `<p>${escapeHtml(item.description)}</p>`;
+            }
+
+            if(item.examples && item.examples.length > 0) {
+              html += `<pre><code class="language-js">${escapeHtml(item.examples[0])}</code> <button class="copy-button">copy</button></pre>`;
+            }
+
+          } else if(item.kind === 'member') {
+            // Member variables or properties
+            html += `<h2><code>${escapeHtml(item.name)}</code><span><a class="mark" href="#${encodeURIComponent(category)}/${encodeURIComponent(item.name)}" id="${escapeHtml(item.name)}">#</a></span></h2>`;
+
+            // Metadata (version, etc.)
+            if(item.since) {
+              html += `<div class="api_metadata"><span>Added in: v${escapeHtml(item.since)}</span></div>`;
+            }
+
+            // Type and description
+            const type = item.type && item.type.names && item.type.names[0] ? item.type.names[0] : 'Unknown';
+            html += `<ul><li>Type: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Data_structures#${encodeURIComponent(type)}" class="type">&lt;${escapeHtml(type)}&gt;</a></li></ul>`;
+
+            if(item.description) {
+              html += `<p>${escapeHtml(item.description)}</p>`;
+            }
+          }
+        }
+        return html;
+      },
+
+      /**
+       * Finds workspace API entries that match all query words.
+       * @param {string} query Search input.
+       * @returns {Object} Matching API entries.
+       */
+      helpSearch(query) {
+        var obj = this;
+        if(query == '') {
+          return {};
+        }
+        var query_words = query.toLowerCase().split(' ');
+        var results = {};
+        Object.keys(code_data).forEach(function(category) {
+          Object.keys(code_data[category]).forEach(function(member) {
+            var member_obj = code_data[category][member];
+            var str = JSON.stringify(member_obj).toLowerCase();
+            var match = query_words.every((word) => str.includes(word));
+            if(match) {
+              member_obj.category = category;
+              results[member] = member_obj;
+            }
+          });
+        });
+        return results;
+      }
+    };
+
     document.addEventListener('click', function(event) {
       if(event.target.matches('.documentation-link')) {
         event.preventDefault();
-        setPage(event.target.getAttribute('href'));
+        documentation_viewer.setPage(event.target.getAttribute('href'));
       }
     });
-    
-    function setPage(page_name, keep_url = false) {
-      if(page_name != 'Search' && page_name == current_page) {
-        return;
-      }
-      if(!keep_url) {
-        window.location.hash = page_name;
-      }
-      
-      if(current_page) {
-        document.querySelectorAll('#left-panel a[href="'+current_page+'"]').forEach(a => {
-          a.classList.remove('active');
-        });
-      }
-      current_page = page_name;
-      document.querySelectorAll('#left-panel a[href="'+page_name+'"]').forEach(a => {
-        a.classList.add('active');
-      });
-      
-      if(page_name in main_pages_data) {
-        data_cont.innerHTML = main_pages_data[page_name]['data'];
-        navigation_page.innerText = main_pages_data[page_name]['title'];
-      } else if(page_name in code_data) {
-        data_cont.innerHTML = getHtmlByCodeCategory(page_name);
-        navigation_page.innerText = page_name;
-      } else if(page_name == 'Search') {
-        data_cont.innerHTML = getHtmlBySearch();
-        navigation_page.innerText = page_name;
-      }
-    }
-    
-    function getHtmlBySearch() {
-      var data = helpSearch(document.getElementById('search-input').value);
-      if(Object.keys(data).length) {
-        return getHtml(data);
-      } else {
-        return '<div id="search-no-results">No results found.</div>';
-      }
-    }
-    
-    function getHtmlByCodeCategory(category) {
-      return getHtml(code_data[category], category);
-    }
-    
-    function getHtml(data, category_in) {
-       // Helper function to escape HTML special characters
-      function escapeHtml(string) {
-        if(typeof string !== 'string') {
-          return string;
-        }
-        return string
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;')
-          .replace(/'/g, '&#39;')
-          .replace(/`/g, '&#96;');
-      }
 
-      var html = '';
-      for (var item_name in data) {
-        var item = data[item_name];
-        var category = category_in;
-        if(!category) {
-          category = item.category;
-        }
-        if(item.kind === 'function') {
-          // Generate the function signature
-          const params = item.params
-            ? item.params
-                .map(param => {
-                  if(param.type === 'Object' && param.properties) {
-                    // Generate nested object structure for 'opts'
-                    const nested_signature = param.properties
-                      .map(prop =>
-                        prop.optional
-                          ? `[${escapeHtml(prop.name)}]`
-                          : `${escapeHtml(prop.name)}`
-                      )
-                      .join(', ');
-
-                    // Format the 'opts' parameter
-                    return param.optional
-                      ? `[${escapeHtml(param.name)}{ ${nested_signature} }]`
-                      : `${escapeHtml(param.name)}{ ${nested_signature} }`;
-                  } else {
-                    // Handle simple parameters with optionality and default values
-                    return param.optional
-                      ? `[${escapeHtml(param.name)}${param.default ? `=${escapeHtml(param.default)}` : ''}]`
-                      : `${escapeHtml(param.name)}${param.default ? `=${escapeHtml(param.default)}` : ''}`;
-                  }
-                })
-                .join(', ')
-            : "";
-
-          // Function methods - same as before with escaped data
-          html += `<h2><code>${escapeHtml(item.name)}(${params})</code><span><a class="mark" href="#${encodeURIComponent(category)}/${encodeURIComponent(item.name)}" id="${escapeHtml(item.name)}">#</a></span></h2>`;
-
-          if(item.since) {
-            html += `<div class="api_metadata"><span>Added in: v${escapeHtml(item.since)}</span></div>`;
-          }
-
-          if(item.params && item.params.length > 0) {
-            html += '<ul>';
-            item.params.forEach(param => {
-              const type = param.type && param.type.names && param.type.names[0] ? param.type.names[0] : 'Unknown';
-              html += `<li><code>${escapeHtml(param.name)}</code> <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Data_structures#${encodeURIComponent(type)}" class="type">&lt;${escapeHtml(type)}&gt;</a> ${escapeHtml(param.description || '')}</li>`;
-            });
-            html += '</ul>';
-          }
-
-          if(item.returns && item.returns.length > 0) {
-            const returnType = item.returns[0].type && item.returns[0].type.names && item.returns[0].type.names[0] ? item.returns[0].type.names[0] : 'Unknown';
-            html += `<ul><li>Returns: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/${encodeURIComponent(returnType)}" class="type">&lt;${escapeHtml(returnType)}&gt;</a> ${escapeHtml(item.returns[0].description || '')}</li></ul>`;
-          }
-
-          if(item.description) {
-            html += `<p>${escapeHtml(item.description)}</p>`;
-          }
-
-          if(item.examples && item.examples.length > 0) {
-            html += `<pre><code class="language-js">${escapeHtml(item.examples[0])}</code> <button class="copy-button">copy</button></pre>`;
-          }
-
-        } else if(item.kind === 'member') {
-          // Member variables or properties
-          html += `<h2><code>${escapeHtml(item.name)}</code><span><a class="mark" href="#${encodeURIComponent(category)}/${encodeURIComponent(item.name)}" id="${escapeHtml(item.name)}">#</a></span></h2>`;
-
-          // Metadata (version, etc.)
-          if(item.since) {
-            html += `<div class="api_metadata"><span>Added in: v${escapeHtml(item.since)}</span></div>`;
-          }
-
-          // Type and description
-          const type = item.type && item.type.names && item.type.names[0] ? item.type.names[0] : 'Unknown';
-          html += `<ul><li>Type: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Data_structures#${encodeURIComponent(type)}" class="type">&lt;${escapeHtml(type)}&gt;</a></li></ul>`;
-
-          if(item.description) {
-            html += `<p>${escapeHtml(item.description)}</p>`;
-          }
-        }
-      }
-      return html;
-    }
-
-    function helpSearch(query) {
-      var obj = this;
-      if(query == '') {
-        return {};
-      }
-      var query_words = query.toLowerCase().split(' ');
-      var results = {};
-      Object.keys(code_data).forEach(function(category) {
-        Object.keys(code_data[category]).forEach(function(member) {
-          var member_obj = code_data[category][member];
-          var str = JSON.stringify(member_obj).toLowerCase();
-          var match = query_words.every((word) => str.includes(word));
-          if(match) {
-            member_obj.category = category;
-            results[member] = member_obj;
-          }
-        });
-      });
-      return results;
-    }
-    
     document.getElementById('search-button').addEventListener("click", function() {
-      setPage('Search');
+      documentation_viewer.setPage('Search');
     });
     document.getElementById('search-input').addEventListener("keydown", function(event) {
       if(event.key === "Enter") {
-        setPage('Search');
+        documentation_viewer.setPage('Search');
       }
     });
 
@@ -1508,13 +1537,13 @@ await om_link.close();
         element_id = decodeURI(element_id);
         document.getElementById('search-input').value = element_id;
       }
-      setPage(category, true);
+      documentation_viewer.setPage(category, true);
       var element = document.getElementById(element_id);
       if(element) {
         element.scrollIntoView({ behavior: 'smooth' });
       }
     } else {
-      setPage('about');
+      documentation_viewer.setPage('about');
     }
     </script>
   </body>

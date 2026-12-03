@@ -19,6 +19,13 @@ await Promise.all([sympyParity.load(), giacParity.load()]);
  * tension and XY/XZ bending scripts.
  */
 class SymbolicParityChecks {
+
+  /**
+   * Computes and samples shape functions and assembles the stiffness matrix.
+   * @param {Object} backend Symbolic math backend.
+   * @param {number} direction Tension (zero) or bending axis sign.
+   * @returns {Object} Sampled functions, stiffness matrix, and length symbol.
+   */
   static shape(backend, direction) {
     backend.clear();
     const [le, x, E, inertia] = backend.syms(['le', 'x', 'E', direction < 0 ? 'Iy' : 'Iz']);
@@ -37,6 +44,14 @@ class SymbolicParityChecks {
     return { sampled, K, le };
   }
 
+  /**
+   * Compares an assembled stiffness matrix with its analytical result.
+   * @param {Object} backend Symbolic math backend.
+   * @param {Object} K Assembled stiffness matrix.
+   * @param {Object} le Element length symbol.
+   * @param {number} direction Tension (zero) or bending axis sign.
+   * @returns {Array<Array<number>>} Difference between the matrices.
+   */
   static stiffnessError(backend, K, le, direction) {
     const expected = direction === 0 ? backend.mat([
       ['E*Iz/le', '-E*Iz/le'],
@@ -64,7 +79,32 @@ for(var directionParity of [0, 1, -1]) {
 }
 
 for(var checkBackend of [sympyParity, giacParity]) {
+  checkBackend.clear();
+  var retiredParity = checkBackend.plus(1, 2);
+  checkBackend.clear();
+  var replacementParity = checkBackend.plus(4, 5);
+  parityAssert.equal(retiredParity.name, replacementParity.name);
+  parityAssert.equal(retiredParity.toNumeric(), 3);
+  parityAssert.throws(() => checkBackend.plus(retiredParity, 1),
+    error => error.message === checkBackend.jsl.inter.lang.string(792));
+  parityAssert.equal(checkBackend.plus(replacementParity, 1).toNumeric(), 10);
+
   var [px] = checkBackend.syms(['x']);
+  parityAssert.equal(checkBackend.mul('2 + 3', '4 + 1').toNumeric(), 25);
+  parityAssert.equal(checkBackend.div('2 + 4', '1 + 2').toNumeric(), 2);
+  parityAssert.equal(checkBackend.minus(8, '2 + 3').toNumeric(), 3);
+  parityAssert.equal(checkBackend.pow(-2, 2).toNumeric(), 4);
+  parityAssert.equal(checkBackend.pow('1 + 2', '1 + 1').toNumeric(), 9);
+  parityAssert.equal(checkBackend.subs('x + 1', px, 2).toNumeric(), 3);
+  parityAssert.deepEqual(checkBackend.subs('x + 1', px, [2, 3]).toNumeric(), [3, 4]);
+
+  var numericMatrix = checkBackend.mat([[1, 2], [3, 4]]);
+  var matrixExpression = numericMatrix.name + ' + ' + numericMatrix.name;
+  parityAssert.deepEqual(checkBackend.transp(matrixExpression).toNumeric(), [[2, 6], [4, 8]]);
+  parityAssert.equal(checkBackend.det(matrixExpression).toNumeric(), -8);
+  parityAssert.deepEqual(checkBackend.mul(matrixExpression, checkBackend.inv(matrixExpression)).toNumeric(),
+    [[1, 0], [0, 1]]);
+
   var antiderivative = checkBackend.intg('sin(x)', px);
   var matrixCheck = checkBackend.mat([[checkBackend.diff(antiderivative, px), 0], [0, 2]]);
   var combinedCheck = checkBackend.div(checkBackend.plus(matrixCheck, matrixCheck), 2);

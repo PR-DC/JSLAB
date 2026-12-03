@@ -205,6 +205,33 @@ for(const submit of ['button', 'enter']) {
     });
 }
 
+guiTest(tests, 'main', 'main window shutdown ignores late folder and log picker results', [], async function(assert, f, c) {
+  const original_path = c.folder_navigation.current_path;
+  const selections = [], errors = [];
+  c.platform.host.invoke = () => new Promise((resolve, reject) => selections.push({ resolve, reject }));
+  c.command_window.errorInternal = error => errors.push(error);
+  c.command_window.message('Log snapshot');
+  f.click('#folder-navigation-container .open-folder');
+  f.click('#command-window-log .save-log');
+  f.click('#folder-navigation-container .open-folder');
+  assert.equal(selections.length, 3);
+  c.close();
+  selections[0].resolve({ canceled: false, filePaths: [path.join(root, 'js')] });
+  selections[1].resolve({ canceled: false, filePath: 'late-gui.log' });
+  selections[2].reject(Error('Late picker failure'));
+  await f.tick();
+  assert.equal(c.folder_navigation.current_path, original_path);
+  assert.equal(f.files.has('late-gui.log'), false);
+  assert.deepEqual(errors, []);
+
+  f.emit('MainWindow', 'app-close-canceled');
+  f.click('#folder-navigation-container .open-folder');
+  assert.equal(selections.length, 4);
+  selections[3].resolve({ canceled: false, filePaths: [path.join(root, 'js')] });
+  await f.tick();
+  assert.equal(c.folder_navigation.current_path, path.join(root, 'js') + path.sep);
+});
+
 guiTest(tests, 'main', 'stats popup opens and closes outside', ['#sandbox-stats-icon'], async function(assert, f, c) {
   c.gui.setStats({ required_modules: 1, promises: 2, timeouts: 3, immediates: 0, intervals: 0, animation_frames: 0, idle_callbacks: 0 });
   assert.equal(f.query('#sandbox-promises-num').textContent, '2');
@@ -216,6 +243,29 @@ guiTest(tests, 'main', 'stats popup opens and closes outside', ['#sandbox-stats-
   f.document.body.click();
   await f.waitFor(() => !f.visible('#sandbox-stats-popup'), 'stats popup dismissal');
   assert.equal(f.visible('#sandbox-stats-popup'), false);
+});
+
+guiTest(tests, 'main', 'activity samples only redraw changed counters and icon state', [], function(assert, f) {
+  const stats = { required_modules: 2, promises: 3, timeouts: 0, immediates: 0, intervals: 1,
+    animation_frames: 0, idle_callbacks: 0 };
+  const icon = f.query('#sandbox-stats-icon');
+  f.emit('MainWindow', 'set-stats', stats);
+  const observer = new f.window.MutationObserver(() => {});
+  observer.observe(f.query('#sandbox-stats-popup'), { childList: true, subtree: true });
+  observer.observe(icon, { attributes: true, attributeFilter: ['class'] });
+  try {
+    for(let sample = 0; sample < 100; sample++) f.emit('MainWindow', 'set-stats', { ...stats });
+    assert.equal(observer.takeRecords().length, 0);
+    f.emit('MainWindow', 'set-stats', { ...stats, promises: 4 });
+    const mutations = observer.takeRecords();
+    assert.ok(mutations.length > 0);
+    assert.ok(mutations.every(record => record.target.id === 'sandbox-promises-num'));
+    assert.equal(f.query('#sandbox-promises-num').textContent, '4');
+    f.emit('MainWindow', 'set-stats', { ...stats, promises: 0, intervals: 0 });
+    assert.equal(icon.className, 'ready');
+  } finally {
+    observer.disconnect();
+  }
 });
 
 for(const [key, options, action] of [

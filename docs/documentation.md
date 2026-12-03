@@ -849,7 +849,7 @@ From the repository root, start JSLAB with agent access enabled:
 npm start -- --mcp
 ```
 
-For an installed desktop application, pass `--mcp` to its executable. Agent access is disabled when this argument is absent. The browser version does not support this desktop bridge.
+For an installed desktop application, pass `--mcp` to its executable. In an already running desktop session, open **Settings** and click **Connect MCP** to share your workspace. Click **Disconnect MCP** to end sharing while keeping the workspace open. Sharing is off by default and applies only to the current desktop session. The browser version does not support this desktop bridge.
 
 JSLAB creates a session descriptor named `jslab-mcp-<pid>.json` in the operating system temporary directory. The descriptor contains a random authentication token and the port of a bridge listening exclusively on `127.0.0.1`. JSLAB removes its descriptor during normal shutdown. Treat the descriptor as a local credential and do not commit or share it.
 
@@ -990,9 +990,9 @@ Results contain bounded textual previews rather than a lossless serialization of
 
 The server exposes `jslab://agent-guide` from [AGENTS.md](../AGENTS.md) and `jslab://mcp-guide` from this documentation section. Agents should start with session status, consult `get_help` for unfamiliar functions, execute small steps, and inspect output and figures before continuing.
 
-Enabling access authorizes code execution with the desktop user's existing JSLAB permissions, including file, process, network and device access. The loopback bridge authenticates each request and rejects browser-origin requests. MCP is an interface to the existing runtime, not an additional execution sandbox. Close the shared session and restart without `--mcp` to disable access.
+Enabling access authorizes code execution with the desktop user's existing JSLAB permissions, including file, process, network and device access. The loopback bridge authenticates each request and rejects browser-origin requests. MCP is an interface to the existing runtime, not an additional execution sandbox. Use **Disconnect MCP** in **Settings** to disable access.
 
-If no session is found, check that JSLAB was started with `--mcp` under the same user and temporary-directory environment as the adapter. If multiple sessions are found, select one explicitly. If a selected session has exited, restart JSLAB and update its PID or descriptor path. Stale descriptors from crashes are ignored during automatic discovery.
+If no session is found, check that MCP sharing is enabled and that JSLAB uses the same user and temporary-directory environment as the adapter. If multiple sessions are found, select one explicitly. If a selected session has exited, restart JSLAB and update its PID or descriptor path. Stale descriptors from crashes are ignored during automatic discovery.
 
 ## Code references
 
@@ -1127,6 +1127,8 @@ Runs a script from a specified path, optionally focusing on specific lines and c
 | `silent` | `boolean` | Whether to suppress output from the script execution. Optional. Default: `false`. |
 | `force_run` | `Boolean` | If true, forces the script to run even if stop conditions are met. Optional. Default: `false`. |
 
+**Returns:** `Promise.<*>`
+
 ##### `jslFileName()`
 
 Retrieves the file name of the currently active JSL script.
@@ -1137,6 +1139,8 @@ Retrieves the file name of the currently active JSL script.
 
 Clears the application's local storage.
 
+**Returns:** `*`
+
 ##### `savePath(new_path)`
 
 Saves a path to the application's list of saved paths.
@@ -1145,6 +1149,8 @@ Saves a path to the application's list of saved paths.
 | --- | --- | --- |
 | `new_path` | `string` | The path to save. |
 
+**Returns:** `void`
+
 ##### `removePath(saved_path)`
 
 Removes a previously saved path from the application's list of saved paths.
@@ -1152,6 +1158,8 @@ Removes a previously saved path from the application's list of saved paths.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `saved_path` | `string` | The path to remove. |
+
+**Returns:** `void`
 
 ##### `addpath(args)`
 
@@ -1243,7 +1251,7 @@ Supports typed queries: `'var'`, `'file'`, `'dir'|'folder'`, `'builtin'`.
 
 **Returns:** `number` Existence code.
 
-##### `which(name)`
+##### `which(name, option)`
 
 Resolves a file/module using the active search path.
 Compatible with MATLAB/Octave `which`.
@@ -1251,6 +1259,7 @@ Compatible with MATLAB/Octave `which`.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `name` | `string` | File/module name. |
+| `option` | `*` |  |
 
 **Returns:** `string | boolean` Resolved absolute path, or false if not found.
 
@@ -1284,6 +1293,8 @@ Changes the current working directory to the specified path.
 | --- | --- | --- |
 | `new_path` | `string` | The new path to set as the current working directory. |
 
+**Returns:** `void`
+
 ##### `workspace()`
 
 Retrieves the current workspace.
@@ -1294,9 +1305,13 @@ Retrieves the current workspace.
 
 Updates the workspace display based on the current state.
 
+**Returns:** `void`
+
 ##### `updateFileBrowser()`
 
 Updates the file browser display based on the current state.
+
+**Returns:** `void`
 
 ##### `diary([mode_or_file])`
 
@@ -1318,6 +1333,8 @@ Displays an error message.
 | --- | --- | --- |
 | `msg` | `string` | The error message to display. |
 
+**Returns:** `void`
+
 ##### `disp(msg)`
 
 Displays a general message.
@@ -1325,6 +1342,8 @@ Displays a general message.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `msg` | `string` | The message to display. |
+
+**Returns:** `*`
 
 ##### `dispMonospaced(msg)`
 
@@ -1334,6 +1353,8 @@ Displays a general message with monospaced font.
 | --- | --- | --- |
 | `msg` | `string` | The message to display. |
 
+**Returns:** `*`
+
 ##### `warn(msg)`
 
 Displays a warning message.
@@ -1341,6 +1362,8 @@ Displays a warning message.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `msg` | `string` | The warning message to display. |
+
+**Returns:** `void`
 
 ##### `edit([filepath])`
 
@@ -1350,9 +1373,13 @@ Opens a specified file in an editor or opens the editor to a default or previous
 | --- | --- | --- |
 | `filepath` | `string` | Path to the file to be opened in the editor. Optional. |
 
+**Returns:** `void`
+
 ##### `assistant()`
 
 Opens the Assistant chat window.
+
+**Returns:** `void`
 
 ##### `simulate([filepath], [options])`
 
@@ -1363,7 +1390,7 @@ Opens the Simulate window and optionally loads a .jslmo project or imports a .mo
 | `filepath` | `string` | Simulate project or Modelica source file. Optional. |
 | `options` | `Object` | Parameters, simulation settings, run and animation options. Optional. |
 
-**Returns:** `Promise.<Object>` Simulate operation result.
+**Returns:** `Promise.<(Object|false)>` Simulate operation result or false after workspace cancellation.
 
 ##### `terminal([name], [options])`
 
@@ -1395,6 +1422,8 @@ Opens a specified example script in the editor window.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `filename` | `string` | Name of the example file to open. |
+
+**Returns:** `*`
 
 ##### `openExamplesFolder()`
 
@@ -1460,6 +1489,8 @@ Saves specified variables to a file using workspace serializer.
 | `file_path` | `string` | Path where variables will be saved. |
 | `args` | `string` | Variables to save. If omitted or 'all', saves all workspace variables. |
 
+**Returns:** `void`
+
 ##### `load(args)`
 
 Loads variables from a specified file into the specified scope or the default script context.
@@ -1468,6 +1499,8 @@ Supports current JSLAB workspace format and legacy plain JSON object files.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `args` | `*` | A single filename or a scope and filename to specify where to load the variables. |
+
+**Returns:** `Promise.<boolean>`
 
 ##### `getCompletions(data)`
 
@@ -1479,57 +1512,137 @@ Retrieves completion suggestions based on the current context and input.
 
 **Returns:** `Array.<string>` An array of completion suggestions.
 
-##### `keys()`
+##### `keys(object)`
 
 Returns enumerable own property names, matching the DevTools helper.
 
-##### `values()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `object` | `*` |  |
+
+**Returns:** `*`
+
+##### `values(object)`
 
 Returns enumerable own property values, matching the DevTools helper.
 
-##### `copy()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `object` | `*` |  |
+
+**Returns:** `*`
+
+##### `copy(object)`
 
 Copies a bounded textual representation to the system clipboard.
 
-##### `inspect()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `object` | `*` |  |
+
+**Returns:** `Promise.<void>`
+
+##### `inspect(object)`
 
 Displays a value as an expandable console object.
 
-##### `queryObjects()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `object` | `*` |  |
+
+**Returns:** `*`
+
+##### `queryObjects(constructor)`
 
 Finds reachable workspace objects constructed by the supplied class.
 
-##### `getEventListeners()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `constructor` | `function` | Class or constructor function to search for. |
+
+**Returns:** `Array.<Object>` Matching workspace objects.
+
+##### `getEventListeners(object)`
 
 Returns listeners installed through monitorEvents().
 
-##### `monitorEvents()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `object` | `*` |  |
 
-Logs selected EventTarget events until unmonitorEvents() is called.
+**Returns:** `*`
 
-##### `unmonitorEvents()`
+##### `monitorEvents(object, [events])`
+
+Logs selected EventTarget events until unmonitored or the workspace is cleaned up.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `object` | `EventTarget` | Event source. |
+| `events` | `string \| Array.<string>` | Event types or group names. Optional. |
+
+**Returns:** `EventTarget` The event source.
+
+##### `unmonitorEvents(object, [events])`
 
 Stops event logging installed by monitorEvents().
 
-##### `dirxml()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `object` | `EventTarget` | Event source. |
+| `events` | `string \| Array.<string>` | Event types or group names, with all monitored events removed by default. Optional. |
+
+**Returns:** `EventTarget` The event source.
+
+##### `dirxml(object)`
 
 Displays XML/HTML markup when available.
 
-##### `monitor()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `object` | `*` |  |
+
+**Returns:** `*`
+
+##### `monitor(func)`
 
 Logs calls to a function referenced directly by a workspace variable.
 
-##### `unmonitor()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `func` | `function` |  |
+
+**Returns:** `*`
+
+##### `unmonitor(func)`
 
 Stops call logging installed by monitor().
 
-##### `debugFunction()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `func` | `function` |  |
+
+**Returns:** `*`
+
+##### `debugFunction(func)`
 
 Breaks when a workspace function is called; `debug` remains JSLAB's debug flag.
 
-##### `undebug()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `func` | `function` |  |
+
+**Returns:** `*`
+
+##### `undebug(func)`
 
 Removes a breakpoint wrapper installed by debugFunction().
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `func` | `function` |  |
+
+**Returns:** `*`
 
 ##### `getObjectByProp(obj, prop, val)`
 
@@ -1581,7 +1694,7 @@ Compare two version strings (e.g. "1.4.2", "v2.0.0-beta.1").
 
 Checks if there is available update
 
-**Returns:** `boolean` True if there is available update; otherwise, false.
+**Returns:** `Promise.<(boolean|undefined)>` Whether an update exists, or undefined if the check reports an error.
 
 ##### `unrequire(module)`
 
@@ -1591,13 +1704,19 @@ Unloads a previously required module from the cache.
 | --- | --- | --- |
 | `module` | `string` | The module to unrequire. |
 
+**Returns:** `*`
+
 ##### `resetApp()`
 
 Resets app.
 
+**Returns:** `void`
+
 ##### `resetSandbox()`
 
 Resets the sandbox environment to its initial state.
+
+**Returns:** `void`
 
 ##### `openDevTools()`
 
@@ -1614,6 +1733,8 @@ Installs a module located at the specified path.
 | `path` | `string` | The path to the module. |
 | `show_output` | `boolean` | Whether to show output in the command window. Optional. Default: `true`. |
 
+**Returns:** `void`
+
 ##### `addForCleanup(obj, fun)`
 
 Registers an object for cleanup with a specified cleanup function.
@@ -1622,6 +1743,8 @@ Registers an object for cleanup with a specified cleanup function.
 | --- | --- | --- |
 | `obj` | `Object` | The object to be registered for cleanup. |
 | `fun` | `function` | The function to execute during cleanup. |
+
+**Returns:** `function` Removes the registration after the resource closes.
 
 #### compile
 
@@ -1753,6 +1876,8 @@ Opens the source file and navigates to the specified line based on the provided 
 | --- | --- | --- |
 | `name` | `string` | The name of the source to locate. |
 
+**Returns:** `void`
+
 ##### `docGraph(name)`
 
 Showing graph of function.
@@ -1760,6 +1885,8 @@ Showing graph of function.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `name` | `string` | The name of the function. |
+
+**Returns:** `Promise.<void>`
 
 #### inspector
 
@@ -1872,8 +1999,8 @@ Interpolates grid data using the specified method.
 | `x` | `Array` | X coordinates. |
 | `y` | `Array` | Y coordinates. |
 | `z` | `Array` | Data values. |
-| `xq` | `Array` | Query X coordinates. |
-| `yq` | `Array` | Query Y coordinates. |
+| `xq` | `Array` | Query X coordinates in output column order. |
+| `yq` | `Array` | Query Y coordinates in output row order. |
 | `method` | `string` | Interpolation method. Optional. Default: `"linear"`. |
 | `opts_in` | `Object` | Optional settings. Optional. |
 
@@ -1938,6 +2065,8 @@ Returns an array of solutions (can be empty or multiple).
 | `opts.minFill` | `number` | Minimum filled ratio to accept as grid. Optional. Default: `0.98`. |
 | `opts.allowMissing` | `boolean` | If true, allow lower fill ratio. Optional. Default: `false`. |
 | `opts.minFillIfMissing` | `number` | Minimum filled ratio when allowMissing is true. Optional. Default: `0.50`. |
+
+**Returns:** `*`
 
 ##### `bilinearFunction(x, midPoint, midValue)`
 
@@ -2221,7 +2350,7 @@ Compares two numbers (real or complex) according to Octave's rules.
 
 Finds the minimum value in an array of numbers, which can include both real numbers and complex numbers.
 Complex numbers are represented as objects with 'real' and 'imag' properties.
-The comparison follows Octave's rules:
+When complex values are present, the comparison follows Octave's rules:
 1. Compare magnitudes (absolute values) of the numbers.
 2. If magnitudes are equal, compare real parts.
 3. If real parts are equal, compare imaginary parts.
@@ -2236,7 +2365,7 @@ The comparison follows Octave's rules:
 
 Finds the maximum value in an array of numbers, which can include both real numbers and complex numbers.
 Complex numbers are represented as objects with 'real' and 'imag' properties.
-The comparison follows Octave's rules:
+When complex values are present, the comparison follows Octave's rules:
 1. Compare magnitudes (absolute values) of the numbers.
 2. If magnitudes are equal, compare real parts.
 3. If real parts are equal, compare imaginary parts.
@@ -2344,7 +2473,9 @@ Executes a given function in a non-blocking while loop.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `fn` | `function` | A function that returns a boolean value; when false, the loop exits. |
+| `fn` | `function` | Iteration callback. A truthy result stops the loop. A Promise is awaited before deciding. |
+
+**Returns:** `void`
 
 ##### `nbrun(fn)`
 
@@ -2354,6 +2485,8 @@ Handles nbrun.
 | --- | --- | --- |
 | `fn` | `function` | Function to schedule once. |
 
+**Returns:** `*`
+
 ##### `nbnext(fn)`
 
 Handles nbnext.
@@ -2362,35 +2495,37 @@ Handles nbnext.
 | --- | --- | --- |
 | `fn` | `function` | Next callback. |
 
+**Returns:** `*`
+
 ##### `waitMSeconds(ms)`
 
-Handles wait mseconds.
+Waits for a timer and rejects with AbortError if the workspace cancels it.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `ms` | `number` | Delay in milliseconds. |
 
-**Returns:** `Promise.<void>` Delay.
+**Returns:** `Promise.<void>` Resolves when the delay elapses.
 
 ##### `waitSeconds(seconds)`
 
-Handles wait seconds.
+Waits for a delay measured in seconds.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `seconds` | `number` | Delay. |
 
-**Returns:** `Promise.<void>` Delay.
+**Returns:** `Promise.<void>` Resolves after the delay or rejects with AbortError on workspace cancellation.
 
 ##### `waitMinutes(minutes)`
 
-Handles wait minutes.
+Waits for a delay measured in minutes.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `minutes` | `number` | Delay. |
 
-**Returns:** `Promise.<void>` Delay.
+**Returns:** `Promise.<void>` Resolves after the delay or rejects with AbortError on workspace cancellation.
 
 ##### `clearIntervalIf(timeout)`
 
@@ -2414,15 +2549,15 @@ Clears the specified timeout if it exists.
 
 ##### `resetTimeout(id, fun, dt)`
 
-Reset timeout
+Replaces a pending timeout with a new one in the current workspace.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `id` | `number` | timeout id. |
-| `fun` | `number` | timeout function. |
-| `dt` | `number` | timeout dt. |
+| `id` | `number \| Object \| undefined` | Existing timeout handle. |
+| `fun` | `function` | Callback to schedule. |
+| `dt` | `number` | Delay in milliseconds. |
 
-**Returns:** `number` timeout id.
+**Returns:** `number | Object | undefined` New handle if the workspace is still current.
 
 ##### `initWorker(path)`
 
@@ -2462,19 +2597,24 @@ Retrieves the platform-specific path separator character.
 
 **Returns:** `String` The path separator character used by the system.
 
-##### `isAbsolutePath()`
+##### `isAbsolutePath([path])`
 
-Determines if the current path is absolute.
+Checks whether a path is absolute on the current host.
 
-**Returns:** `boolean` True if the current path is absolute, false otherwise.
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Path to check, defaulting to the current workspace directory. Optional. Default: `this.jsl.current_path`. |
 
-##### `pathJoin(paths)`
+**Returns:** `boolean` Whether the path is absolute.
+
+##### `pathJoin(paths, args)`
 
 Joins all given path segments together using the platform-specific separator as a delimiter.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `paths` | `string` | The path segments to join. |
+| `args` | `*` |  |
 
 **Returns:** `string` The combined path.
 
@@ -2520,11 +2660,11 @@ Retrieves the file extension from the provided file path.
 
 ##### `pathResolve(path)`
 
-Resolves a sequence of path segments into an absolute path using the environment's path resolver.
+Resolves a path against the current workspace directory.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `path` | `string` | The path or sequence of paths to resolve. |
+| `path` | `string` | Path to resolve. |
 
 **Returns:** `string` - The resolved absolute path.
 
@@ -2570,7 +2710,7 @@ Generates a unique filesystem path by appending a number to the input path if th
 
 **Returns:** `String` A unique filesystem path based on the input path.
 
-##### `getUniqueFilename(path, ext)`
+##### `getUniqueFilename(path, ext, filename)`
 
 Generates a unique filename by appending a number to the original path if it already exists.
 
@@ -2578,6 +2718,7 @@ Generates a unique filename by appending a number to the original path if it alr
 | --- | --- | --- |
 | `path` | `string` | The original file path. |
 | `ext` | `string` | The original file extension. |
+| `filename` | `string` |  |
 
 **Returns:** `string` A unique folder path.
 
@@ -2632,16 +2773,16 @@ Returns media source id for a specified window in the renderer process.
 
 **Returns:** `String | boolean` Media source id if there is window; otherwise, false.
 
-##### `startWindowVideoRecording(wid, opts)`
+##### `startWindowVideoRecording(wid, [opts])`
 
 Starts video recording of the window.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `wid` | `string` | The window ID. |
-| `opts` | `Object` | Optional settings. |
+| `opts` | `Object` | Recording options. Optional. |
 
-**Returns:** `Object | boolean` - Returns recorder object if there is window; otherwise, false.
+**Returns:** `Promise.<(MediaRecorder|false)> | false` Recorder or false if the window is unavailable or startup is cancelled.
 
 ##### `closeWindows(wid)`
 
@@ -2651,6 +2792,8 @@ Closes the specified window.
 | --- | --- | --- |
 | `wid` | `number` | Identifier for the window to close. |
 
+**Returns:** `void`
+
 ##### `closeWindow(wid)`
 
 Closes the specified window.
@@ -2658,6 +2801,8 @@ Closes the specified window.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `wid` | `number` | Identifier for the window to close. |
+
+**Returns:** `*`
 
 ##### `getWindow(wid)`
 
@@ -2820,7 +2965,7 @@ Sets the fullscreen state of the specified window.
 
 **Returns:** `boolean | undefined` - Returns false if the window ID is invalid, otherwise the result of the setFullscreen() method.
 
-##### `setWindowTitle(wid, left, top)`
+##### `setWindowTitle(wid, left, top, title)`
 
 Sets the position of the specified window.
 
@@ -2829,6 +2974,7 @@ Sets the position of the specified window.
 | `wid` | `number` | The ID of the window. |
 | `left` | `number` | The new left position of the window. |
 | `top` | `number` | The new top position of the window. |
+| `title` | `*` |  |
 
 **Returns:** `boolean | undefined` - Returns false if the window ID is invalid.
 
@@ -2863,17 +3009,31 @@ Prints window to PDF format.
 
 **Returns:** `Buffer` Generated PDF data.
 
-##### `openDocumentation()`
+##### `openDocumentation(query)`
 
 Opens window with documentation
 
-##### `openDoc()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `query` | `string` |  |
+
+**Returns:** `Promise.<void>`
+
+##### `openDoc(query)`
 
 Opens window with documentation
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `query` | `string` |  |
+
+**Returns:** `Promise.<void>`
 
 ##### `openDiscourse()`
 
 Opens window with discourse
+
+**Returns:** `Promise.<void>`
 
 ##### `openWebpage([url])`
 
@@ -2933,13 +3093,13 @@ Array of open figures.
 
 Current active figure ID.
 
-##### `figure(id)`
+##### `figure([fid])`
 
-Opens or updates a figure with specified options.
+Opens or focuses a figure, using an available identifier when omitted.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `id` | `Number` | Identifier for the figure. |
+| `fid` | `number` | Figure identifier. Optional. |
 
 **Returns:** `Number` The identifier of the opened or updated figure.
 
@@ -3094,16 +3254,16 @@ Retrieves the media source id of a specified figure.
 
 **Returns:** `String | boolean` - Returns Media soruce id or false if the figure ID is invalid.
 
-##### `startFigureVideoRecording(fid, opts)`
+##### `startFigureVideoRecording(fid, [opts])`
 
 Starts video recording of a specified figure.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `fid` | `number` | The ID of the figure. |
-| `opts` | `Object` | Optional settings. |
+| `opts` | `Object` | Recording options. Optional. |
 
-**Returns:** `Object | boolean` - Returns recorder object or false if the figure ID is invalid.
+**Returns:** `Promise.<(MediaRecorder|false)> | false` Recorder startup result, or false if the figure ID is invalid.
 
 ##### `closeFigure(fid)`
 
@@ -3124,6 +3284,8 @@ Closes a figure or window by its identifier.
 | `id` | `number \| string` | The identifier of the figure or window to close. Use "all" to close all. |
 | `type` | `string` | The type of object to close ('figure' or 'window'). Optional. Default: `'figure'`. |
 
+**Returns:** `*`
+
 ##### `saveFigureDialog(fid)`
 
 Opens a dialog for saving a figure in various formats.
@@ -3132,23 +3294,30 @@ Opens a dialog for saving a figure in various formats.
 | --- | --- | --- |
 | `fid` | `String` | The figure identifier. |
 
-##### `saveFigure(fid, figure_path, size)`
+**Returns:** `Promise.<void>`
+
+##### `saveFigure(fid, figure_target, [size])`
 
 Saves a figure to a specified path in various formats.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `fid` | `String` | The figure identifier. |
-| `figure_path` | `String` | The path where the figure should be saved. |
-| `size` | `Array` | Optional dimensions [width, height] to use if saving as a PDF. |
+| `figure_target` | `string \| Object` | Export path or save-dialog target. |
+| `size` | `Array` | Optional PDF dimensions as width and height. Optional. |
 
-##### `legend(label)`
+**Returns:** `Promise.<void>`
+
+##### `legend(label, state)`
 
 Sets the label for the x-axis of the active figure.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `label` | `String` | The label for the x-axis. |
+| `state` | `*` |  |
+
+**Returns:** `void`
 
 ##### `xlabel(label)`
 
@@ -3158,6 +3327,8 @@ Sets the label for the x-axis of the active figure.
 | --- | --- | --- |
 | `label` | `String` | The label for the x-axis. |
 
+**Returns:** `void`
+
 ##### `ylabel(label)`
 
 Sets the label for the y-axis of the active figure.
@@ -3165,6 +3336,8 @@ Sets the label for the y-axis of the active figure.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `label` | `String` | The label for the y-axis. |
+
+**Returns:** `void`
 
 ##### `zlabel(label)`
 
@@ -3174,6 +3347,8 @@ Sets the label for the z-axis of the active figure.
 | --- | --- | --- |
 | `label` | `String` | The label for the z-axis. |
 
+**Returns:** `void`
+
 ##### `title(label)`
 
 Sets the title of the active figure.
@@ -3181,6 +3356,8 @@ Sets the title of the active figure.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `label` | `String` | The title text. |
+
+**Returns:** `void`
 
 ##### `xlim(lim)`
 
@@ -3190,6 +3367,8 @@ Sets the xlim of the active figure.
 | --- | --- | --- |
 | `lim` | `String` | x limits. |
 
+**Returns:** `void`
+
 ##### `ylim(lim)`
 
 Sets the ylim of the active figure.
@@ -3198,6 +3377,8 @@ Sets the ylim of the active figure.
 | --- | --- | --- |
 | `lim` | `String` | y limits. |
 
+**Returns:** `void`
+
 ##### `zlim(lim)`
 
 Sets the zlim of the active figure.
@@ -3205,6 +3386,8 @@ Sets the zlim of the active figure.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `lim` | `String` | z limits. |
+
+**Returns:** `void`
 
 ##### `view(azimuth, elevation)`
 
@@ -3215,6 +3398,8 @@ Adjusts the view based on azimuth and elevation angles.
 | `azimuth` | `number` | The azimuth angle. |
 | `elevation` | `number` | The elevation angle. |
 
+**Returns:** `void`
+
 ##### `zoom(factor)`
 
 Adjusts the zoom based on zoom factor.
@@ -3222,6 +3407,8 @@ Adjusts the zoom based on zoom factor.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `factor` | `number` | The zoom factor. |
+
+**Returns:** `void`
 
 ##### `axis(style)`
 
@@ -3231,6 +3418,8 @@ Applies the specified style to the active figure's plot axis.
 | --- | --- | --- |
 | `style` | `Object` | The style configuration to apply to the axis. |
 
+**Returns:** `void`
+
 ##### `printFigure(filename, options)`
 
 Prints the currently active figure to a file.
@@ -3239,6 +3428,8 @@ Prints the currently active figure to a file.
 | --- | --- | --- |
 | `filename` | `String` | The name of the file where the figure should be printed. |
 | `options` | `Object` | Printing options. |
+
+**Returns:** `Promise.<void>`
 
 ##### `plot(traces, options)`
 
@@ -3260,6 +3451,8 @@ Updates plot data by delegating to the `update` method.
 | `traces` | `Object` | The trace data to be updated in the plot. |
 | `N` | `number` | The data length or index for updating the plot. |
 
+**Returns:** `void`
+
 ##### `updatePlotById(data)`
 
 Updates plot data by id by delegating to the `updateById` method.
@@ -3268,24 +3461,30 @@ Updates plot data by id by delegating to the `updateById` method.
 | --- | --- | --- |
 | `data` | `Object \| Array.<Object>` | Trace update object(s) to apply to the active plot. |
 
+**Returns:** `void`
+
 ##### `hideFigureMenu()`
 
 Hides figure menu.
+
+**Returns:** `void`
 
 ##### `showFigureMenu()`
 
 Shows figure menu.
 
-##### `loadJsonFigure(file_path, id)`
+**Returns:** `void`
+
+##### `loadJsonFigure(fid, [file_path])`
 
 Loads figure from JSON file
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `file_path` | `String` | Absolute or relative path to the JSON file of figure. |
-| `id` | `Number` | Identifier for the figure. |
+| `fid` | `number` | Identifier for the figure. |
+| `file_path` | `string` | Absolute or relative path to the JSON file. Optional. |
 
-**Returns:** `Number` The identifier of the opened or updated figure.
+**Returns:** `Promise.<(number|false)>` Figure identifier or cancellation.
 
 #### time
 
@@ -3303,27 +3502,27 @@ Starts a timer for measuring elapsed time. To be used with `toc` to measure time
 
 ##### `toc([tic])`
 
-Calculates the wall-clock time elapsed since a specified start time or the last call to `tic()`, in seconds.
+Calculates elapsed time since a specified timestamp or the last read of `tic`.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `tic` | `number` | The start time in milliseconds from which to calculate elapsed time. If omitted, uses the last time recorded by `tic()`. Optional. |
+| `tic` | `number` | Start timestamp in seconds. Optional. |
 
 **Returns:** `number` The elapsed time in seconds.
 
 ##### `tocms([tic])`
 
-Calculates the wall-clock time elapsed since a specified start time or the last call to `tic()`, in seconds.
+Calculates elapsed time since a specified timestamp or the last read of `tic`.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `tic` | `number` | The start time in milliseconds from which to calculate elapsed time. If omitted, uses the last time recorded by `tic()`. Optional. |
+| `tic` | `number` | Start timestamp in seconds. Optional. |
 
 **Returns:** `number` The elapsed time in milliseconds.
 
 ##### `getTimestamp()`
 
-Gets the current Unix timestamp adjusted for a specified timezone.
+Gets the current Unix timestamp in milliseconds.
 
 **Returns:** `number` The current Unix timestamp as an integer.
 
@@ -3370,6 +3569,8 @@ Sets the timezone to be used for time calculations and formatting. This method a
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `tz` | `String` | The timezone identifier (e.g., "America/New_York", "Europe/Paris") to be set for all time-related operations. |
+
+**Returns:** `void`
 
 #### array
 
@@ -3509,9 +3710,11 @@ Sets a subset of array elements based on provided indices.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `A` | `Array` | The target array. |
+| `A` | `Array \| TypedArray` | The target array. |
 | `indices` | `Array.<number>` | The indices at which to set values. |
-| `B` | `Array` | The array of values to set. |
+| `B` | `*` | An array of values or a single value to assign at every index. |
+
+**Returns:** `void`
 
 ##### `setSubB(A, b, B)`
 
@@ -3519,9 +3722,11 @@ Sets a subset of array elements based on provided boolean indices.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `A` | `Array` | The target array to modify. |
-| `b` | `Array.<boolean>` | A boolean array indicating which elements to set (true = set, false = skip). |
-| `B` | `Array` | The array of values to set at the indices determined by `b`. |
+| `A` | `Array \| TypedArray` | The target array to modify. |
+| `b` | `ArrayLike.<(boolean\|number)>` | A mask selecting elements with nonzero or true values. |
+| `B` | `*` | An array of values or a single value to assign wherever the mask selects. |
+
+**Returns:** `void`
 
 ##### `getSub(A, indices)`
 
@@ -3529,7 +3734,7 @@ Retrieves a subset of array elements based on provided indices.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `A` | `Array` | The source array. |
+| `A` | `Array \| TypedArray` | The source array. |
 | `indices` | `Array.<number>` | The indices of elements to retrieve. |
 
 **Returns:** `Array` An array containing the retrieved elements.
@@ -3540,8 +3745,8 @@ Retrieves a subset of array elements based on provided indices.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `A` | `Array` | The source array. |
-| `b` | `Array.<boolean>` | A boolean array indicating which elements to retrieve. |
+| `A` | `Array \| TypedArray` | The source array. |
+| `b` | `ArrayLike.<(boolean\|number)>` | A mask selecting elements with nonzero or true values. |
 
 **Returns:** `Array` An array containing the retrieved elements.
 
@@ -3681,7 +3886,7 @@ Creates an n-dimensional array.
 
 **Returns:** `Array` The newly created n-dimensional array.
 
-##### `createFilledArray(length, val, [dimensions])`
+##### `createFilledArray(length, val, [dimensions], rest)`
 
 Creates an n-dimensional array filled with a specific value.
 
@@ -3690,6 +3895,7 @@ Creates an n-dimensional array filled with a specific value.
 | `length` | `number` | The size of the first dimension. |
 | `val` | `*` | The value to fill the array with. |
 | `dimensions` | `number` | Sizes of subsequent dimensions. Optional. |
+| `rest` | `*` |  |
 
 **Returns:** `Array` The filled n-dimensional array.
 
@@ -3702,6 +3908,8 @@ Fills the array with a specific value.
 | `val` | `*` | The value to fill the array with. |
 | `A` | `Array` | The array to fill. |
 | `length` | `number` | The number of elements to fill. |
+
+**Returns:** `void`
 
 ##### `NaNs(size)`
 
@@ -3754,7 +3962,7 @@ Scales an array by a scalar.
 
 **Returns:** `Array.<number>` The scaled array.
 
-##### `linspace(x1, x2, [N])`
+##### `linspace(x1, x2, [rows])`
 
 Creates a linearly spaced vector.
 
@@ -3762,9 +3970,9 @@ Creates a linearly spaced vector.
 | --- | --- | --- |
 | `x1` | `number` | The start value. |
 | `x2` | `number` | The end value. |
-| `N` | `number` | The number of points. Optional. Default: `100`. |
+| `rows` | `number` | The number of points. Optional. Default: `100`. |
 
-**Returns:** `Array.<number>` The linearly spaced vector.
+**Returns:** `Array.<number>` The linearly spaced vector, containing only the end value when one point is requested.
 
 ##### `range(args)`
 
@@ -3846,15 +4054,15 @@ Raises elements of an array or matrix to the power of elements in another array 
 
 ##### `dot(x, y, [cols])`
 
-Calculates the dot product of two vectors or matrices.
+Calculates the dot product of two vectors or of corresponding matrix columns.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `x` | `Array.<number>` | The first input vector or flat array. |
 | `y` | `Array.<number>` | The second input vector or flat array. |
-| `cols` | `number` | Optional number of columns to reshape the inputs into matrices. Optional. |
+| `cols` | `number` | Number of columns when the inputs store matrices in column-major order. Optional. |
 
-**Returns:** `number | Array.<Array.<number>>` The resulting dot product, either as a scalar or a matrix.
+**Returns:** `number | Array.<number>` The vector dot product, or one dot product per column.
 
 ##### `lZero(e)`
 
@@ -3868,13 +4076,13 @@ Determines if the element is greater than zero.
 
 ##### `b2i(arr)`
 
-Converts a boolean array into an array of indices where the values are `true`.
+Converts a boolean or numeric mask into an array of selected indices.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `arr` | `Array.<boolean>` | The input array of boolean values. |
+| `arr` | `ArrayLike.<(boolean\|number)>` | The mask to read. |
 
-**Returns:** `Array.<number>` An array of indices corresponding to `true` values in the input array.
+**Returns:** `Array.<number>` The indices with truthy values in the mask.
 
 ##### `average(arr)`
 
@@ -4271,8 +4479,8 @@ Reshapes an array into a new dimension.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `A` | `Array` | The array to reshape. |
-| `rows` | `number` | The number of rows in the new shape. |
-| `cols` | `number` | The number of columns in the new shape. |
+| `rows` | `number \| symbol` | Number of rows, or the workspace `_` selector to infer it. |
+| `cols` | `number \| symbol` | Number of columns, or the workspace `_` selector to infer it. |
 
 **Returns:** `Array` The reshaped array.
 
@@ -4284,7 +4492,7 @@ Finds the maximum element in the array and its index, excluding NaN values.
 | --- | --- | --- |
 | `A` | `Array.<number>` | The array to search. |
 
-**Returns:** `Array` An array containing the max value and its index.
+**Returns:** `Array` The maximum and its first index, or [NaN, -1] if there is no maximum.
 
 ##### `mini(A)`
 
@@ -4294,11 +4502,11 @@ Finds the minimum element in the array and its index, excluding NaN values.
 | --- | --- | --- |
 | `A` | `Array.<number>` | The array to search. |
 
-**Returns:** `Array` An array containing the min value and its index.
+**Returns:** `Array` The minimum and its first index, or [NaN, -1] if there is no minimum.
 
 ##### `sorti(A)`
 
-Sorts the array in ascending order with indices, excluding NaN values.
+Sorts the array in ascending order with indices, placing NaN values last.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -4317,6 +4525,8 @@ Computes the weighted sum of two vectors and stores the result in the `ret` arra
 | `v1` | `Array.<number>` | The first vector. |
 | `w2` | `number` | Weight for the second vector. |
 | `v2` | `Array.<number>` | The second vector. |
+
+**Returns:** `void`
 
 ##### `condiff(A)`
 
@@ -4494,17 +4704,17 @@ Calculates the gradient color between two colors based on a percentage.
 
 **Returns:** `Array.<number>` The RGB values of the calculated gradient color.
 
-##### `rgb2hex(r, g, b)`
+##### `rgb2hex(r, [g], [b])`
 
-Converts RGB color values to HEX.
+Converts an RGB triplet to hex. When all channels are at most 1, the triplet uses normalized channels.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `r` | `number` | The red color value (0-255). |
-| `g` | `number` | The green color value (0-255). |
-| `b` | `number` | The blue color value (0-255). |
+| `r` | `number \| Array.<number>` | Red channel or RGB triplet. |
+| `g` | `number` | Green channel. Optional. |
+| `b` | `number` | Blue channel. Optional. |
 
-**Returns:** `Array.<number>` The HEX representation of the color.
+**Returns:** `string` Hexadecimal color code.
 
 ##### `rgbToHsl(r, g, b)`
 
@@ -4551,6 +4761,8 @@ Converts text to speech using the Web Speech API.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `msg` | `string` | The text message to be spoken. |
+
+**Returns:** `void`
 
 ##### `num2str(num, precision)`
 
@@ -4661,18 +4873,18 @@ Converts an int16 number to four ASCII characters representing its hexadecimal v
 
 ##### `uint8sToInt16(part1, part2)`
 
-Combines two uint8 values into an int16 value.
+Decodes a big-endian signed 16-bit field.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `part1` | `number` | The first uint8 value. |
 | `part2` | `number` | The second uint8 value. |
 
-**Returns:** `number` The combined int16 value.
+**Returns:** `number` Signed value, or NaN if a byte is missing.
 
 ##### `uint8sToInt32(part1, part2, part3, part4)`
 
-Combines four uint8 values into an int32 value.
+Decodes a big-endian signed 32-bit field.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -4681,11 +4893,11 @@ Combines four uint8 values into an int32 value.
 | `part3` | `number` | The third uint8 value. |
 | `part4` | `number` | The fourth uint8 value. |
 
-**Returns:** `number` The combined int32 value.
+**Returns:** `number` Signed value, or NaN if a byte is missing.
 
 ##### `uint8sToFloat(part1, part2, part3, part4)`
 
-Converts four uint8 values into a floating-point number.
+Decodes a little-endian IEEE 754 single-precision field.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -4694,7 +4906,7 @@ Converts four uint8 values into a floating-point number.
 | `part3` | `number` | The third uint8 value. |
 | `part4` | `number` | The fourth uint8 value. |
 
-**Returns:** `number` The floating-point number.
+**Returns:** `number` Floating-point value, or NaN if a byte is missing.
 
 ##### `uint16ToInt16(num)`
 
@@ -4718,7 +4930,7 @@ Converts a uint8 number to two ASCII characters.
 
 ##### `ms2time(ms)`
 
-Converts milliseconds to a time string in mm:ss format.
+Formats a finite duration as minutes and seconds, with a leading minus sign when needed.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -4822,7 +5034,7 @@ Retrieves the enumeration value based on a property match.
 | `prop` | `string` | The property name to match. |
 | `val` | `*` | The property value to match. |
 
-**Returns:** `number` The enumeration key as a number, or the index if not found.
+**Returns:** `number` The numeric key of the first match, or -1 if no match exists.
 
 ##### `invertEnum(enum_object, [prop])`
 
@@ -4846,13 +5058,14 @@ Converts an array of numbers to a string of hexadecimal values, optionally prefi
 
 **Returns:** `string` A string of hexadecimal values.
 
-##### `arrayToASCII(array)`
+##### `arrayToASCII(array, A)`
 
 Converts an array of numbers to an ASCII string.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `array` | `Array.<number>` | The array of numbers to convert. |
+| `A` | `*` |  |
 
 **Returns:** `string` The ASCII string representation of the array.
 
@@ -4890,7 +5103,7 @@ Converts a value to its equivalent RC (Radio Control) signal value, accounting f
 
 ##### `checkValueUpdate(data)`
 
-Checks if a value has been updated and updates the last value if it has.
+Stores a changed value and treats repeated NaN samples as unchanged.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -4905,6 +5118,8 @@ Resets the value and last value properties of an object.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `data` | `Object` | The object whose value and last value properties will be reset. |
+
+**Returns:** `void`
 
 ##### `adcToNewtons(adc_count, load_cell_capacity, [adc_resolution], [adc_gain], [adc_sensitivity], [adc_bipolar])`
 
@@ -4923,13 +5138,13 @@ Converts an ADC count to force in Newtons.
 
 ##### `data2blobUrl(file_path_in)`
 
-Converts file data from a given path to a blob URL.
+Creates a blob URL for a file and releases it when the workspace is cleared.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `file_path_in` | `string` | Relative path from the application's base path to the file. |
+| `file_path_in` | `string` | Absolute path, workspace-relative path or application-relative path. |
 
-**Returns:** `string` A blob URL representing the file's data.
+**Returns:** `string | false` Blob URL, or false if the file could not be read.
 
 ##### `trbl2xy(cont_width, cont_height, width, height, top, right, bottom, left)`
 
@@ -4994,6 +5209,8 @@ Reads and draws an audio sample in the realm that owns the analyser and canvas.
 | `context` | `CanvasRenderingContext2D` | Canvas drawing context. |
 | `width` | `number` | Canvas width. |
 | `height` | `number` | Canvas height. |
+
+**Returns:** `void`
 
 ##### `checkDriver(driver_name)`
 
@@ -5074,6 +5291,8 @@ Registers a callback function to be called when a gamepad is connected.
 | --- | --- | --- |
 | `callback` | `function` | The function to execute when a gamepad connects. |
 
+**Returns:** `void`
+
 ##### `onGamepadDisconnected(callback)`
 
 Registers a callback function to be called when a gamepad is disconnected.
@@ -5081,6 +5300,8 @@ Registers a callback function to be called when a gamepad is disconnected.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `callback` | `function` | The function to execute when a gamepad disconnects. |
+
+**Returns:** `void`
 
 ##### `getGamepad(id, dt)`
 
@@ -5119,7 +5340,7 @@ Opens a new window to display the webcam feed from the specified device.
 | --- | --- | --- |
 | `device_id` | `string` | The unique identifier of the webcam device to use. |
 
-**Returns:** `Promise.<WebcamResult>` An object containing the window instance, video element, and media stream.
+**Returns:** `Promise.<(WebcamResult|false)>` Preview resources, or false if startup was stopped.
 
 ##### `webcamCapture(opts, frameCallback, [editCallback])`
 
@@ -5131,6 +5352,8 @@ Initiates webcam video capture.
 | `frameCallback` | `function` | Callback invoked with each frame's image data buffer. |
 | `editCallback` | `function` | Optional callback to edit each frame before processing. Optional. |
 
+**Returns:** `*`
+
 ##### `getDesktopSources()`
 
 Retrieves desktop sources from the current environment.
@@ -5139,9 +5362,9 @@ Retrieves desktop sources from the current environment.
 
 ##### `showDesktopSources()`
 
-Displays the available desktop sources by generating and injecting HTML elements for each source.
+Displays desktop source previews without blocking the workspace during discovery.
 
-**Returns:** `void`
+**Returns:** `Promise.<void>` Completion of discovery and display.
 
 ##### `desktopCapture(opts, frameCallback, [editCallback])`
 
@@ -5152,6 +5375,8 @@ Initiates desktop screen capture.
 | `opts` | `Object` | Configuration options for desktop capture. |
 | `frameCallback` | `function` | Callback invoked with each frame's image data buffer. |
 | `editCallback` | `function` | Optional callback to edit each frame before processing. Optional. |
+
+**Returns:** `Promise.<(Object|false)>` Capture controls or false if startup was stopped.
 
 ##### `capture(opts, opts.id, opts.type, frameCallback, [editCallback])`
 
@@ -5165,7 +5390,7 @@ Captures media frames based on the provided options.
 | `frameCallback` | `function` | Callback invoked with each frame's image data buffer. |
 | `editCallback` | `function` | Optional callback to edit each frame before processing. Optional. |
 
-**Returns:** `Object` An object containing control functions and resources for the capture session.
+**Returns:** `Promise.<(Object|false)>` Capture controls and resources, or false if startup was stopped.
 
 **Returns:** `function` return.stop - Function to stop the capture.
 
@@ -5187,7 +5412,7 @@ Gets supported camera resolutions for a specific device.
 | --- | --- | --- |
 | `device_id` | `string` | The camera device ID. |
 
-**Returns:** `Promise.<Array.<Object>>` Supported resolutions.
+**Returns:** `Promise.<Array.<Object>>` Supported resolutions found before the scan completed or stopped.
 
 ##### `showAudioWaveform(device_id, [fftSize])`
 
@@ -5198,9 +5423,9 @@ Displays an audio waveform on the canvas.
 | `device_id` | `string` | The microphone device ID. |
 | `fftSize` | `number` | FFT size for analysis. Optional. Default: `2048`. |
 
-**Returns:** `Object` Controls to stop or reset the waveform.
+**Returns:** `Promise.<(Object|false)>` Waveform controls or false if startup was stopped.
 
-##### `startVideoRecording(source, [opts])`
+##### `startVideoRecording(source, [opts], [startup_signal])`
 
 Records video from the specified canvas element, webcam deviceId, or desktop sourceId and returns a MediaRecorder augmented with an async stopRecording() that finalizes and saves the file.
 
@@ -5208,8 +5433,9 @@ Records video from the specified canvas element, webcam deviceId, or desktop sou
 | --- | --- | --- |
 | `source` | `HTMLCanvasElement \| string` | Canvas element, webcam deviceId, or desktop sourceId to capture. |
 | `opts` | `Object` | Optional settings: type ('canvas' \| 'webcam' \| 'desktop'), fps, mimeType, and videoBitsPerSecond. Optional. Default: `{}`. |
+| `startup_signal` | `AbortSignal` | Optional source window lifetime during media acquisition. Optional. |
 
-**Returns:** `MediaRecorder` - MediaRecorder that streams the capture and provides a helper to stop and save.
+**Returns:** `Promise.<(MediaRecorder|false)>` Recorder with a stop-and-save helper, or false if startup did not complete.
 
 #### serial_device
 
@@ -5252,15 +5478,15 @@ Checks if there is a USB device connected using a CH340 chip.
 
 **Returns:** `boolean` True if the device is found, false otherwise.
 
-##### `connectSerialPorts(port, [baudrate], [opts])`
+##### `connectSerialPorts(port_path, [baudrate], [opts_in])`
 
 Opens a serial port.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `port` | `string` | Port path. |
+| `port_path` | `string` | Port path. |
 | `baudrate` | `number` | Baud rate. Optional. Default: `9600`. |
-| `opts` | `object` | Additional options. Optional. Default: `{}`. |
+| `opts_in` | `Object` | Additional serial port options. Optional. Default: `{}`. |
 
 **Returns:** `SerialPort` The opened SerialPort instance.
 
@@ -5274,7 +5500,7 @@ Opens a window to choose a serial port.
 
 Opens a window to choose serial options.
 
-**Returns:** `Promise.<(string|false)>`
+**Returns:** `Promise.<Array>` Selected port and baud rate, or two false values on cancellation.
 
 ##### `openSerialTerminal(port_path, [baudrate], [opts])`
 
@@ -5300,13 +5526,14 @@ Prompts the user to choose serial options and opens a serial terminal if a valid
 
 #### file_system
 
-##### `readFile(file_path)`
+##### `readFile(file_path, args)`
 
 Reads the content of a file at the specified path.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `file_path` | `string` | Path to the file. |
+| `args` | `*` |  |
 
 **Returns:** `Buffer | string | false` The content of the file or false in case of an error.
 
@@ -5319,9 +5546,9 @@ Extract substring from file using range
 | `filepath` | `string` | Path to file |
 | `range` | `Array` | Character range [start, end] |
 
-**Returns:** `string` - Extracted substring
+**Returns:** `string | false` Extracted substring or false if the file could not be read.
 
-##### `writeFile(file_path, data)`
+##### `writeFile(file_path, data, args)`
 
 Writes data to a specified file synchronously. This method should overwrite the file if it already exists.
 
@@ -5329,6 +5556,7 @@ Writes data to a specified file synchronously. This method should overwrite the 
 | --- | --- | --- |
 | `file_path` | `string` | The path to the file where data will be written. |
 | `data` | `Buffer \| string` | The data to write to the file. |
+| `args` | `*` |  |
 
 **Returns:** `boolean` Returns true if the file was written successfully, false if an error occurred.
 
@@ -5342,25 +5570,26 @@ Deletes a specified file synchronously.
 
 **Returns:** `boolean` Returns true if the file was deleted successfully, false if an error occurred.
 
-##### `readDir(folder)`
+##### `readDir(folder, args)`
 
 Reads the contents of a directory synchronously.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `folder` | `string` | The path to the directory. |
+| `args` | `*` |  |
 
 **Returns:** `Array.<string> | false` An array of filenames or false in case of an error.
 
 ##### `deleteDir(file_path)`
 
-Deletes a specified file synchronously.
+Deletes a directory and its contents synchronously.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `file_path` | `string` | The path to the file that should be deleted. |
+| `file_path` | `string` | The directory path. |
 
-**Returns:** `boolean` Returns true if the file was deleted successfully, false if an error occurred.
+**Returns:** `boolean` Whether the removal succeeded.
 
 ##### `moveFile(source, destination)`
 
@@ -5371,6 +5600,8 @@ Moves a file from source to destination.
 | `source` | `string` | The path to the source file. |
 | `destination` | `string` | The path to the destination file. |
 
+**Returns:** `boolean` Whether the file was moved.
+
 ##### `copyFile(source, destination)`
 
 Copies a file from source to destination.
@@ -5380,14 +5611,16 @@ Copies a file from source to destination.
 | `source` | `string` | The path to the source file. |
 | `destination` | `string` | The path to the destination file. |
 
-##### `filesInFolder(folder, ext)`
+**Returns:** `boolean` Whether the file was copied.
+
+##### `filesInFolder(folder, [ext])`
 
 Lists files in a specified folder, optionally filtering by extension.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `folder` | `string` | Path to the folder. |
-| `ext` | `string` | File extension filter. |
+| `ext` | `string` | File extension filter. The default lists filenames containing a dot. Optional. |
 
 **Returns:** `Array.<string> | void` Array of file paths matching the extension in the specified folder.
 
@@ -5399,27 +5632,27 @@ Lists all files in a specified folder
 | --- | --- | --- |
 | `folder` | `string` | Path to the folder. |
 
-**Returns:** `Array.<string> | void` Array of file names.
+**Returns:** `Array.<string> | false` Array of file names or false when a directory cannot be read.
 
 ##### `chooseFile(options)`
 
-Opens a dialog for the user to choose a file, synchronously.
+Opens a file picker, using an asynchronous picker when required by the host.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `options` | `Object` | Configuration options for the dialog. |
 
-**Returns:** `string | Array.<string>` The selected file path(s) or an empty array if canceled.
+**Returns:** `string | Array.<string> | Promise.<(string|Array.<string>)>` Selected paths or an empty array after cancellation.
 
-##### `chooseFolder(options)`
+##### `chooseFolder([options_in])`
 
-Opens a dialog for the user to choose a folder, synchronously.
+Opens a directory picker, using an asynchronous picker when required by the host.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `options` | `Object` | Configuration options for the dialog. |
+| `options_in` | `Object` | Picker configuration. Optional. |
 
-**Returns:** `string | Array.<string>` The selected folder path(s) or an empty array if canceled.
+**Returns:** `string | Array.<string> | Promise.<(string|Array.<string>)>` Selected paths or an empty array after cancellation.
 
 ##### `getDefaultPath(type)`
 
@@ -5438,6 +5671,8 @@ Opens the specified folder in the system's file manager.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `filepath` | `string` | Path to the folder. |
+
+**Returns:** `void`
 
 ##### `makeDirectory(directory)`
 
@@ -5469,6 +5704,8 @@ Opens the specified directory in the system's file manager. Alias for `openFolde
 | --- | --- | --- |
 | `filepath` | `string` | Path to the directory. |
 
+**Returns:** `void`
+
 ##### `showFolder(filepath)`
 
 Shows the specified folder in the system's file manager. Alias for `openFolder`.
@@ -5476,6 +5713,8 @@ Shows the specified folder in the system's file manager. Alias for `openFolder`.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `filepath` | `string` | Path to the folder. |
+
+**Returns:** `void`
 
 ##### `showDir(filepath)`
 
@@ -5485,9 +5724,13 @@ Shows the specified directory in the system's file manager. Alias for `openDir`.
 | --- | --- | --- |
 | `filepath` | `string` | Path to the directory. |
 
+**Returns:** `void`
+
 ##### `openProgramFolder()`
 
 Opens the program's root folder in the system's file manager.
+
+**Returns:** `void`
 
 ##### `showFileInFolder(filepath)`
 
@@ -5497,6 +5740,8 @@ Shows the specified file in its containing folder within the system's file manag
 | --- | --- | --- |
 | `filepath` | `string` | Path to the file. |
 
+**Returns:** `void`
+
 ##### `showFileInDir(filepath)`
 
 Shows the specified file in its containing directory within the system's file manager. Alias for `showFileInFolder`.
@@ -5505,16 +5750,19 @@ Shows the specified file in its containing directory within the system's file ma
 | --- | --- | --- |
 | `filepath` | `string` | Path to the file. |
 
-##### `readcsv(filePath, delimiter)`
+**Returns:** `void`
 
-Reads a CSV file and returns a promise that resolves with the parsed data.
+##### `readcsv(filePath, delimiter, [hasHeader])`
+
+Reads a CSV file as trimmed strings, including quoted fields.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `filePath` | `string` | Path to the CSV file. |
 | `delimiter` | `string` | Delimiter used in the CSV file (e.g., ',', ';', '\t'). Default: `,`. |
+| `hasHeader` | `boolean` |  Optional. Default: `false`. |
 
-**Returns:** `Array.<Object>` - Parsed CSV data as an array of objects.
+**Returns:** `Array.<(Object|Array.<string>)> | false` Parsed rows or false if the file could not be read.
 
 ##### `checkFile(file)`
 
@@ -5524,6 +5772,8 @@ Checks if the specified file exists.
 | --- | --- | --- |
 | `file` | `string` | The path to the file to check. |
 
+**Returns:** `*`
+
 ##### `existFile(file)`
 
 Checks if the specified file exists.
@@ -5531,6 +5781,8 @@ Checks if the specified file exists.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `file` | `string` | The path to the file to check. |
+
+**Returns:** `*`
 
 ##### `checkDirectory(directory)`
 
@@ -5540,6 +5792,8 @@ Checks if the specified directory exists.
 | --- | --- | --- |
 | `directory` | `string` | The path to the directory to check. |
 
+**Returns:** `*`
+
 ##### `existDirectory(directory)`
 
 Checks if the specified directory exists.
@@ -5547,6 +5801,8 @@ Checks if the specified directory exists.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `directory` | `string` | The path to the directory to check. |
+
+**Returns:** `*`
 
 ##### `copyDir(src, dest)`
 
@@ -5557,6 +5813,8 @@ Recursively copies a directory from the source path to the destination path.
 | `src` | `string` | The source directory path. |
 | `dest` | `string` | The destination directory path. |
 
+**Returns:** `void | false` False if the source or target could not be copied.
+
 ##### `copyFolder(src, dest)`
 
 Copies a folder from the source path to the destination path.
@@ -5565,6 +5823,8 @@ Copies a folder from the source path to the destination path.
 | --- | --- | --- |
 | `src` | `string` | The source folder path. |
 | `dest` | `string` | The destination folder path. |
+
+**Returns:** `*`
 
 ##### `cp(src, dest)`
 
@@ -5575,14 +5835,18 @@ Copies a directory from the source path to the destination path.
 | `src` | `string` | The source directory path. |
 | `dest` | `string` | The destination directory path. |
 
+**Returns:** `*`
+
 ##### `copyDir7z(src, dest)`
 
-Copies a 7z archive from the source path to the destination path, extracts it, and removes the archive.
+Extracts a 7z archive into the destination directory.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `src` | `string` | The source 7z archive path. |
 | `dest` | `string` | The destination directory path. |
+
+**Returns:** `void | false` False if extraction fails.
 
 #### system
 
@@ -5608,6 +5872,8 @@ Executes a system command.
 | --- | --- | --- |
 | `args` | `*` | Command arguments. |
 
+**Returns:** `*`
+
 ##### `spawn(args)`
 
 Executes a system command.
@@ -5616,23 +5882,25 @@ Executes a system command.
 | --- | --- | --- |
 | `args` | `*` | Command arguments. |
 
-##### `spawnTerminal(args, onData, onExit)`
+**Returns:** `*`
+
+##### `spawnTerminal(args, [onData], [onExit])`
 
 Spawns a new PTY-backed terminal session and registers it locally.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `args` | `Array` | Arguments forwarded to PTY spawn (e.g. [file, argv, options]). |
-| `onData` | `function` | Callback invoked on terminal output (string). |
-| `onExit` | `function` | Callback invoked when the terminal exits. |
+| `onData` | `function` | Callback invoked on terminal output (string). Optional. |
+| `onExit` | `function` | Callback invoked when the terminal exits. Optional. |
 
-**Returns:** `PRDC_JSLAB_SYSTEM_TERMINAL` Terminal wrapper instance.
+**Returns:** `PRDC_JSLAB_SYSTEM_TERMINAL | false` Terminal wrapper or false if startup failed.
 
 ##### `getTaskList()`
 
 Retrieves a list of all running tasks on the system.
 
-**Returns:** `Array` An array containing the tasklist output or [false, []] if an error occurred.
+**Returns:** `string | false` The task list output, or false on failure.
 
 ##### `isProgramRunning(program_name)`
 
@@ -5651,7 +5919,7 @@ Attempts to kill a process by its process ID.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `pid` | `number` | The process ID of the process to kill. |
+| `pid` | `number \| string` | Positive process ID as an integer or decimal string. |
 
 **Returns:** `string | boolean` The output of the kill command as a string, or false if an error occurred.
 
@@ -5743,7 +6011,7 @@ Calculates the distance between two points on Earth including altitude differenc
 
 ##### `checkNewLatLon(latlon)`
 
-Checks if the latitude and longitude values have been updated.
+Checks for changed coordinates, treating repeated NaN values as unchanged.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -5778,7 +6046,7 @@ Transforms a local offset (dx, dy, dz) relative to a specified latitude, longitu
 
 **Returns:** `Object` Object containing the transformed latitude, longitude, and altitude.
 
-##### `eastNorthUpTransform(position, dx, dy, dz)`
+##### `eastNorthUpTransform(position, dx, dy, dz, pos)`
 
 Transforms a local offset (dx, dy, dz) relative to a specified East, North, Up position to a new latitude, longitude, and altitude.
 
@@ -5788,6 +6056,7 @@ Transforms a local offset (dx, dy, dz) relative to a specified East, North, Up p
 | `dx` | `number` | Local x offset in meters. |
 | `dy` | `number` | Local y offset in meters. |
 | `dz` | `number` | Local z offset in meters. |
+| `pos` | `*` |  |
 
 **Returns:** `Object` Object containing the transformed latitude, longitude, and altitude.
 
@@ -5801,7 +6070,7 @@ The angles are calculated in the local East-North-Up (ENU) frame of the starting
 | `from_cartesian` | `Cesium.Cartesian3` | The Cartesian coordinates of the starting point. |
 | `to_cartesian` | `Cesium.Cartesian3` | The Cartesian coordinates of the target point. |
 
-**Returns:** `Object` An object containing the calculated heading (in radians from North, positive East) and pitch (in radians from the local horizontal, positive Up).
+**Returns:** `Object` Heading in radians from North and pitch in radians above the horizontal. Both are NaN for coincident points.
 
 ##### `mslToEllipsoidAlt(lat_deg, lon_deg, h_msl_meters)`
 
@@ -5891,6 +6160,8 @@ Executes a ping command to check if an IP address is reachable.
 | `host` | `string` | The IP address or hostname to ping. |
 | `timeout` | `number` | The timeout in milliseconds for the ping command. |
 
+**Returns:** `Promise.<boolean>` Whether a reply was received before workspace cleanup.
+
 ##### `pingAddressSync(host, timeout)`
 
 Executes a ping command synchronized to check if an IP address is reachable.
@@ -5899,6 +6170,8 @@ Executes a ping command synchronized to check if an IP address is reachable.
 | --- | --- | --- |
 | `host` | `string` | The IP address or hostname to ping. |
 | `timeout` | `number` | The timeout in milliseconds for the ping command. |
+
+**Returns:** `boolean` Whether the host sent an echo reply.
 
 ##### `findFirstUnusedPort(port, min_port, max_port)`
 
@@ -5909,6 +6182,8 @@ Finds the first unused port within a specified range, checking sequentially from
 | `port` | `number` | The starting port number to check. |
 | `min_port` | `number` | The minimum port number in the range. |
 | `max_port` | `number` | The maximum port number in the range. |
+
+**Returns:** `Promise.<(number|false)>` First confirmed unused port, or false when no port can be confirmed.
 
 ##### `ip2dec(ip, [subnets])`
 
@@ -5933,7 +6208,7 @@ Creates a TCP client for communication with a specified host and port.
 
 **Returns:** `PRDC_JSLAB_TCP_CLIENT` An instance of the TCP client with event handlers set up.
 
-##### `tcpServer(host, port, onConnectCallback)`
+##### `tcpServer(host, port, onConnectCallback, args)`
 
 Creates a TCP server to listen on a specified port.
 
@@ -5942,6 +6217,7 @@ Creates a TCP server to listen on a specified port.
 | `host` | `string` | The hostname or IP address. |
 | `port` | `number` | The port number. |
 | `onConnectCallback` | `function` | A callback function that is called when the connection is successfully established. |
+| `args` | `*` |  |
 
 **Returns:** `PRDC_JSLAB_TCP_SERVER` An instance of the TCP server.
 
@@ -5984,13 +6260,14 @@ Initializes and returns a new video call instance.
 
 #### format
 
-##### `getContentType(filePath)`
+##### `getContentType(filePath, file_path)`
 
 Retrieves the MIME type based on the file extension.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `filePath` | `string` | The path to the file. |
+| `file_path` | `string` |  |
 
 **Returns:** `string` The corresponding MIME type.
 
@@ -6185,7 +6462,7 @@ Throws when a duplicate name is found.
 
 ##### `compareMixedValues(a, b)`
 
-Compares mixed values for stable sorting.
+Compares null and undefined first, then numbers and dates, then case-insensitive text.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -6271,7 +6548,7 @@ Parses CSV-like text into rows.
 
 ##### `detectDelimiter(text, [fallback])`
 
-Detects CSV delimiter from the first non-empty line.
+Detects CSV delimiter from the first non-empty record.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -6435,7 +6712,7 @@ Checks if a string is a valid UUID.
 
 ##### `normalizeAngle(angle)`
 
-Normalizes an angle to the range of -180 to 180 degrees.
+Normalizes an angle to the range [-180, 180) degrees.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -6445,7 +6722,7 @@ Normalizes an angle to the range of -180 to 180 degrees.
 
 ##### `normalizeAngle360(angle)`
 
-Normalizes an angle to the range of 0 to 360 degrees.
+Normalizes an angle to the range [0, 360) degrees.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -6949,17 +7226,35 @@ Debounces a function, ensuring it's only invoked once at the end of consecutive 
 
 #### geometry
 
-##### `spaceSearch()`
+##### `spaceSearch(args)`
 
 Creates an instance of PRDC_JSLAB_GEOMETRY_SPACE_SEARCH.
 
-##### `boundaryFollow2D()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `args` | `*` |  |
+
+**Returns:** `PRDC_JSLAB_GEOMETRY_SPACE_SEARCH`
+
+##### `boundaryFollow2D(args)`
 
 Creates an instance of PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D.
 
-##### `boundaryFollow3D()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `args` | `*` |  |
+
+**Returns:** `PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D`
+
+##### `boundaryFollow3D(args)`
 
 Creates an instance of PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_3D.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `args` | `*` |  |
+
+**Returns:** `PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_3D`
 
 ##### `findNearestPoints(points1, points2)`
 
@@ -7122,7 +7417,7 @@ Generates a rotation matrix to rotate from vector a to vector b.
 | `a` | `Array.<number>` | The initial unit vector. |
 | `b` | `Array.<number>` | The target unit vector. |
 
-**Returns:** `Array.<Array.<number>>` - The resulting rotation matrix.
+**Returns:** `Array.<number>` The rotation matrix in column-major order.
 
 ##### `transform(coordinates, scale_factor, rotation_matrix, translation)`
 
@@ -7190,7 +7485,7 @@ Creates a rectangular planes in 3D space, oriented by a normal vector [u, v, w].
 
 **Returns:** `Object` - An object containing line and area trace data for plotting.
 
-##### `createLines3D(x1i, y1i, z1i, x2i, y2i, z2i)`
+##### `createLines3D(x1i, y1i, z1i, x2i, y2i, z2i, opts)`
 
 Creates a lines in 3D space.
 
@@ -7202,10 +7497,11 @@ Creates a lines in 3D space.
 | `x2i` | `Array.<number>` | X2 coordinates of lines. |
 | `y2i` | `Array.<number>` | Y2 coordinates of lines. |
 | `z2i` | `Array.<number>` | Z2 coordinates of lines. |
+| `opts` | `Object` | Options for the operation. |
 
 **Returns:** `Object` - lines object.
 
-##### `createPoints3D(xi, yi, zi)`
+##### `createPoints3D(xi, yi, zi, opts)`
 
 Creates a points in 3D space.
 
@@ -7214,10 +7510,11 @@ Creates a points in 3D space.
 | `xi` | `Array.<number>` | X coordinates of points. |
 | `yi` | `Array.<number>` | Y coordinates of points. |
 | `zi` | `Array.<number>` | Z coordinates of points. |
+| `opts` | `Object` | Options for the operation. |
 
 **Returns:** `Object` - points object.
 
-##### `createText3D(xi, yi, zi)`
+##### `createText3D(xi, yi, zi, texti, dxi, dyi, dzi, opts)`
 
 Creates a points in 3D space.
 
@@ -7226,6 +7523,11 @@ Creates a points in 3D space.
 | `xi` | `Array.<number>` | X coordinates of points. |
 | `yi` | `Array.<number>` | Y coordinates of points. |
 | `zi` | `Array.<number>` | Z coordinates of points. |
+| `texti` | `*` |  |
+| `dxi` | `*` |  |
+| `dyi` | `*` |  |
+| `dzi` | `*` |  |
+| `opts` | `Object` | Options for the operation. |
 
 **Returns:** `Object` - points object.
 
@@ -7284,6 +7586,8 @@ Writes geometry data to an OFF file.
 | `filename` | `string` | The path to the OFF file. |
 | `vertices` | `Array.<Array.<number>>` | Array of vertex coordinates. |
 | `faces` | `Array.<Array.<number>>` | Array of face indices. |
+
+**Returns:** `void`
 
 ##### `readOff(filename)`
 
@@ -7384,7 +7688,7 @@ Simulates a discrete model or a continuous model with zero-order-held input.
 | --- | --- | --- |
 | `sys` | `Object` | Transfer function or state-space model. |
 | `u` | `Array` | Input samples in time order, with one column per input. |
-| `t` | `Array.<number>` | Uniform sample times. Optional. |
+| `t` | `Array.<number> \| TypedArray` | Uniform sample times. Optional. |
 | `Ts` | `number` | Sample interval for a continuous model. Optional. |
 | `x0` | `number \| Array.<number>` | Initial state in the supplied or realized coordinates. Optional. |
 
@@ -7397,7 +7701,7 @@ Simulates the unit step response of a single-input system.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `sys` | `Object` | Transfer function or state-space model. |
-| `Tfinal` | `number \| Array.<number>` | Final time or explicit sample grid. Optional. Default: `10`. |
+| `Tfinal` | `number \| Array.<number> \| TypedArray` | Final time or explicit sample grid. Optional. Default: `10`. |
 
 **Returns:** `Object` Output samples, times, and state trajectory.
 
@@ -7409,7 +7713,7 @@ Simulates the free response from a nonzero initial state.
 | --- | --- | --- |
 | `sys` | `Object` | State-space model. |
 | `x0` | `number \| Array.<number>` | Initial state. |
-| `time` | `number \| Array.<number>` | Final time or uniform grid. Optional. Default: `10`. |
+| `time` | `number \| Array.<number> \| TypedArray` | Final time or uniform grid. Optional. Default: `10`. |
 
 **Returns:** `Object` Output, time, and state samples.
 
@@ -7421,7 +7725,7 @@ Continuous-time direct feedthrough is an impulse and is omitted from sampled out
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `sys` | `Object` | Transfer function or state-space model. |
-| `time` | `number \| Array.<number>` | Final time or uniform grid. Optional. Default: `10`. |
+| `time` | `number \| Array.<number> \| TypedArray` | Final time or uniform grid. Optional. Default: `10`. |
 
 **Returns:** `Object` Output, time, and state samples.
 
@@ -7433,7 +7737,7 @@ Plots the simulated output using the workspace figure API.
 | --- | --- | --- |
 | `sys` | `Object` | Transfer function or state-space model. |
 | `u` | `Array` | Input samples. |
-| `t` | `Array.<number>` | Sample times. Optional. |
+| `t` | `Array.<number> \| TypedArray` | Sample times. Optional. |
 
 **Returns:** `Object` Plot handle.
 
@@ -7444,7 +7748,7 @@ Plots the unit step response using the workspace figure API.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `sys` | `Object` | Single-input model. |
-| `time` | `number \| Array.<number>` | Final time or sample grid. Optional. Default: `10`. |
+| `time` | `number \| Array.<number> \| TypedArray` | Final time or sample grid. Optional. Default: `10`. |
 
 **Returns:** `Object` Plot handle.
 
@@ -7644,13 +7948,14 @@ Draws the root locus using the existing figure API.
 ##### `pid([Kp], [Ki], [Kd], [Tf], [Ts])`
 
 Builds a parallel-form PID with optional first-order derivative roll-off.
+Discrete controllers use backward Euler for integral and derivative terms.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `Kp` | `number` | Proportional gain. Optional. Default: `1`. |
 | `Ki` | `number` | Integral gain. Optional. Default: `0`. |
 | `Kd` | `number` | Derivative gain. Optional. Default: `0`. |
-| `Tf` | `number` | Derivative filter time constant. Use a positive value for a proper derivative controller. Optional. Default: `0`. |
+| `Tf` | `number` | Derivative filter time constant. A positive value makes a continuous derivative controller proper. Optional. Default: `0`. |
 | `Ts` | `number` | Sample time of the returned transfer function. Optional. Default: `0`. |
 
 **Returns:** `Object` Controller transfer function.
@@ -7743,7 +8048,7 @@ Minimizes an unconstrained function using a coordinate descent-like Powell algor
 - argument: The parameter array that minimizes the function.
 - fncvalue: The function value at the minimized parameters.
 
-##### `optimNelderMead(f, x0, [parameters], [parameters.maxIterations], [parameters.nonZeroDelta], [parameters.zeroDelta], [parameters.minErrorDelta], [parameters.minTolerance], [parameters.rho], [parameters.chi], [parameters.psi], [parameters.sigma], [parameters.history])`
+##### `optimNelderMead(f, x0, [parameters], [parameters.maxIterations], [parameters.nonZeroDelta], [parameters.zeroDelta], [parameters.minErrorDelta], [parameters.minTolerance], [parameters.rho], [parameters.chi], [parameters.psi], [parameters.sigma], [parameters.history], args)`
 
 Performs optimization using the Nelder-Mead algorithm.
 
@@ -7762,12 +8067,13 @@ Performs optimization using the Nelder-Mead algorithm.
 | `parameters.psi` | `number` | Contraction coefficient. Optional. Default: `-0.5`. |
 | `parameters.sigma` | `number` | Reduction coefficient. Optional. Default: `0.5`. |
 | `parameters.history` | `Array.<Object>` | Optional array to store the history of simplex states for analysis. Optional. |
+| `args` | `*` |  |
 
 **Returns:** `Object` An object containing:
 - `fx`: The minimum function value found.
 - `x`: The parameters corresponding to the minimum function value.
 
-##### `optimConjugateGradient(f, initial, [params], [params.maxIterations], [params.history])`
+##### `optimConjugateGradient(f, initial, [params], [params.maxIterations], [params.history], args)`
 
 Performs optimization using the Conjugate Gradient method.
 
@@ -7778,13 +8084,14 @@ Performs optimization using the Conjugate Gradient method.
 | `params` | `Object` | Optional parameters to control the optimization process. Optional. |
 | `params.maxIterations` | `number` | Maximum number of iterations to perform. Optional. Default: `initial.length * 20`. |
 | `params.history` | `Array.<Object>` | Optional array to store the history of optimization steps for analysis. Optional. |
+| `args` | `*` |  |
 
 **Returns:** `Object` An object containing:
 - `fx`: The minimum function value found.
 - `x`: The parameters corresponding to the minimum function value.
 - `fxprime`: The gradient of the function at the minimum.
 
-##### `optimGradientDescent(f, initial, [params], [params.maxIterations], [params.learnRate], [params.history])`
+##### `optimGradientDescent(f, initial, [params], [params.maxIterations], [params.learnRate], [params.history], args)`
 
 Performs optimization using the Gradient Descent method.
 
@@ -7796,13 +8103,14 @@ Performs optimization using the Gradient Descent method.
 | `params.maxIterations` | `number` | Maximum number of iterations to perform. Optional. Default: `initial.length * 100`. |
 | `params.learnRate` | `number` | Learning rate or step size for each iteration. Optional. Default: `0.001`. |
 | `params.history` | `Array.<Object>` | Optional array to store the history of optimization steps for analysis. Optional. |
+| `args` | `*` |  |
 
 **Returns:** `Object` An object containing:
 - `fx`: The minimum function value found.
 - `x`: The parameters corresponding to the minimum function value.
 - `fxprime`: The gradient of the function at the minimum.
 
-##### `optimGradientDescentLineSearch(f, initial, [params], [params.maxIterations], [params.learnRate], [params.c1], [params.c2], [params.history])`
+##### `optimGradientDescentLineSearch(f, initial, [params], [params.maxIterations], [params.learnRate], [params.c1], [params.c2], [params.history], args)`
 
 Performs optimization using the Gradient Descent method with Wolfe Line Search.
 
@@ -7816,13 +8124,14 @@ Performs optimization using the Gradient Descent method with Wolfe Line Search.
 | `params.c1` | `number` | Parameter for the Armijo condition in Wolfe Line Search. Optional. Default: `1e-3`. |
 | `params.c2` | `number` | Parameter for the curvature condition in Wolfe Line Search. Optional. Default: `0.1`. |
 | `params.history` | `Array.<Object>` | Optional array to store the history of optimization steps for analysis, including line search details. Optional. |
+| `args` | `*` |  |
 
 **Returns:** `Object` An object containing:
 - `fx`: The minimum function value found.
 - `x`: The parameters corresponding to the minimum function value.
 - `fxprime`: The gradient of the function at the minimum.
 
-##### `optimBisect(f, a, b, [parameters], [parameters.maxIterations], [parameters.tolerance])`
+##### `optimBisect(f, a, b, [parameters], [parameters.maxIterations], [parameters.tolerance], args)`
 
 Performs root finding using the Bisection method.
 
@@ -7834,10 +8143,11 @@ Performs root finding using the Bisection method.
 | `parameters` | `Object` | Optional parameters to control the root-finding process. Optional. |
 | `parameters.maxIterations` | `number` | Maximum number of iterations to perform. Optional. Default: `100`. |
 | `parameters.tolerance` | `number` | Tolerance for convergence. The method stops when the interval width is below this value. Optional. Default: `1e-10`. |
+| `args` | `*` |  |
 
 **Returns:** `number` The root found within the interval [a, b].
 
-##### `fminsearch(f, x0, [parameters], [parameters.maxIterations], [parameters.nonZeroDelta], [parameters.zeroDelta], [parameters.minErrorDelta], [parameters.minTolerance], [parameters.rho], [parameters.chi], [parameters.psi], [parameters.sigma], [parameters.history])`
+##### `fminsearch(f, x0, [parameters], [parameters.maxIterations], [parameters.nonZeroDelta], [parameters.zeroDelta], [parameters.minErrorDelta], [parameters.minTolerance], [parameters.rho], [parameters.chi], [parameters.psi], [parameters.sigma], [parameters.history], args)`
 
 Performs search using the Nelder-Mead algorithm.
 
@@ -7856,6 +8166,7 @@ Performs search using the Nelder-Mead algorithm.
 | `parameters.psi` | `number` | Contraction coefficient. Optional. Default: `-0.5`. |
 | `parameters.sigma` | `number` | Reduction coefficient. Optional. Default: `0.5`. |
 | `parameters.history` | `Array.<Object>` | Optional array to store the history of simplex states for analysis. Optional. |
+| `args` | `*` |  |
 
 **Returns:** `Object` An object containing:
 - `fx`: The minimum function value found.
@@ -7870,13 +8181,13 @@ Finds the minimum of a univariate function within a specified interval using a b
 | `func` | `function` | The function to minimize. Should accept a single number and return a number. |
 | `a` | `number` | The lower bound of the interval. |
 | `b` | `number` | The upper bound of the interval. |
-| `tol` | `number` | The tolerance for convergence (optional). Optional. Default: `1e-5`. |
+| `tol` | `number` | Absolute tolerance in the units of the search interval. Optional. Default: `1e-5`. |
 
 **Returns:** `Object` An object containing:
 - `fx`: The minimum function value found.
 - `x`: The x-value where the function attains its minimum within [a, b].
 
-##### `rcmiga(problem, opts)`
+##### `rcmiga(problem, opts, args)`
 
 Creates an instance of PRDC_JSLAB_LIB_OPTIM_RCMIGA.
 
@@ -7884,6 +8195,9 @@ Creates an instance of PRDC_JSLAB_LIB_OPTIM_RCMIGA.
 | --- | --- | --- |
 | `problem` | `Object` | The optimization problem definition. |
 | `opts` | `Object` | Configuration options for the algorithm. |
+| `args` | `*` |  |
+
+**Returns:** `PRDC_JSLAB_OPTIM_RCMIGA`
 
 #### presentation
 
@@ -7900,7 +8214,7 @@ drag it to move it, and drag any corner to resize it.
 | `file_path` | `String` | Absolute or relative path to the presentation directory. |
 | `type` | `String` | Type of presentation. |
 
-**Returns:** `Promise.<Window>` Resolves to the window context of the opened presentation.
+**Returns:** `Promise.<(Window|false)>` Presentation window context or false if opening was cancelled.
 
 ##### `editPresentation(file_path, type)`
 
@@ -7913,7 +8227,7 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 | `file_path` | `String` | Absolute or relative path to the presentation directory. |
 | `type` | `String` | Type of presentation. |
 
-**Returns:** `Promise.<Window>` Resolves to the window context of the editor window.
+**Returns:** `Promise.<(Window|false)>` Editor window context or false if opening was cancelled.
 
 ##### `updatePresentation(file_path)`
 
@@ -7922,6 +8236,8 @@ Updates generated presentation internal files to the latest JSLAB runtime.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `file_path` | `String` | Absolute or relative path to the presentation directory. |
+
+**Returns:** `*`
 
 ##### `createPresentation(file_path, [opts_in], [open_editor])`
 
@@ -7933,6 +8249,8 @@ Creates a new presentation project on disk and optionally opens it in the editor
 | `opts_in` | `Object` | Extra options Optional. |
 | `open_editor` | `Boolean` | If true, automatically opens the new project in the editor. Optional. Default: `true`. |
 
+**Returns:** `*`
+
 ##### `packPresentation(file_path)`
 
 Packages an existing presentation directory into a ZIP archive beside it.
@@ -7940,6 +8258,8 @@ Packages an existing presentation directory into a ZIP archive beside it.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `file_path` | `String` | Path to the presentation directory to be archived. |
+
+**Returns:** `*`
 
 ##### `makeStandalonePresentation(file_path)`
 
@@ -7949,6 +8269,8 @@ Converts an existing presentation to standalone presentation.
 | --- | --- | --- |
 | `file_path` | `String` | Path to the presentation directory to be archived. |
 
+**Returns:** `*`
+
 ##### `makeOnlinePresentation(file_path)`
 
 Restores a standalone-cleaned presentation back to the normal server-backed form.
@@ -7956,6 +8278,8 @@ Restores a standalone-cleaned presentation back to the normal server-backed form
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `file_path` | `String` | Path to the presentation directory. |
+
+**Returns:** `*`
 
 ##### `presentationToPdf(file_path, run_make_standalone)`
 
@@ -7965,6 +8289,8 @@ Converts an presentation to PDF format.
 | --- | --- | --- |
 | `file_path` | `String` | Path to the presentation directory. |
 | `run_make_standalone` | `Boolean` | Whether to run makeStandalonePresentation method or not. Default: `true`. |
+
+**Returns:** `Promise.<void>`
 
 #### mechanics
 
@@ -7977,13 +8303,13 @@ Plots beam diagrams.
 | `data` | `Array` | Array of objects with x, y, title, xlabel, ylabel |
 | `opts_in` | `Object` | Extra plotting options Optional. |
 
-**Returns:** `Promise.<{extrems: Array.<String>, context: Object}>`
+**Returns:** `Promise.<({extrems: Array.<String>, context: Object}|false)>` The rendered diagram or false if its window closes.
 
 #### gui
 
 ##### `animationControls(fid, options, options.time, options.onFrame, [options.play], [options.loop], [options.speed], [options.speeds], [options.index], [options.interval_ms], [options.position], [options.formatTime], [options.parent], [options.width], [options.unit], [options.onError])`
 
-Adds reusable animation controls to an existing figure and renders its first sample.
+Adds reusable animation controls once the figure and its current plot are ready.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -8004,7 +8330,7 @@ Adds reusable animation controls to an existing figure and renders its first sam
 | `options.unit` | `string` | Unit shown by the default timestamp formatter. Optional. Default: `'s'`. |
 | `options.onError` | `function` | Callback for frame rendering errors. Optional. |
 
-**Returns:** `Promise.<Object>` Controller with play(), pause(), seek(index), setSpeed(speed), setLoop(loop) and dispose().
+**Returns:** `Promise.<(Object|false)>` Playback controller or false if the figure closed during setup.
 
 ##### `isVisible(el)`
 
@@ -8045,6 +8371,8 @@ Attaches `input` and `change` listeners to a slider and forwards events to a cal
 | `el` | `string \| HTMLElement` | The slider element or a selector for delegated listening. |
 | `fun` | `function` | The function to invoke each time the slider emits `input` or `change`. |
 
+**Returns:** `void`
+
 ##### `onInput(el, fun, [validator])`
 
 Fires a callback when an input loses focus or the user presses Enter, with optional delegation.
@@ -8054,6 +8382,8 @@ Fires a callback when an input loses focus or the user presses Enter, with optio
 | `el` | `string \| HTMLElement` | Target element or CSS selector for delegation. |
 | `fun` | `function` | Callback executed with `this` bound to the element that triggered the event. |
 | `validator` | `function` | Optional predicate that must return `true` for the callback to fire. Optional. |
+
+**Returns:** `void`
 
 ##### `onInputChange(el, fun, [validator])`
 
@@ -8065,6 +8395,8 @@ Detects actual value changes in an input and invokes a callback after validation
 | `fun` | `function` | Callback executed when the value truly changes. |
 | `validator` | `function` | Optional predicate to approve or reject the change. Optional. |
 
+**Returns:** `void`
+
 ##### `onActiveInputChange(el, fun, [validator])`
 
 Like `onInputChange` but triggers only while the element remains focused (active input).
@@ -8075,6 +8407,8 @@ Like `onInputChange` but triggers only while the element remains focused (active
 | `fun` | `function` | Callback executed when the value changes during active editing. |
 | `validator` | `function` | Optional predicate to approve or reject the change. Optional. |
 
+**Returns:** `void`
+
 ##### `setInputValue(el_or_sel, val)`
 
 Programmatically sets an input’s value and records it as the baseline for change tracking.
@@ -8083,6 +8417,8 @@ Programmatically sets an input’s value and records it as the baseline for chan
 | --- | --- | --- |
 | `el_or_sel` | `string \| HTMLElement` | The input element or selector identifying it. |
 | `val` | `string \| number` | The value to assign and remember as the “set” value. |
+
+**Returns:** `void`
 
 ##### `updateInputValue(el_or_sel, val)`
 
@@ -8093,6 +8429,8 @@ Updates an input’s value only if it is different from the current content, and
 | `el_or_sel` | `string \| HTMLElement` | The input element or selector identifying it. |
 | `val` | `string \| number` | The new value to write and store as the baseline. |
 
+**Returns:** `void`
+
 ##### `resetInputValue(el_or_sel)`
 
 Restores an input to the value previously stored with `setInputValue`.
@@ -8101,6 +8439,8 @@ Restores an input to the value previously stored with `setInputValue`.
 | --- | --- | --- |
 | `el_or_sel` | `string \| HTMLElement` | The input element or selector identifying it. |
 
+**Returns:** `void`
+
 ##### `showInputChanged(el_or_sel)`
 
 Adds or removes the `changed` CSS class based on whether the current value differs from the stored baseline.
@@ -8108,6 +8448,8 @@ Adds or removes the `changed` CSS class based on whether the current value diffe
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `el_or_sel` | `string \| HTMLElement` | The input element or selector identifying it. |
+
+**Returns:** `void`
 
 ##### `validateInputNumber(el_or_sel)`
 
@@ -8128,9 +8470,11 @@ Sets an input’s value and temporarily applies a `warning` class for visual fee
 | `el_or_sel` | `string \| HTMLElement` | The input element or selector identifying it. |
 | `val` | `string \| number` | The value to assign before flashing the warning. |
 
+**Returns:** `void`
+
 ##### `addClassMs(node, cls, ms)`
 
-Adds a CSS class to an element for a specified duration, then removes it.
+Applies a CSS class temporarily, restarting its timer on repeat calls.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -8138,9 +8482,11 @@ Adds a CSS class to an element for a specified duration, then removes it.
 | `cls` | `string` | The CSS class name to toggle. |
 | `ms` | `number` | The number of milliseconds to keep the class before removal. |
 
+**Returns:** `void`
+
 ##### `onResize(el_or_sel, cb)`
 
-Observes an element’s size changes and reports each new `contentRect` to a callback.
+Reports element size changes, retaining the latest while an async callback runs.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -8203,8 +8549,8 @@ Reshapes the matrix to the specified dimensions.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `rows` | `number` | New number of rows. |
-| `cols` | `number` | New number of columns. |
+| `rows` | `number \| symbol` | New number of rows or the workspace inference symbol. |
+| `cols` | `number \| symbol` | New number of columns or the workspace inference symbol. |
 
 **Returns:** `PRDC_JSLAB_MATRIX` The reshaped matrix.
 
@@ -8243,9 +8589,13 @@ Computes the trace of the matrix (sum of diagonal elements).
 
 **Returns:** `number` The trace of the matrix.
 
-##### `norm()`
+##### `norm([p])`
 
 Computes the Frobenius norm of the matrix.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `p` | `number` |  Optional. Default: `2`. |
 
 **Returns:** `number` The Frobenius norm.
 
@@ -8405,13 +8755,15 @@ Creates a clone of the current matrix.
 
 **Returns:** `PRDC_JSLAB_MATRIX` A cloned matrix instance.
 
-##### `index(args)`
+##### `index(args, rows_in, cols_in)`
 
 Retrieves elements based on row and column indices.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `args` | `number \| _` | Row and column indices. |
+| `rows_in` | `*` |  |
+| `cols_in` | `*` |  |
 
 **Returns:** `Array` The selected elements.
 
@@ -8422,6 +8774,8 @@ Sets a subset of the matrix elements.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `args` | `*` | Indices and values to set. |
+
+**Returns:** `void`
 
 ##### `getSub(args)`
 
@@ -8674,9 +9028,9 @@ Converts the vector to an array.
 
 ##### `toMatrix()`
 
-Converts the vector to a matrix.
+Converts the vector to a column matrix.
 
-**Returns:** `Object` A matrix representation of the vector.
+**Returns:** `Object` A three-row, one-column matrix containing the vector components.
 
 ##### `toColMatrix()`
 
@@ -8723,6 +9077,8 @@ Sets the value of the symbolic variable.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `value` | `*` | The new value to assign to the symbolic variable. |
+
+**Returns:** `void`
 
 ##### `toString()`
 
@@ -8984,13 +9340,14 @@ Filled table copy.
 
 **Returns:** `PRDC_JSLAB_TABLE`
 
-##### `variableTypes([max_scan_rows])`
+##### `variableTypes([max_scan_rows], [max_variables])`
 
 Returns inferred variable types.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `max_scan_rows` | `number` | Max rows to inspect per variable. Optional. Default: `200`. |
+| `max_variables` | `number` | Max columns to inspect. Optional. Default: `Infinity`. |
 
 **Returns:** `Object.<string, string>`
 
@@ -9018,9 +9375,13 @@ Returns summary object.
 
 **Returns:** `Object`
 
-##### `getInspectorColumns()`
+##### `getInspectorColumns([max_columns])`
 
 Returns inspector column definitions.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `max_columns` | `number` | Maximum visible columns, including row metadata. Optional. Default: `Infinity`. |
 
 **Returns:** `Array.<Object>`
 
@@ -9145,15 +9506,13 @@ Converts timetable to row objects.
 
 **Returns:** `Array.<Object>`
 
-##### `getInspectorColumns()`
+##### `getInspectorColumns([max_columns])`
 
 Returns inspector column definitions.
 
-**Returns:** `Array.<Object>`
-
-##### `getInspectorRows()`
-
-Returns inspector row payload.
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `max_columns` | `number` | Maximum visible columns, including row metadata. Optional. Default: `Infinity`. |
 
 **Returns:** `Array.<Object>`
 
@@ -9382,13 +9741,14 @@ Filled table copy.
 
 **Returns:** `PRDC_JSLAB_TABLE`
 
-##### `variableTypes([max_scan_rows])`
+##### `variableTypes([max_scan_rows], [max_variables])`
 
 Returns inferred variable types.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `max_scan_rows` | `number` | Max rows to inspect per variable. Optional. Default: `200`. |
+| `max_variables` | `number` | Max columns to inspect. Optional. Default: `Infinity`. |
 
 **Returns:** `Object.<string, string>`
 
@@ -9409,6 +9769,12 @@ Returns plain object with cloned columns.
 Returns summary object.
 
 **Returns:** `Object`
+
+##### `getInspectorRows()`
+
+Returns inspector row payload.
+
+**Returns:** `Array.<Object>`
 
 ##### `getCell(row_index, column_name)`
 
@@ -9589,7 +9955,7 @@ Retrieves the position of the current window.
 
 Closes the current window.
 
-**Returns:** `Promise` - Resolves when the window is closed.
+**Returns:** `Promise.<boolean>` Whether the window closed.
 
 ##### `openDevTools()`
 
@@ -9603,35 +9969,41 @@ Returns media source id for this window.
 
 **Returns:** `String | boolean` Media source id if there is window; otherwise, false.
 
-##### `startVideoRecording(opts)`
+##### `startVideoRecording([opts])`
 
 Starts video recording of this window.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `opts` | `Object` | Optional settings. |
+| `opts` | `Object` | Recording options. Optional. |
 
-**Returns:** `Object | boolean` - Returns recorder object.
+**Returns:** `Promise.<(MediaRecorder|false)>` Recorder or false if the window is unavailable or startup is cancelled.
 
 ##### `addScript(script_path)`
 
-Appends a script to the document head.
+Appends a script to the document head of a ready, open window.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `script_path` | `string` | The script's URL. |
 
+**Returns:** `void`
+
 ##### `addLinkStylesheet(stylesheet_path)`
 
-Appends a stylesheet link to the document head.
+Appends a stylesheet link to the document head of a ready, open window.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `stylesheet_path` | `string` | The stylesheet's URL. |
 
+**Returns:** `void`
+
 ##### `addUI()`
 
 Loads the UI script.
+
+**Returns:** `void`
 
 #### Figure
 
@@ -9639,9 +10011,13 @@ Loads the UI script.
 
 Initializes figure.
 
+**Returns:** `Promise.<void>`
+
 ##### `focus()`
 
 Brings the figure window to the foreground.
+
+**Returns:** `Promise.<*>`
 
 ##### `setSize(width, height)`
 
@@ -9693,15 +10069,15 @@ Retrieves the media source id of the figure.
 
 **Returns:** `String` - Media source id.
 
-##### `startVideoRecording(opts)`
+##### `startVideoRecording([opts])`
 
 Starts video recording of the figure.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `opts` | `Object` | Optional settings. |
+| `opts` | `Object` | Recording options. Optional. |
 
-**Returns:** `Object | boolean` - Returns recorder object.
+**Returns:** `Promise.<(MediaRecorder|false)>` Recorder or false if the figure is unavailable or startup is cancelled.
 
 ##### `close()`
 
@@ -9713,19 +10089,26 @@ Closes the window.
 
 Hides figure menu.
 
+**Returns:** `void`
+
 ##### `showMenu()`
 
 Shows figure menu.
 
+**Returns:** `void`
+
 #### Plot
 
-##### `legend(label)`
+##### `legend(label, state)`
 
 Sets the label for the x-axis of the plot.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `label` | `String` | Label text for the x-axis. |
+| `state` | `*` |  |
+
+**Returns:** `void`
 
 ##### `xlabel(label)`
 
@@ -9735,6 +10118,8 @@ Sets the label for the x-axis of the plot.
 | --- | --- | --- |
 | `label` | `String` | Label text for the x-axis. |
 
+**Returns:** `void`
+
 ##### `ylabel(label)`
 
 Sets the label for the y-axis of the plot.
@@ -9742,6 +10127,8 @@ Sets the label for the y-axis of the plot.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `label` | `String` | Label text for the y-axis. |
+
+**Returns:** `void`
 
 ##### `zlabel(label)`
 
@@ -9751,6 +10138,8 @@ Sets the label for the z-axis of the plot.
 | --- | --- | --- |
 | `label` | `String` | Label text for the z-axis. |
 
+**Returns:** `void`
+
 ##### `title(label)`
 
 Sets the title of the plot.
@@ -9758,6 +10147,8 @@ Sets the title of the plot.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `label` | `String` | Title text for the plot. |
+
+**Returns:** `void`
 
 ##### `xlim(lim)`
 
@@ -9767,6 +10158,8 @@ Sets the limits for the x-axis of the plot.
 | --- | --- | --- |
 | `lim` | `String` | Limits for the x-axis. |
 
+**Returns:** `void`
+
 ##### `ylim(lim)`
 
 Sets the limits for the y-axis of the plot.
@@ -9775,6 +10168,8 @@ Sets the limits for the y-axis of the plot.
 | --- | --- | --- |
 | `lim` | `String` | Limits for the y-axis. |
 
+**Returns:** `void`
+
 ##### `zlim(lim)`
 
 Sets the limits for the z-axis of the plot.
@@ -9782,6 +10177,8 @@ Sets the limits for the z-axis of the plot.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `lim` | `String` | Limits for the z-axis. |
+
+**Returns:** `void`
 
 ##### `view(azimuth, elevation)`
 
@@ -9792,6 +10189,8 @@ Adjusts the view based on azimuth and elevation angles.
 | `azimuth` | `number` | The azimuth angle. |
 | `elevation` | `number` | The elevation angle. |
 
+**Returns:** `void`
+
 ##### `zoom(factor)`
 
 Adjusts the zoom based on factor.
@@ -9799,6 +10198,8 @@ Adjusts the zoom based on factor.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `factor` | `number` | The zoom factor. |
+
+**Returns:** `void`
 
 ##### `axis(style)`
 
@@ -9808,6 +10209,8 @@ Sets the axis style value and updates the plot layout if the plot is ready.
 | --- | --- | --- |
 | `style` | `Object` | The style configuration to set for the axis. |
 
+**Returns:** `void`
+
 ##### `fromJSON(data)`
 
 Sets the plot data from JSON.
@@ -9816,14 +10219,18 @@ Sets the plot data from JSON.
 | --- | --- | --- |
 | `data` | `Array` | Data for the plot. |
 
+**Returns:** `Promise.<(void|boolean)> | false | undefined` Reload completion when drawing has started.
+
 ##### `print(filename, options)`
 
-Adds a print job to the queue and prints it if the system is ready.
+Prints the plot after its first draw, unless it is removed while waiting.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `filename` | `String` | The filename for the print job. |
 | `options` | `Object` | Options for the print job. |
+
+**Returns:** `Promise.<void>`
 
 ##### `update(traces, N)`
 
@@ -9834,6 +10241,8 @@ Updates plot data by delegating to the `updateData` method.
 | `traces` | `Object` | The trace data to be updated in the plot. |
 | `N` | `number` | The data length or index for updating the plot. |
 
+**Returns:** `*`
+
 ##### `updateById(data)`
 
 Updates plot data by delegating to the `updateDataById` method.
@@ -9842,28 +10251,40 @@ Updates plot data by delegating to the `updateDataById` method.
 | --- | --- | --- |
 | `data` | `Object \| Array.<Object>` | Trace update object(s) addressed by `id`. |
 
+**Returns:** `*`
+
 ##### `remove()`
 
 Removes the plot from the figure, cleaning up any resources associated with it.
 
+**Returns:** `void`
+
 #### freecad_link
 
-##### `start(exe, options)`
+##### `start([exe], [options])`
 
 Starts the FreeCAD application and establishes a TCP connection for remote procedure calls.
 Attempts to start FreeCAD if it's not running and connects to its TCP server.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `exe` | `string` | The executable path of FreeCAD. |
-| `options` | `Object` | Configuration options such as port and host. |
+| `exe` | `string` | The local FreeCAD executable to start if needed. Optional. |
+| `options` | `Object` | Connection and timeout options. Optional. |
 
-##### `findServer()`
+**Returns:** `Promise.<void>`
+
+##### `findServer([deadline])`
 
 Attempts to locate the FreeCAD TCP server within the network, respecting the startup timeout.
 Checks if the TCP server is reachable by sending a 'PING' command.
 
-##### `send(message, timeout)`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `deadline` | `number` | Monotonic timestamp at which to stop probing. Optional. |
+
+**Returns:** `Promise.<void>`
+
+##### `send(message, [timeout])`
 
 Sends a message to the FreeCAD TCP server and waits for a response.
 Manages the TCP communication by ensuring message integrity and handling timeouts.
@@ -9871,9 +10292,9 @@ Manages the TCP communication by ensuring message integrity and handling timeout
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `message` | `string` | The message to send. |
-| `timeout` | `number` | Timeout in milliseconds to wait for a response. |
+| `timeout` | `number` | Timeout in milliseconds. Optional. |
 
-**Returns:** `Buffer | boolean` - The response from the server or false if the request times out.
+**Returns:** `Promise.<(string|false)>` The complete response, or false when the request cannot complete.
 
 ##### `inputParser(message)`
 
@@ -9895,10 +10316,14 @@ Parses and displays messages specifically tagged as 'MSG' from FreeCAD.
 | --- | --- | --- |
 | `message` | `string` | The message received from FreeCAD. |
 
+**Returns:** `void`
+
 ##### `quit()`
 
 Closes the FreeCAD application gracefully.
 Sends a quit command and handles the termination of the TCP connection.
+
+**Returns:** `Promise.<*>`
 
 ##### `open(filePath, timeout)`
 
@@ -9910,6 +10335,8 @@ Sends a command to open a file and handles responses to confirm file access.
 | `filePath` | `string` | The path to the file to be opened. |
 | `timeout` | `number` | Timeout in milliseconds to wait for a response. |
 
+**Returns:** `Promise.<*>`
+
 ##### `importFile(filePath, timeout)`
 
 Imports a file into the current FreeCAD document.
@@ -9919,6 +10346,8 @@ Sends an import command and handles responses to confirm the import operation.
 | --- | --- | --- |
 | `filePath` | `string` | The path of the file to be imported. |
 | `timeout` | `number` | Timeout in milliseconds to wait for a response. |
+
+**Returns:** `Promise.<*>`
 
 ##### `newDocument(filename, timeout)`
 
@@ -9930,6 +10359,8 @@ Sends a command to create a new document and handles the document creation respo
 | `filename` | `string` | Optional filename for the new document. |
 | `timeout` | `number` | Timeout in milliseconds to wait for a response. |
 
+**Returns:** `Promise.<*>`
+
 ##### `save(timeout)`
 
 Saves the current document in FreeCAD.
@@ -9938,6 +10369,8 @@ Sends a save command and handles responses to confirm the save operation.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `timeout` | `number` | Timeout in milliseconds to wait for a response. |
+
+**Returns:** `Promise.<*>`
 
 ##### `saveAs(filePath, timeout)`
 
@@ -9949,6 +10382,8 @@ Sends a save as command and handles responses to confirm the operation.
 | `filePath` | `string` | The new file path for the document. |
 | `timeout` | `number` | Timeout in milliseconds to wait for a response. |
 
+**Returns:** `Promise.<*>`
+
 ##### `close(timeout)`
 
 Closes the current document in FreeCAD.
@@ -9957,6 +10392,8 @@ Sends a close command and handles responses to confirm the document closure.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `timeout` | `number` | Timeout in milliseconds to wait for a response. |
+
+**Returns:** `Promise.<*>`
 
 ##### `evaluate(command, timeout)`
 
@@ -9967,6 +10404,8 @@ Sends an evaluate command with the specified command string.
 | --- | --- | --- |
 | `command` | `string` | The command to be evaluated in FreeCAD. |
 | `timeout` | `number` | Timeout in milliseconds to wait for a response. |
+
+**Returns:** `Promise.<*>`
 
 ##### `callScript(script, param, timeout)`
 
@@ -9979,6 +10418,8 @@ Sends a script command along with parameters and handles the script execution re
 | `param` | `string \| array` | Parameters to pass to the script. |
 | `timeout` | `number` | Timeout in milliseconds to wait for a response. |
 
+**Returns:** `Promise.<*>`
+
 ##### `getArea(timeout)`
 
 Retrieves the area of the selected object in FreeCAD.
@@ -9988,6 +10429,8 @@ Sends a measure area command and parses the response to extract the area value.
 | --- | --- | --- |
 | `timeout` | `number` | Timeout in milliseconds to wait for a response. |
 
+**Returns:** `Promise.<*>`
+
 ##### `getVolume(timeout)`
 
 Retrieves the volume of the selected object in FreeCAD.
@@ -9996,6 +10439,8 @@ Sends a measure volume command and parses the response to extract the volume val
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `timeout` | `number` | Timeout in milliseconds to wait for a response. |
+
+**Returns:** `Promise.<*>`
 
 #### om_link
 
@@ -10009,10 +10454,11 @@ Waits for a port file to be created to establish the ZMQ communication.
 | --- | --- | --- |
 | `exe` | `string` | Path to the executable to be run, defaults to the OpenModelica compiler if not provided. |
 
+**Returns:** `Promise.<void>`
+
 ##### `sendExpression(expr)`
 
-Sends an expression to be evaluated by the external executable through the ZMQ connection and waits for the result.
-Parses the response using a dedicated expression parser.
+Sends an expression in request order and parses the compiler's reply.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -10032,19 +10478,25 @@ Loads necessary files and prepares the environment for simulation.
 | `libraries` | `Array.<string>` | An array of library paths to load. Optional. Default: `[]`. |
 | `command_line_options` | `string` | Additional command-line options for the simulation. Optional. Default: `''`. |
 
+**Returns:** `Promise.<boolean>`
+
 ##### `BuildModelicaModel()`
 
 Builds the Modelica model by sending the appropriate build command and parsing the resulting XML file.
 
+**Returns:** `Promise.<boolean>`
+
 ##### `getWorkDirectory()`
 
-Retrieves the working directory used for temporary files and simulations.
+Retrieves the working directory used for temporary files and simulations until the session closes.
 
 **Returns:** `string` - The path to the working directory.
 
 ##### `xmlparse()`
 
 Parses the XML file generated by the Modelica compiler to extract simulation parameters and variables.
+
+**Returns:** `boolean`
 
 ##### `processVariable(scalar)`
 
@@ -10053,6 +10505,8 @@ Processes a scalar variable from the XML file and categorizes it based on its pr
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `scalar` | `Object` | The scalar variable to process. |
+
+**Returns:** `void`
 
 ##### `getQuantities([args])`
 
@@ -10142,6 +10596,8 @@ Sets simulation parameters based on the provided arguments.
 | --- | --- | --- |
 | `args` | `string \| Array.<string>` | A single parameter assignment (e.g., "param=5") or an array of assignments. |
 
+**Returns:** `void`
+
 ##### `setSimulationOptions(args)`
 
 Sets simulation options based on the provided arguments.
@@ -10149,6 +10605,8 @@ Sets simulation options based on the provided arguments.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `args` | `string \| Array.<string>` | A single simulation option assignment (e.g., "stepSize=0.01") or an array of assignments. |
+
+**Returns:** `void`
 
 ##### `setLinearizationOptions(args)`
 
@@ -10158,6 +10616,8 @@ Sets linearization options based on the provided arguments.
 | --- | --- | --- |
 | `args` | `string \| Array.<string>` | A single linearization option assignment or an array of assignments. |
 
+**Returns:** `void`
+
 ##### `setInputs(args)`
 
 Sets input variables based on the provided arguments.
@@ -10166,9 +10626,13 @@ Sets input variables based on the provided arguments.
 | --- | --- | --- |
 | `args` | `string \| Array.<string>` | A single input assignment (e.g., "input1=10") or an array of assignments. |
 
+**Returns:** `void`
+
 ##### `createcsvData()`
 
 Creates a CSV file containing input data for the simulation.
+
+**Returns:** `void`
 
 ##### `simulate([resultfile], [sim_flags])`
 
@@ -10178,6 +10642,8 @@ Runs the simulation with optional result file and simulation flags.
 | --- | --- | --- |
 | `resultfile` | `string` | The name of the result file to generate. Optional. Default: `''`. |
 | `sim_flags` | `string` | Additional simulation flags. Optional. Default: `''`. |
+
+**Returns:** `Promise.<void>`
 
 ##### `linearize()`
 
@@ -10240,6 +10706,8 @@ Creates valid variable names by replacing invalid characters and categorizes the
 | `value` | `any` | The value of the variable. |
 | `structname` | `string` | The structure name (e.g., 'continuous', 'parameter'). |
 
+**Returns:** `void`
+
 ##### `parseExpression(args)`
 
 Parses a given expression string into structured data based on predefined formats.
@@ -10254,7 +10722,9 @@ Handles various formats including single and nested lists, records, and single e
 ##### `close()`
 
 Closes the current session safely by cleaning up resources such as temporary files and network connections.
-Terminates any active processes and removes temporary port files.
+Terminates the compiler and removes its temporary port file and build directories.
+
+**Returns:** `Promise.<void>`
 
 #### excel_link
 
@@ -10279,6 +10749,8 @@ Starts the spreadsheet application.
 | --- | --- | --- |
 | `visible` | `boolean` | Whether the application window is visible. Optional. Default: `true`. |
 
+**Returns:** `Promise.<*>`
+
 ##### `visible(visible)`
 
 Changes the spreadsheet application visibility.
@@ -10286,6 +10758,8 @@ Changes the spreadsheet application visibility.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `visible` | `boolean` | Whether the application window is visible. |
+
+**Returns:** `Promise.<*>`
 
 ##### `close([save])`
 
@@ -10295,6 +10769,8 @@ Closes the current spreadsheet.
 | --- | --- | --- |
 | `save` | `boolean` | Whether to save changes before closing. Optional. Default: `true`. |
 
+**Returns:** `Promise.<*>`
+
 ##### `quit([save])`
 
 Quits the spreadsheet application and closes the link.
@@ -10302,6 +10778,8 @@ Quits the spreadsheet application and closes the link.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `save` | `boolean` | Whether to save changes before quitting. Optional. Default: `true`. |
+
+**Returns:** `Promise.<*>`
 
 ##### `open(file_path)`
 
@@ -10337,6 +10815,8 @@ Removes a sheet selected by its one-based index.
 | --- | --- | --- |
 | `sheet` | `number` | One-based sheet index. |
 
+**Returns:** `Promise.<*>`
+
 ##### `setSheetName(sheet, name)`
 
 Changes a sheet name.
@@ -10345,6 +10825,8 @@ Changes a sheet name.
 | --- | --- | --- |
 | `sheet` | `number` | One-based sheet index. |
 | `name` | `string` | New sheet name. |
+
+**Returns:** `Promise.<*>`
 
 ##### `write(sheet, column, row, data)`
 
@@ -10356,6 +10838,8 @@ Writes data to one or more spreadsheet cells.
 | `column` | `number \| Array.<number>` | One-based column index or indexes. |
 | `row` | `number \| Array.<number>` | One-based row index or indexes. |
 | `data` | `* \| Array.<*>` | One value, a broadcast value, or one value per cell. |
+
+**Returns:** `Promise.<*>`
 
 ##### `read(sheet, column, row)`
 
@@ -10379,6 +10863,8 @@ Changes one or more column widths in millimetres.
 | `column` | `number \| Array.<number>` | One-based column index or indexes. |
 | `width` | `number \| Array.<number>` | Width value or values in millimetres. |
 
+**Returns:** `Promise.<*>`
+
 ##### `setRowHeight(sheet, row, height)`
 
 Changes one or more row heights in millimetres.
@@ -10389,9 +10875,13 @@ Changes one or more row heights in millimetres.
 | `row` | `number \| Array.<number>` | One-based row index or indexes. |
 | `height` | `number \| Array.<number>` | Height value or values in millimetres. |
 
+**Returns:** `Promise.<*>`
+
 ##### `save()`
 
 Saves the current spreadsheet.
+
+**Returns:** `Promise.<*>`
 
 ##### `saveAs(file_path)`
 
@@ -10400,6 +10890,8 @@ Saves the current spreadsheet to a new file.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `file_path` | `string` | Absolute or workspace-relative spreadsheet path. |
+
+**Returns:** `Promise.<*>`
 
 #### calc_link
 
@@ -10424,6 +10916,8 @@ Starts the spreadsheet application.
 | --- | --- | --- |
 | `visible` | `boolean` | Whether the application window is visible. Optional. Default: `true`. |
 
+**Returns:** `Promise.<*>`
+
 ##### `visible(visible)`
 
 Changes the spreadsheet application visibility.
@@ -10431,6 +10925,8 @@ Changes the spreadsheet application visibility.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `visible` | `boolean` | Whether the application window is visible. |
+
+**Returns:** `Promise.<*>`
 
 ##### `close([save])`
 
@@ -10440,6 +10936,8 @@ Closes the current spreadsheet.
 | --- | --- | --- |
 | `save` | `boolean` | Whether to save changes before closing. Optional. Default: `true`. |
 
+**Returns:** `Promise.<*>`
+
 ##### `quit([save])`
 
 Quits the spreadsheet application and closes the link.
@@ -10447,6 +10945,8 @@ Quits the spreadsheet application and closes the link.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `save` | `boolean` | Whether to save changes before quitting. Optional. Default: `true`. |
+
+**Returns:** `Promise.<*>`
 
 ##### `open(file_path)`
 
@@ -10482,6 +10982,8 @@ Removes a sheet selected by its one-based index.
 | --- | --- | --- |
 | `sheet` | `number` | One-based sheet index. |
 
+**Returns:** `Promise.<*>`
+
 ##### `setSheetName(sheet, name)`
 
 Changes a sheet name.
@@ -10490,6 +10992,8 @@ Changes a sheet name.
 | --- | --- | --- |
 | `sheet` | `number` | One-based sheet index. |
 | `name` | `string` | New sheet name. |
+
+**Returns:** `Promise.<*>`
 
 ##### `write(sheet, column, row, data)`
 
@@ -10501,6 +11005,8 @@ Writes data to one or more spreadsheet cells.
 | `column` | `number \| Array.<number>` | One-based column index or indexes. |
 | `row` | `number \| Array.<number>` | One-based row index or indexes. |
 | `data` | `* \| Array.<*>` | One value, a broadcast value, or one value per cell. |
+
+**Returns:** `Promise.<*>`
 
 ##### `read(sheet, column, row)`
 
@@ -10524,6 +11030,8 @@ Changes one or more column widths in millimetres.
 | `column` | `number \| Array.<number>` | One-based column index or indexes. |
 | `width` | `number \| Array.<number>` | Width value or values in millimetres. |
 
+**Returns:** `Promise.<*>`
+
 ##### `setRowHeight(sheet, row, height)`
 
 Changes one or more row heights in millimetres.
@@ -10534,9 +11042,13 @@ Changes one or more row heights in millimetres.
 | `row` | `number \| Array.<number>` | One-based row index or indexes. |
 | `height` | `number \| Array.<number>` | Height value or values in millimetres. |
 
+**Returns:** `Promise.<*>`
+
 ##### `save()`
 
 Saves the current spreadsheet.
+
+**Returns:** `Promise.<*>`
 
 ##### `saveAs(file_path)`
 
@@ -10545,6 +11057,8 @@ Saves the current spreadsheet to a new file.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `file_path` | `string` | Absolute or workspace-relative spreadsheet path. |
+
+**Returns:** `Promise.<*>`
 
 #### tcp_client
 
@@ -10556,7 +11070,9 @@ Sets the callback function to handle error events.
 | --- | --- | --- |
 | `callback` | `function` | The function to be called when an error occurs. |
 
-##### `setKeepAlive([enable], [initialDelay])`
+**Returns:** `void`
+
+##### `setKeepAlive([enable], [initialDelay], args)`
 
 Enables or disables keep-alive functionality on the underlying socket.
 
@@ -10564,14 +11080,20 @@ Enables or disables keep-alive functionality on the underlying socket.
 | --- | --- | --- |
 | `enable` | `boolean` | Whether to enable keep-alive. Optional. Default: `true`. |
 | `initialDelay` | `number` | Delay in milliseconds before the first keep-alive probe is sent. Optional. Default: `0`. |
+| `args` | `*` |  |
 
-##### `setNoDelay([noDelay])`
+**Returns:** `void`
+
+##### `setNoDelay([noDelay], args)`
 
 Disables the Nagle algorithm, allowing data to be sent immediately.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `noDelay` | `boolean` | Whether to disable the Nagle algorithm. Optional. Default: `true`. |
+| `args` | `*` |  |
+
+**Returns:** `void`
 
 ##### `setTimeout(timeout, [callback])`
 
@@ -10580,7 +11102,9 @@ Sets the socket timeout for inactivity.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `timeout` | `number` | Timeout in milliseconds. |
-| `callback` | `function` | Optional callback triggered on timeout. Optional. |
+| `callback` | `function` | Optional one-shot callback. Renewing with the same callback preserves its pending registration. Optional. |
+
+**Returns:** `void`
 
 ##### `read([N])`
 
@@ -10590,15 +11114,18 @@ Reads a specified number of bytes from the buffer.
 | --- | --- | --- |
 | `N` | `number` | The number of bytes to read. Reads all available bytes if not specified. Optional. Default: `Infinity`. |
 
-**Returns:** `Buffer` The data read from the buffer.
+**Returns:** `Array` The data read from the buffer.
 
-##### `write(data)`
+##### `write(data, args)`
 
-Writes data to the TCP connection if the client is active.
+Writes data to the active connection or queues callback-based writes while connecting.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `data` | `Buffer \| string` | The data to send over the TCP connection. |
+| `args` | `*` | Optional encoding and completion callback. |
+
+**Returns:** `boolean | undefined` Socket backpressure signal for callback-based or active writes.
 
 ##### `availableBytes()`
 
@@ -10610,13 +11137,23 @@ Returns the number of bytes available in the buffer.
 
 Closes the TCP connection and cleans up resources.
 
+**Returns:** `void`
+
+##### `buffer`
+
+Exposes the unread bytes as a live array for direct buffer access.
+
+**Returns:** `Array` Unread bytes.
+
 ##### `setOnData(callback)`
 
 Changes incoming delivery from buffering to callback mode.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `callback` | `function` | Incoming data handler. |
+| `callback` | `function` | Incoming data handler. Returned promises are awaited before delivering more data. |
+
+**Returns:** `void`
 
 #### tcp_server
 
@@ -10626,7 +11163,9 @@ Sets the callback function to handle incoming data events.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `callback` | `function` | Function called when data is received. |
+| `callback` | `function` | Receives a socket and data. Returned promises are awaited per socket. |
+
+**Returns:** `void`
 
 ##### `setOnError(callback)`
 
@@ -10634,7 +11173,9 @@ Sets the callback function to handle error events.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `callback` | `function` | Function called when an error occurs. |
+| `callback` | `function` | Receives the socket and error. Listener failures receive a null socket. |
+
+**Returns:** `void`
 
 ##### `setOnDisconnect(callback)`
 
@@ -10644,7 +11185,9 @@ Sets the callback function to handle disconnection events.
 | --- | --- | --- |
 | `callback` | `function` | Function called when a socket disconnects. |
 
-##### `write(socket, data)`
+**Returns:** `void`
+
+##### `write(socket, data, args)`
 
 Writes data to a specific TCP connection.
 
@@ -10652,26 +11195,56 @@ Writes data to a specific TCP connection.
 | --- | --- | --- |
 | `socket` | `Object` | The socket to write data to. |
 | `data` | `Buffer \| string` | The data to send over the TCP connection. |
+| `args` | `*` | Optional encoding and completion callback. |
+
+**Returns:** `boolean | undefined` Socket backpressure signal when active.
 
 ##### `close()`
 
 Closes the TCP server and all active connections.
 
+**Returns:** `void`
+
 #### udp_client
 
-##### `write(data)`
+##### `setOnError(callback)`
+
+Sets a callback for asynchronous UDP socket errors.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `callback` | `function` | Receives the native socket error. |
+
+**Returns:** `void`
+
+##### `write(data, [callback])`
 
 Sends data over the UDP connection if the client is active.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `data` | `Buffer \| string` | The data to send over the UDP connection. |
+| `callback` | `function` | Called when the datagram has been sent or fails. Optional. |
+
+**Returns:** `void`
 
 ##### `close()`
 
 Closes the UDP connection and cleans up resources.
 
+**Returns:** `void`
+
 #### udp_server
+
+##### `setOnError(callback)`
+
+Sets a callback for asynchronous UDP socket errors.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `callback` | `function` | Receives the native socket error. |
+
+**Returns:** `void`
 
 ##### `read([N])`
 
@@ -10693,13 +11266,23 @@ Returns the number of bytes available in the buffer.
 
 Closes the UDP server and releases any resources.
 
+**Returns:** `void`
+
+##### `buffer`
+
+Exposes the unread bytes as a live array for direct buffer access.
+
+**Returns:** `Array` Unread bytes.
+
 ##### `setOnData(callback)`
 
 Changes incoming delivery from buffering to callback mode.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `callback` | `function` | Incoming data handler. |
+| `callback` | `function` | Incoming data handler. Returned promises are awaited before delivering more data. |
+
+**Returns:** `void`
 
 #### video_call
 
@@ -10709,15 +11292,19 @@ Sets a callback function to handle incoming messages.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `callback` | `function` | The function to call when a message is received. |
+| `callback` | `function` | Receives a message. Returned promises are awaited before delivering the next message. |
+
+**Returns:** `void`
 
 ##### `sendMessage(data)`
 
-Sends a message to the connected peer.
+Sends a message to the connected peer. A signaling write queue overflow ends the call.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `data` | `any` | The data to send. |
+
+**Returns:** `void`
 
 ##### `toggleAudio(mute)`
 
@@ -10727,6 +11314,8 @@ Toggles the local audio track on or off.
 | --- | --- | --- |
 | `mute` | `boolean` | If true, mutes the audio; otherwise, unmutes. |
 
+**Returns:** `void`
+
 ##### `toggleVideo(disable)`
 
 Toggles the local video track on or off.
@@ -10735,9 +11324,13 @@ Toggles the local video track on or off.
 | --- | --- | --- |
 | `disable` | `boolean` | If true, disables the video; otherwise, enables it. |
 
+**Returns:** `void`
+
 ##### `endCall()`
 
-Ends the call by closing peer connections and media streams.
+Ends the call and releases its connections, media streams and preview window.
+
+**Returns:** `Promise.<void> | undefined` Completion when closing the preview.
 
 #### mathjs
 
@@ -13837,81 +14430,124 @@ Error thrown when an index is out of range.
 
 #### rcmiga
 
-##### `run()`
+##### `run(parallel_context, parallel_setup_fun)`
 
 Executes the optimization process.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `parallel_context` | `*` |  |
+| `parallel_setup_fun` | `*` |  |
+
+**Returns:** `Promise.<void>`
 
 ##### `checkInputs()`
 
 Validates the input parameters and options.
 
+**Returns:** `void`
+
 ##### `creationFcn()`
 
 Creates the initial population.
+
+**Returns:** `*`
 
 ##### `selectionFcn()`
 
 Selects individuals from the population.
 
+**Returns:** `*`
+
 ##### `crossoverFcn()`
 
 Performs crossover between selected parents.
+
+**Returns:** `*`
 
 ##### `mutationFcn()`
 
 Mutates individuals in the population.
 
+**Returns:** `*`
+
 ##### `createPlotFcn()`
 
 Initializes the plotting function.
+
+**Returns:** `void`
 
 ##### `plotFcn()`
 
 Updates the graphical plot with current optimization status.
 
+**Returns:** `void`
+
 ##### `displayPlot()`
 
 Renders the optimization plot.
+
+**Returns:** `void`
 
 ##### `buttonCallback()`
 
 Handles button events to stop the optimization process.
 
+**Returns:** `void`
+
 ##### `outputFcn()`
 
 Manages the output display based on configuration.
+
+**Returns:** `void`
 
 ##### `displayOutput()`
 
 Displays the current state of optimization.
 
+**Returns:** `void`
+
 ##### `creationMixedUniform()`
 
 Creates the initial population with mixed uniform distribution.
+
+**Returns:** `*`
 
 ##### `binaryTournamentSelection()`
 
 Performs binary tournament selection of parents.
 
+**Returns:** `*`
+
 ##### `laplaceMixedCrossover()`
 
 Executes Laplace mixed crossover to generate offspring.
+
+**Returns:** `*`
 
 ##### `powerMixedMutation()`
 
 Applies power mixed mutation to selected individuals.
 
+**Returns:** `*`
+
 ##### `gaussianMutation()`
 
 Applies Gaussian mutation to selected individuals.
+
+**Returns:** `void`
 
 ##### `integerRestriction()`
 
 Ensures integer constraints are met for specific variables.
 
+**Returns:** `void`
+
 ##### `checkBounds()`
 
 Checks and enforces variable bounds within the population.
+
+**Returns:** `void`
 
 ##### `stoppingCriteria()`
 
@@ -13923,29 +14559,55 @@ Evaluates whether stopping criteria have been met.
 
 Initializes the population for the optimization process.
 
+**Returns:** `void`
+
 ##### `initState()`
 
 Initializes the internal state of the algorithm.
 
-##### `updateState()`
+**Returns:** `void`
+
+##### `updateState([parallel])`
 
 Updates the current state of the algorithm based on evaluations.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `parallel` | `PRDC_JSLAB_PARALLEL` | Worker pool for the evaluations. Optional. |
+
+**Returns:** `Promise.<void>`
 
 ##### `updatePenalty()`
 
 Updates penalty values based on constraint violations.
 
-##### `evalFitnessFcn()`
+**Returns:** `void`
+
+##### `evalFitnessFcn([parallel])`
 
 Evaluates the fitness function for the current population.
 
-##### `evalConstraintsFcn()`
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `parallel` | `PRDC_JSLAB_PARALLEL` | Worker pool for the evaluation. Optional. |
+
+**Returns:** `Promise.<void>`
+
+##### `evalConstraintsFcn([parallel])`
 
 Evaluates constraint functions for the current population.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `parallel` | `PRDC_JSLAB_PARALLEL` | Worker pool for the evaluation. Optional. |
+
+**Returns:** `Promise.<void>`
 
 ##### `normConstraintsFcn()`
 
 Normalizes constraint values to maintain consistent scaling.
+
+**Returns:** `void`
 
 #### space_search
 
@@ -13970,6 +14632,8 @@ Clears evaluation logs and optionally their feasibility cache.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `keepCache` | `boolean` | Whether cached evaluations are retained. Optional. Default: `false`. |
+
+**Returns:** `void`
 
 #### boundary_follow_3d
 
@@ -14003,6 +14667,8 @@ Clears evaluation logs and optionally their feasibility cache.
 | --- | --- | --- |
 | `keepCache` | `boolean` | Whether cached evaluations are retained. Optional. Default: `false`. |
 
+**Returns:** `void`
+
 #### map
 
 ##### `createWindow()`
@@ -14021,6 +14687,8 @@ This will update the internal state and move the Leaflet map if it is ready.
 | `lat` | `number` | Latitude. |
 | `lon` | `number` | Longitude. |
 
+**Returns:** `void`
+
 ##### `setZoom(zoom)`
 
 Sets the zoom level of the map.
@@ -14029,6 +14697,8 @@ This will update the internal state and adjust the Leaflet map if it is ready.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `zoom` | `number` | The zoom level. |
+
+**Returns:** `void`
 
 ##### `addMarker(lat, lon)`
 
@@ -14051,7 +14721,7 @@ Opens a window with Cesium and initializes 3D map.
 
 ##### `setView(lat, lon, height, [heading], [pitch])`
 
-Sets the camera view to the specified latitude, longitude, and height.
+Sets the camera view immediately or saves it for the next viewer initialization.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -14061,6 +14731,8 @@ Sets the camera view to the specified latitude, longitude, and height.
 | `heading` | `number` | Heading in degrees. Optional. Default: `0`. |
 | `pitch` | `number` | Pitch in degrees. Optional. Default: `-30`. |
 
+**Returns:** `void`
+
 ##### `addEntity(data)`
 
 Adds a new entity to the 3D map.
@@ -14069,11 +14741,13 @@ Adds a new entity to the 3D map.
 | --- | --- | --- |
 | `data` | `Object` | The data representing the entity to add. |
 
-**Returns:** `PRDC_JSLAB_GEOGRAPHY_MAP_3D_ENTITY` The newly created map entity.
+**Returns:** `PRDC_JSLAB_GEOGRAPHY_MAP_3D_ENTITY | null` The new entity or null when the map is closed.
 
 ##### `removeAllEntities()`
 
 Removes all entities from the 3D map viewer.
+
+**Returns:** `void`
 
 ##### `flyTo(entity)`
 
@@ -14083,6 +14757,8 @@ Animates the camera to fly to the specified entity.
 | --- | --- | --- |
 | `entity` | `Object` | The entity to fly to. |
 
+**Returns:** `void`
+
 #### Gamepad
 
 ##### `setOnData(callback)`
@@ -14091,7 +14767,9 @@ Sets the callback function to handle incoming gamepad data.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `callback` | `function` | Function to execute when data is received. |
+| `callback` | `function` | Receives gamepad data. While a returned promise is pending, only the latest sample is kept. |
+
+**Returns:** `void`
 
 ##### `setOnConnect(callback)`
 
@@ -14101,6 +14779,8 @@ Sets the callback function for gamepad connection events.
 | --- | --- | --- |
 | `callback` | `function` | Function to execute on connection. |
 
+**Returns:** `void`
+
 ##### `setOnDisconnect(callback)`
 
 Sets the callback function for gamepad disconnection events.
@@ -14109,9 +14789,13 @@ Sets the callback function for gamepad disconnection events.
 | --- | --- | --- |
 | `callback` | `function` | Function to execute on disconnection. |
 
+**Returns:** `void`
+
 ##### `close()`
 
 Cleans up the gamepad instance and stops data reading.
+
+**Returns:** `void`
 
 ### Libraries
 
@@ -14123,15 +14807,17 @@ Retrieves the number of logical processors available.
 
 **Returns:** `number` Number of processors.
 
-##### `workerFunction([context], work_function_str, [setup_function_str])`
+##### `workerFunction([context], [setup_function_str], [initialization])`
 
 Generates the worker's internal script.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `context` | `Object` | Optional context to pass to the work_function. Optional. Default: `{}`. |
-| `work_function_str` | `function \| String` | The work function to execute. |
-| `setup_function_str` | `function \| String` | Optional setup function to execute on init. Optional. |
+| `context` | `Object` | Values installed in each worker. Optional. Default: `{}`. |
+| `setup_function_str` | `string` | Setup function expression run before the worker accepts jobs. Optional. |
+| `initialization` | `string` | Host initialization code for the worker. Optional. |
+
+**Returns:** `string`
 
 ##### `init(num_workers, [context], [setup_function_str])`
 
@@ -14143,13 +14829,18 @@ Initializes the worker pool with the specified number of workers.
 | `context` | `Object` | Optional context to pass to the work_function. Optional. Default: `{}`. |
 | `setup_function_str` | `function \| String` | Optional setup function to execute on init. Optional. |
 
+**Returns:** `void`
+
 ##### `assignTasksToWorkers()`
 
 Assigns tasks from the queue to available workers.
 
-##### `run(context, [setup_function], args, work_function, reset_workers)`
+**Returns:** `void`
+
+##### `run(context, [setup_function], args, work_function, [reset_workers])`
 
 Enqueues a task to be executed by the worker pool.
+Worker functions and methods receive copied arguments and run without access to caller closures.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -14157,13 +14848,15 @@ Enqueues a task to be executed by the worker pool.
 | `setup_function` | `function \| String` | Optional setup function to execute on init. Optional. Default: `null`. |
 | `args` | `Array` | Arguments to pass to the work_function. |
 | `work_function` | `function \| String` | The work function to execute. |
-| `reset_workers` | `boolean` | Wether to reset all workers or not. Default: `false`. |
+| `reset_workers` | `boolean` | Whether to reset the worker pool before submission. Optional. Default: `false`. |
 
-**Returns:** `Promise` - Resolves with the result of the work_function.
+**Returns:** `Promise` Resolves with the result of the work function or rejects if submission or execution fails.
 
 ##### `parfor(start, end, [step], [num_workers], [context], [setup_function], work_function, reset_workers)`
 
 Executes a parallel for loop by dividing the iteration range among workers.
+Worker functions and methods run without access to caller closures.
+A failed chunk cancels the remaining chunks of this range.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
@@ -14181,6 +14874,8 @@ Executes a parallel for loop by dividing the iteration range among workers.
 ##### `terminate()`
 
 Terminates all workers and resets the worker pool.
+
+**Returns:** `void`
 
 #### mat
 
@@ -14349,6 +15044,8 @@ Retrieves the name of a symbolic variable.
 ##### `checkLoaded()`
 
 Checks if the symbolic libraries are loaded. Throws an error if not.
+
+**Returns:** `void`
 
 ##### `eval(code)`
 
@@ -14525,6 +15222,8 @@ Displays the LaTeX representation of a symbolic expression.
 | --- | --- | --- |
 | `expr` | `PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL \| string` | The expression to display in LaTeX format. |
 
+**Returns:** `void`
+
 ##### `dispLatex(expr)`
 
 Displays the LaTeX string of a symbolic expression.
@@ -14533,6 +15232,10 @@ Displays the LaTeX string of a symbolic expression.
 | --- | --- | --- |
 | `expr` | `PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL \| string` | The expression to convert to a LaTeX string. |
 
+**Returns:** `void`
+
 ##### `clear()`
 
 Clears all symbolic variables and resets the symbolic math environment.
+
+**Returns:** `void`

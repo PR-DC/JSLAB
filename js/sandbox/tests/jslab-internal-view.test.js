@@ -12,6 +12,8 @@ class PRDC_JSLAB_SANDBOX_TESTS_JSLAB_INTERNAL_VIEW_TEST_HELPER {
 
   /**
    * Loads the core view implementation without starting a desktop runtime.
+   * @param {*} target
+   * @returns {*}
    */
   static createView(target) {
     var context = { __JSLAB_RUNTIME__: 'web', exports: {}, require: () => ({}) };
@@ -23,7 +25,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_JSLAB_INTERNAL_VIEW_TEST_HELPER {
 
 const fs = require('fs');
 const path = require('path');
-const vm = require('vm');
+const vm = require('node:vm');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 var tests = new PRDC_JSLAB_TESTS();
 

@@ -14,6 +14,7 @@ class PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER {
    * Calls the requested host operation.
    * @param {string} name Name.
    * @param {*} [args] Args.
+   * @returns {Promise<*>}
    */
   static async call(name, args = {}) {
     const reply = await client.callTool({ name: name, arguments: args });
@@ -32,6 +33,7 @@ class PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER {
    * @param {Function} predicate Predicate.
    * @param {Object} message Message.
    * @param {*} [timeout_ms] Timeout ms.
+   * @returns {Promise<*>}
    */
   static async until(predicate, message, timeout_ms = 10000) {
     const deadline = Date.now() + timeout_ms;
@@ -48,6 +50,7 @@ class PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER {
   /**
    * Returns the completed evaluation result.
    * @param {string} code Code.
+   * @returns {Promise<*>}
    */
   static async evaluated(code) {
     let job = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('evaluate_code', { code: code });
@@ -63,6 +66,7 @@ class PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER {
   /**
    * Stops.
    * @param {*} job Job.
+   * @returns {Promise<*>}
    */
   static async stop(job) {
     await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('interrupt_execution');
@@ -163,7 +167,7 @@ tests.add('error stops distinguish CommonJS catches and expose module locals by 
   try {
     await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('set_exception_pause', { state: 'uncaught' });
     const caught_job = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('evaluate_code', { code: 'require(' + JSON.stringify(module_path) + ').caught();', wait_ms: 0 });
-    const caught = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.until(() => PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.completedExecution(job, 0), 'Caught module command did not finish.');
+    const caught = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.until(() => PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.completedExecution(caught_job, 0), 'Caught module command did not finish.');
     assert.equal(caught.result.value.preview, 'true');
     const job = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('evaluate_code', { code: 'require(' + JSON.stringify(module_path) + ').fail();', wait_ms: 0 });
     await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.until(async () => (await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('get_debug_state')).state === 'paused', 'Module exception did not pause.');
@@ -232,11 +236,21 @@ tests.add('native live editing validates syntax, patches future calls and keeps 
     const invalid = await client.callTool({ name: 'update_debug_script', arguments: { path: script, code: 'function invalid(' } });
     assert.equal(invalid.isError, true);
     assert.equal((await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('evaluate_debug_expression', { expression: 'preserved' })).value.value, 42);
+    const readSourceCounts = async () => {
+      const expression = 'globalThis.__jsl_internal__.inter.eval.debug_sources.size + ":" + globalThis.__jsl_internal__.inter.eval.source_urls.size';
+      const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('evaluate_debug_expression', { expression, allow_side_effects: true });
+      assert.ok(!result.error, result.error);
+      assert.equal(typeof result.value.value, 'string');
+      return result.value.value;
+    };
+    const sources_before = await readSourceCounts();
     const dry = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('update_debug_script', { path: script, code: edited, dry_run: true });
     assert.equal(dry.status, 'Validated');
+    assert.equal(await readSourceCounts(), sources_before);
     assert.equal((await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('evaluate_debug_expression', { expression: 'liveEdited(1)', allow_side_effects: true })).value.value, 2);
     const applied = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('update_debug_script', { path: script, code: edited });
     assert.equal(applied.applied, true, JSON.stringify(applied));
+    assert.equal(await readSourceCounts(), sources_before);
     assert.equal((await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('evaluate_debug_expression', { expression: 'preserved' })).value.value, 42);
     await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('resume_execution');
     const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.until(() => PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.completedExecution(job, 0), 'Edited code did not finish.');
@@ -260,7 +274,13 @@ tests.add('native async ancestry exposes callback scheduling locations without i
 }, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
 
 tests.add('isolated native tasks copy results and can be killed without clearing parent variables', async function(assert) {
-  const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('var native_parent_value = 42; await runInterruptible(values => new Float64Array(Array.from(values, value => value * 2)), [new Float64Array([1, 2, 3])]);');
+  const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`
+    var native_parent_value = 42;
+    class Work {
+      static twice(values) { return new Float64Array(Array.from(values, value => value * 2)); }
+    }
+    await runInterruptible(Work.twice, [new Float64Array([1, 2, 3])]);
+  `);
   assert.ok(result.value.preview.includes('6'), JSON.stringify(result));
   const error = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('evaluate_code', { code: 'await runInterruptible(() => { throw new TypeError("isolated task failure"); });' });
   assert.equal(error.result.success, false);
@@ -273,6 +293,34 @@ tests.add('isolated native tasks copy results and can be killed without clearing
   assert.equal(interrupted.result.interrupted, true);
   assert.equal((await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('native_parent_value')).value.preview, '42');
 }, { tags: ['integration', 'native'], timeout_ms: 90000 });
+
+tests.add('interrupted saved isolated jobs settle without resuming earlier desktop observers', async function(assert) {
+  const helper = PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER;
+  const started = path.join(folder, 'saved-native-task-started');
+  await helper.evaluated(`
+    var saved_native_job = runInterruptible(filename => {
+      require('node:fs').writeFileSync(filename, 'ready');
+      return new Promise(() => {});
+    }, [${JSON.stringify(started)}]);
+    var earlier_native_observer_ran = false;
+    void (async () => {
+      try { await saved_native_job; } catch(error) {}
+      earlier_native_observer_ran = true;
+    })();
+    void 0;
+  `);
+  await helper.until(() => fs.existsSync(started), 'Saved isolated job did not start.', 30000);
+  await helper.call('interrupt_execution');
+  await helper.until(async () => (await helper.call('get_debug_state')).state === 'idle', 'Saved isolated job cleanup did not finish.');
+  const result = await helper.evaluated(`
+    const native_job_status = await jsl._Promise.race([
+      saved_native_job.then(() => 'fulfilled', error => error.name),
+      new jsl._Promise(resolve => jsl._setTimeout(() => resolve('timeout'), 1000))
+    ]);
+    native_job_status === 'AbortError' && !earlier_native_observer_ran;
+  `);
+  assert.equal(result.value.preview, 'true');
+}, { tags: ['integration', 'native'], timeout_ms: 60000 });
 
 tests.add('desktop frame restart re-enters the selected function and reports invalid requests', async function(assert) {
   await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('var restart_entries = 0;');
@@ -402,12 +450,73 @@ tests.add('legacy pause aliases use debugger scopes and stoppoint aborts remaini
   assert.equal((await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('stopped_value')).value.preview, '1');
 }, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
 
-tests.add('interruption terminates an owned subprocess without scanning OS processes', async function(assert) {
-  await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('var owned_process = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: "ignore" });');
-  assert.ok(Number((await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('owned_process.pid')).value.preview) > 0);
+tests.add('interruption terminates owned subprocesses without scanning OS processes', async function(assert) {
+  await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`var owned_processes = Array.from({ length: 2 }, () =>
+    spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"],
+      { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: "ignore" }));`);
+  assert.equal((await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(
+    'owned_processes.every(child => child.pid > 0)')).value.preview, 'true');
   await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('interrupt_execution');
   await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.until(async () => (await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('get_debug_state')).state === 'idle', 'Process cleanup did not finish.');
   assert.equal((await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('jsl.listSubprocesses().length')).value.preview, '0');
+  assert.equal((await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(
+    'owned_processes.every(child => child.exitCode !== null || child.signalCode !== null)')).value.preview, 'true');
+}, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
+
+tests.add('an owned subprocess started during workspace clear exits without another cleanup', async function(assert) {
+  const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`
+    const NativePromise = jsl._Promise;
+    let retired = false;
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      get env() {
+        if(!retired) {
+          retired = true;
+          jsl.inter.execution.clearWorkspaceResources();
+        }
+        return { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+      },
+      windowsHide: true,
+      stdio: 'ignore'
+    });
+    let deadline;
+    const exit = new NativePromise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('exit', () => resolve(true));
+      deadline = jsl._setTimeout(() => resolve(false), 5000);
+    });
+    let stopped;
+    try { stopped = await exit; } finally { jsl._clearTimeout(deadline); }
+    retired && stopped && !jsl.listSubprocesses().includes(child.pid);
+  `);
+  assert.equal(result.value.preview, 'true');
+}, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
+
+tests.add('an owned subprocess reports a rejected async completion callback in the workspace', async function(assert) {
+  const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`
+    const execution = jsl.inter.execution;
+    const previous = execution.onAsyncError;
+    let deadline;
+    const report = new jsl._Promise(resolve => {
+      execution.onAsyncError = details => resolve(details.message);
+      deadline = jsl._setTimeout(() => resolve('No callback report'), 5000);
+    });
+    let message;
+    try {
+      exec('"' + process.execPath + '" --version', {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true
+      }, async (error, stdout) => {
+        if(error) throw error;
+        if(!stdout.trim()) throw Error('Missing executable version');
+        throw Error('Async subprocess completion failed');
+      });
+      message = await report;
+    } finally {
+      jsl._clearTimeout(deadline);
+      execution.onAsyncError = previous;
+    }
+    message;
+  `);
+  assert.equal(result.value.preview, "'Async subprocess completion failed'");
 }, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
 
 tests.add('workers pause independently and interruption terminates the tracked worker', async function(assert) {
@@ -462,14 +571,31 @@ tests.add('paused worker selection inspects and edits worker locals and steps it
   }
 }, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
 
-tests.add('stale promise continuations cannot run after interruption and new promises still work', async function(assert) {
-  await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`var late_promise_write = false; var resolve_old;
+tests.add('stale promise continuations cannot run after interruption and saved promises remain usable', async function(assert) {
+  await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`var late_promise_write = false; var late_await_write = false; var resolve_old;
     var old_promise = new Promise(resolve => { resolve_old = resolve; });
-    old_promise.then(() => { late_promise_write = true; }); void 0;`);
+    var resolve_saved_pending;
+    var saved_pending_promise = new Promise(resolve => { resolve_saved_pending = resolve; });
+    old_promise.then(() => { late_promise_write = true; });
+    void (async () => { await old_promise; late_await_write = true; })();
+    void 0;`);
   await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('interrupt_execution');
   await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.until(async () => (await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('get_debug_state')).state === 'idle', 'Promise cleanup did not finish.');
   await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('resolve_old(1);');
   assert.equal((await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('late_promise_write')).value.preview, 'false');
+  assert.equal((await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('late_await_write')).value.preview, 'false');
+  const saved = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`
+    const timeout = new jsl._Promise(resolve => jsl._setTimeout(() => resolve(-1), 1000));
+    await jsl._Promise.race([(async () => await old_promise)(), timeout]);
+  `);
+  assert.equal(saved.value.preview, '1');
+  const pending = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`
+    const timeout = new jsl._Promise(resolve => jsl._setTimeout(() => resolve(-1), 1000));
+    const observed = saved_pending_promise.then(value => value + 1);
+    resolve_saved_pending(12);
+    await jsl._Promise.race([observed, timeout]);
+  `);
+  assert.equal(pending.value.preview, '13');
   assert.equal((await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('await Promise.all([Promise.resolve(2), Promise.resolve(3)]).then(values => values[0] + values[1])')).value.preview, '5');
 }, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
 
@@ -480,6 +606,146 @@ tests.add('rapid repeated Ctrl+C does not strand startup or cancel a subsequent 
     await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.until(async () => (await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('get_execution', { execution_id: job.execution_id, wait_ms: 0 })).status === 'completed', 'Rapid interruption stranded execution.');
     assert.equal((await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('6 * 7')).value.preview, '42');
   }
+}, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
+
+tests.add('interrupted waits settle for new evaluations without continuing cancelled code', async function(assert) {
+  const run = code => PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(code);
+  await run(`
+    var saved_wait = waitSeconds(60);
+    var cancelled_wait_continued = false;
+    void (async () => {
+      try { await saved_wait; } catch(error) {}
+      cancelled_wait_continued = true;
+    })();
+    void 0;
+  `);
+  await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('interrupt_execution');
+  await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.until(async () =>
+    (await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.call('get_debug_state')).state === 'idle',
+  'Wait cleanup did not finish.');
+  const result = await run(`
+    const wait_status = await jsl._Promise.race([
+      saved_wait.then(() => 'fulfilled', error => error.name),
+      new jsl._Promise(resolve => jsl._setTimeout(() => resolve('timeout'), 1000))
+    ]);
+    wait_status === 'AbortError' && !cancelled_wait_continued;
+  `);
+  assert.equal(result.value.preview, 'true');
+}, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
+
+tests.add('clearing a desktop workspace releases a burst of non-blocking waits and lets new waits complete', async function(assert) {
+  const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`
+    await (async () => {
+      const { _Promise: NativePromise, inter: { non_blocking } } = jsl;
+      const cleanup_before = jsl.cleanup_registry.length;
+      const paused = Array.from({ length: 64 }, () => waitSeconds(60));
+      const registrations = jsl.cleanup_registry.length - cleanup_before;
+      const pending = non_blocking._wait_batch.pending.size;
+      let stale = 0;
+      for(const wait of paused) {
+        void (async () => {
+          try { await wait; } catch(error) {}
+          stale++;
+        })();
+      }
+      jsl.clear();
+      const cancelled = (await NativePromise.allSettled(paused))
+        .filter(outcome => outcome.status === 'rejected' && outcome.reason.name === 'AbortError').length;
+      await NativePromise.all(Array.from({ length: 64 }, () => waitMSeconds(2)));
+      return JSON.stringify([registrations, pending, cancelled, stale, jsl.started_timeouts.size,
+        jsl.promises_number, Object.keys(jsl.started_promises).length, non_blocking._wait_batch === undefined]);
+    })();
+  `);
+  assert.equal(result.value.preview, "'[1,64,64,0,0,0,0,true]'");
+  assert.equal(result.output.some(entry => entry.type === 'error'), false);
+}, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
+
+tests.add('workspace cleanup registrations can be released when their resources close', async function(assert) {
+  const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`
+    await (async () => {
+      const before = jsl.cleanup_registry.length;
+      let closed = 0;
+      let active = 0;
+      const release_active = addForCleanup({}, () => { active++; });
+      for(let i = 0; i < 100; i++) {
+        const release_closed = addForCleanup({}, () => { closed++; });
+        release_closed();
+        release_closed();
+      }
+      const retained = jsl.cleanup_registry.length - before;
+      await jsl.doCleanup();
+      release_active();
+      return JSON.stringify([retained, closed, active, jsl.cleanup_registry.length]);
+    })();
+  `);
+  assert.equal(result.value.preview, "'[1,0,1,0]'");
+}, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
+
+tests.add('non-blocking immediates retain their order and retire on workspace clear', async function(assert) {
+  const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`await (async () => {
+    const runtime = jsl;
+    const events = [];
+    const active_interval = setInterval(() => events.push('old interval'), 5);
+    const interval_cleared = clearIntervalIf(active_interval) === false &&
+      !runtime.started_intervals.has(active_interval);
+    const canceled = nbrun(() => events.push('canceled'));
+    clearImmediate(canceled);
+    await new runtime._Promise(resolve => nbrun(() => {
+      events.push('first');
+      nbnext(() => { events.push('next'); resolve(); });
+    }));
+    nbrun(() => events.push('old first'));
+    nbnext(() => events.push('old next'));
+    const scheduled = runtime.started_immediates.size;
+    runtime.clear();
+    const cleared = runtime.started_immediates.size;
+    await new runtime._Promise(resolve => nbnext(() => { events.push('new next'); resolve(); }));
+    return JSON.stringify([interval_cleared, scheduled, cleared, runtime.started_immediates.size, events]);
+  })();`);
+  assert.equal(result.value.preview, "'[true,2,0,0,[\"first\",\"next\",\"new next\"]]'");
+}, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
+
+tests.add('interrupting an async nbwhile releases its scheduler and lets a new loop run', async function(assert) {
+  const helper = PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER;
+  const started = await helper.evaluated(`
+    var loop_iterations = [];
+    var resume_retired_loop;
+    const first = new jsl._Promise(resolve => { resume_retired_loop = resolve; });
+    await new jsl._Promise(notify => {
+      nbwhile(() => {
+        loop_iterations.push('retired');
+        notify();
+        return first;
+      });
+    });
+    loop_iterations.length;
+  `);
+  assert.equal(started.value.preview, '1');
+  await helper.call('interrupt_execution');
+  await helper.until(async () => (await helper.call('get_debug_state')).state === 'idle', 'Loop cleanup did not finish.');
+  const result = await helper.evaluated(`await (async () => {
+    try {
+      const iterations = loop_iterations;
+      const resume = resume_retired_loop;
+      await new jsl._Promise(done => {
+        nbwhile(async () => {
+          iterations.push('replacement');
+          if(iterations.length === 2) {
+            resume(false);
+            return false;
+          }
+          done();
+          return true;
+        });
+      });
+      await new jsl._Promise(resolve => jsl._setImmediate(resolve));
+      return JSON.stringify([iterations, jsl.started_immediates.size]);
+    } finally {
+      delete jsl.context.loop_iterations;
+      delete jsl.context.resume_retired_loop;
+    }
+  })();`);
+  assert.equal(result.value.preview, "'[[\"retired\",\"replacement\",\"replacement\"],0]'");
 }, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
 
 tests.add('WebAssembly CPU loops can be interrupted without losing the JavaScript workspace', async function(assert) {
@@ -608,6 +874,17 @@ tests.add('DevTools native REPL has await and persistent let, but its lexical bi
     const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(code + ';');
     return result.value.preview;
   };
+  const workspace_script = path.join(folder, 'workspace cache probe.js');
+  fs.writeFileSync(workspace_script, 'module.exports = {};');
+  const cache = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`(() => {
+    const host = require('electron');
+    const workspace = require(${JSON.stringify(workspace_script)});
+    unrequire('electron');
+    const same_host = require('electron') === host;
+    jsl.clear();
+    return same_host && require('electron') === host && require(${JSON.stringify(workspace_script)}) !== workspace;
+  })();`);
+  assert.equal(cache.value.preview, 'true');
   assert.ok((await native('let native_repl_probe = await Promise.resolve(41); native_repl_probe + 1')).includes('42'));
   assert.ok((await native('let native_repl_probe = 7; native_repl_probe')).includes('7'));
   assert.ok((await native('Object.hasOwn(globalThis, "native_repl_probe")')).includes('false'));
@@ -648,9 +925,43 @@ tests.add('detached errors retain their original script without failing a differ
   const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('await waitSeconds(1); 42;');
   assert.equal(result.value.preview, '42');
   assert.equal(result.output.some(item => item.type === 'error'), false);
+  const answer = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('ans');
+  assert.equal(answer.value.preview, '42');
   const original = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated('jsl.last_error_details.location.path === ' + JSON.stringify(script) +
     ' && jsl.last_error_details.location.line === 2 && jsl.last_error_details.message === "detached sentinel"');
   assert.equal(original.value.preview, 'true');
+}, { tags: ['integration', 'errors'], timeout_ms: 30000 });
+
+tests.add('a detached timer thenable reports the original rejection without rereading its getter', async function(assert) {
+  const helper = PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER;
+  const first = await helper.call('evaluate_code', { code: '\nmissing_before_timer;' });
+  assert.equal(first.result.error_details.location.line, 2);
+  await helper.evaluated('jsl.clear(); true;');
+  const script = path.join(folder, 'detached thenable.jsl');
+  fs.writeFileSync(script, `var timer_then_reads = 0;
+setTimeout(() => ({
+  get then() {
+    if(++timer_then_reads > 1) throw Error('then read twice');
+    return (_resolve, reject) => reject(Error('timer thenable sentinel'));
+  }
+}), 25);`);
+  const setup = await helper.call('run_file', { path: script });
+  assert.equal(setup.result.success, true);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  try {
+    await helper.until(async () => {
+      const result = await helper.evaluated('jsl.last_error_details?.location?.path === ' + JSON.stringify(script));
+      return result.value.preview === 'true';
+    }, 'Detached thenable error was not reported.');
+  } catch(error) {
+    const diagnostic = await helper.evaluated(`JSON.stringify({ reads: timer_then_reads,
+      location: jsl.last_error_details?.location, message: jsl.last_error_details?.message,
+      pending_timers: jsl.started_timeouts.size })`);
+    throw new Error(error.message + ' ' + diagnostic.value.preview, { cause: error });
+  }
+  const checked = await helper.evaluated(`timer_then_reads === 1 && jsl.last_error_details.location.line === 5 &&
+    jsl.last_error_details.message === 'timer thenable sentinel'`);
+  assert.equal(checked.value.preview, 'true');
 }, { tags: ['integration', 'errors'], timeout_ms: 30000 });
 
 tests.add('rewritten imports preserve nested module errors and import-site failures', async function(assert) {
@@ -682,18 +993,189 @@ tests.add('functions defined in older scripts keep their source locations after 
   assert.equal(result.result.error_details.location.line, 2);
 }, { tags: ['integration', 'errors'], timeout_ms: 60000 });
 
+tests.add('workspace clear settles saved waits in the same evaluation', async function(assert) {
+  const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`
+    await (async () => {
+      const registrations = jsl.cleanup_registry.length;
+      const saved = waitSeconds(60);
+      waitSeconds(60);
+      const one_registration = jsl.cleanup_registry.length === registrations + 1;
+      let stale = false;
+      void (async () => {
+        try { await saved; } catch(error) {}
+        stale = true;
+      })();
+      jsl.clear();
+      let deadline;
+      const timeout = new jsl._Promise(resolve => { deadline = jsl._setTimeout(() => resolve('timeout'), 1000); });
+      const status = await jsl._Promise.race([saved.catch(error => error.name), timeout]);
+      jsl._clearTimeout(deadline);
+      await new jsl._Promise(resolve => jsl._setTimeout(resolve, 0));
+      return one_registration && status === 'AbortError' && !stale;
+    })();
+  `);
+  assert.equal(result.value.preview, 'true');
+  assert.equal(result.output.some(item => item.type === 'error'), false);
+}, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
+
+tests.add('workspace clear settles a pending parallel range and allows a new pool', async function(assert) {
+  const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`await (async () => {
+    const runtime = jsl;
+    const NativePromise = runtime._Promise;
+    const pool = runtime.inter.parallel;
+    const range = pool.parfor(0, 3, 1, 2, {}, null, () => new Promise(() => {}));
+    const outcome = range.then(() => false, error => error.message === 'Parallel worker pool terminated.');
+    runtime.clear();
+    let timer;
+    try {
+      const settled = await NativePromise.race([
+        outcome, new NativePromise(resolve => { timer = runtime._setTimeout(() => resolve(false), 1000); })
+      ]);
+      return settled && await pool.run({}, null, [6], value => value * 7) === 42;
+    } finally {
+      runtime._clearTimeout(timer);
+      pool.terminate();
+    }
+  })();`);
+  assert.equal(result.value.preview, 'true');
+}, { tags: ['integration', 'debugger', 'parallel'], timeout_ms: 30000 });
+
+tests.add('workspace clear terminates the private space search pool during worker startup', async function(assert) {
+  const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`await (async () => {
+    const runtime = jsl;
+    const search = spaceSearch();
+    const workers = runtime.inter.execution.workers;
+    const before = workers.size;
+    const registrations = runtime.cleanup_registry.length;
+    const pending = search.runParallel([[0, 4]], [[2]], {}, () => new Promise(() => {}), point => point[0] > 2);
+    const started = workers.size > before && runtime.cleanup_registry.length === registrations + 1;
+    const outcome = pending.then(() => false, error => error.message === 'Parallel worker pool terminated.');
+    runtime.clear();
+    let timer;
+    try {
+      const settled = await runtime._Promise.race([outcome,
+        new runtime._Promise(resolve => { timer = runtime._setTimeout(() => resolve(false), 1000); })]);
+      return started && settled && workers.size === 0 && runtime.cleanup_registry.length === 0;
+    } finally {
+      runtime._clearTimeout(timer);
+    }
+  })();`);
+  assert.equal(result.value.preview, 'true');
+}, { tags: ['integration', 'debugger', 'parallel'], timeout_ms: 30000 });
+
+tests.add('desktop workspace clear stops an attached worker and retires earlier callbacks', async function(assert) {
+  const helper = PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER;
+  await helper.evaluated(`
+    var clear_worker_url = URL.createObjectURL(new Blob(['setInterval(() => {}, 1000);'], { type: 'application/javascript' }));
+    var clear_worker = new Worker(clear_worker_url);
+    void 0;
+  `);
+  await helper.until(async () => (await helper.call('get_debug_state')).workers.length > 0, 'Worker did not attach before clear.');
+  const result = await helper.evaluated(`
+    await (async () => {
+      let release, stale = false;
+      const saved = new Promise(resolve => { release = resolve; });
+      saved.then(() => { stale = true; });
+      void (async () => { await saved; stale = true; })();
+      URL.revokeObjectURL(clear_worker_url);
+      jsl.clear();
+      release(42);
+      await waitMSeconds(1);
+      return !stale && await saved === 42 && typeof clear_worker === 'undefined';
+    })();
+  `);
+  assert.equal(result.value.preview, 'true');
+  assert.equal(result.output.some(item => item.type === 'error'), false);
+  await helper.until(async () => (await helper.call('get_debug_state')).workers.length === 0, 'Worker remained attached after clear.');
+}, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
+
+tests.add('workspace clear retires pending native TCP and UDP write callbacks', async function(assert) {
+  const helper = PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER;
+  const result = await helper.evaluated(`
+    await (async () => {
+      const connections = [tcp('127.0.0.1', 9), udp('127.0.0.1', 9)];
+      let stale_callbacks = 0;
+      for(const connection of connections) {
+        connection.close();
+        connection.write('before clear', () => { stale_callbacks++; });
+      }
+      jsl.clear();
+      const current_errors = await jsl._Promise.all(connections.map(connection => new jsl._Promise(resolve => {
+        connection.write('after clear', error => resolve(error.message));
+      })));
+      return stale_callbacks === 0 && current_errors.join('|') ===
+        'TCP connection is not active.|UDP connection is not active.';
+    })();
+  `);
+  assert.equal(result.value.preview, 'true');
+  assert.equal(result.output.some(item => item.type === 'error'), false);
+}, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
+
+tests.add('saved render callbacks restart after workspace clear and Leaflet reuses its view', async function(assert) {
+  const helper = PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER;
+  const result = await helper.evaluated(`
+    await (async () => {
+      const calls = [];
+      const update = debounceInOut(value => calls.push(value), 5);
+      update('leading');
+      update('obsolete');
+      jsl.clear();
+      update('new');
+      update('latest');
+      await waitMSeconds(20);
+      const map = await webmap('data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7');
+      const wid = map.wid;
+      try {
+        const original = map.leaflet_obj;
+        await Promise.all([map.createWindow(), map.createWindow()]);
+        const marker = map.addMarker(44.8, 20.1);
+        marker.setPosition(44.9, 20.2);
+        return map.wid === wid && map.leaflet_obj === original && marker.lat === 44.9 &&
+          calls.join('|') === 'leading|new|latest';
+      } finally {
+        await jsl.inter.windows.closeWindow(wid);
+      }
+    })();
+  `);
+  assert.equal(result.value.preview, 'true');
+  assert.equal(result.output.some(item => item.type === 'error'), false);
+}, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
+
+tests.add('a saved figure does not operate on a closed window', async function(assert) {
+  const helper = PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER;
+  const result = await helper.evaluated(`
+    await (async () => {
+      figure();
+      const saved_figure = gcf();
+      await saved_figure.ready;
+      await saved_figure.close();
+      return await saved_figure.setSize(300, 200) === false && await saved_figure.focus() === false;
+    })();
+  `);
+  assert.equal(result.value.preview, 'true');
+  assert.equal(result.output.some(item => item.type === 'error'), false);
+}, { tags: ['integration', 'debugger'], timeout_ms: 30000 });
+
 if(global.__JSLAB_DEBUGGER_TEST__.sandbox_suite) {
   tests.add('existing sandbox suite passes inside the real JSLAB runtime', async function(assert) {
-    const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`globalThis.process_arguments = ['node'];
-      var sandbox_tester = new (jsl._require(jsl.app_path + '/js/other-shared/tester').PRDC_JSLAB_TESTER)('sandbox');
-      var sandbox_summary = await sandbox_tester.runTests();
-      [sandbox_summary.passed, sandbox_summary.failed, sandbox_summary.total];`);
+    const result = await PRDC_JSLAB_BACKEND_TESTS_DEBUGGER_INTEGRATION_TEST_HELPER.evaluated(`await (async () => {
+      const previous = globalThis.process_arguments;
+      globalThis.process_arguments = ['node', ${JSON.stringify('--test-report-dir=' + folder)}, '--test-report-history=false'];
+      try {
+        const { PRDC_JSLAB_TESTER } = jsl._require(jsl.app_path + '/js/other-shared/tester');
+        const summary = await new PRDC_JSLAB_TESTER('sandbox').runTests();
+        return [summary.passed, summary.failed, summary.total];
+      } finally {
+        globalThis.process_arguments = previous;
+      }
+    })();`);
     const [passed, failed, total] = JSON.parse(result.value.preview);
     if(failed) {
-      const report = JSON.parse(fs.readFileSync(path.join(__dirname, '../../../temp/test-report-sandbox.json'), 'utf8'));
+      const report = JSON.parse(fs.readFileSync(path.join(folder, 'test-report-sandbox.json'), 'utf8'));
       console.error(report.tests.filter(test => test.status === 'failed'));
     }
     assert.equal(failed, 0);
+    assert.ok(total > 0, 'Sandbox runner did not execute any tests.');
     console.log('Sandbox suite:', { passed, failed, total });
   }, { tags: ['integration', 'debugger'], timeout_ms: 180000 });
 }

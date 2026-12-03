@@ -158,6 +158,7 @@ class PRDC_JSLAB_WEB_NODE_COMPATIBILITY {
    * Inspects.
    * @param {*} value Value.
    * @param {Object} [options] Options.
+   * @returns {*}
    */
   static inspect(value, options = {}) {
     var settings = options && typeof options === 'object' ? options : {};

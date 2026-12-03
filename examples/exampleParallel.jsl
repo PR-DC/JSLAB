@@ -8,11 +8,9 @@
 close('all'); clear; clc; var t = tic;
 disp(' --- ' + jsl_file_name + ' ---');
 
-var computeSquare = (i) => i * i;
-
 // Run parallel exectuion 
 var results = await parallel.parfor(0, 20, 1, 
-  Math.min(4, parallel.getProcessorsNum()), {}, undefined, computeSquare);
+  Math.min(4, parallel.getProcessorsNum()), {}, undefined, i => i * i);
 disp(results);
 
 disp(' The program was executed successfully... ');

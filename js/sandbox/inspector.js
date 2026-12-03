@@ -5,6 +5,8 @@
  * info@pr-dc.com
  */
 
+const { PRDC_JSLAB_VALUE_SERIALIZER } = require('../other-shared/value-serializer');
+
 /**
  * Class for sandbox inspector operations.
  */
@@ -24,13 +26,10 @@ class PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER {
       return 'Array';
     }
     if(jsl.inter.format.isTypedArray(value)) {
-      return value.constructor ? value.constructor.name : 'TypedArray';
+      return PRDC_JSLAB_VALUE_SERIALIZER.className(value, 'TypedArray');
     }
     if(typeof value === 'object') {
-      if(value.constructor && value.constructor.name) {
-        return value.constructor.name;
-      }
-      return 'Object';
+      return PRDC_JSLAB_VALUE_SERIALIZER.className(value, 'Object');
     }
     return typeof value;
   }
@@ -57,8 +56,10 @@ class PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER {
    * @returns {string}
    */
   static inspectorPreviewValue(jsl, value, max_chars = 120) {
+    // Escaping can only expand the text, so the visible prefix is enough.
+    if(typeof value === 'string') value = value.slice(0, max_chars);
     if(jsl.inter.format && typeof jsl.inter.format._consoleValue === 'function') {
-      var remote = jsl.inter.format._consoleValue(value);
+      var remote = jsl.inter.format._consoleValue(value, false);
       var remote_text = remote.description;
       if(remote.preview && remote.preview.properties && remote.preview.properties.length) {
         var array_like = remote.subtype === 'array' || remote.subtype === 'typedarray';
@@ -83,14 +84,15 @@ class PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER {
     } else if(Array.isArray(value)) {
       text = 'Array(' + value.length + ')';
     } else if(jsl.inter.format.isTypedArray(value)) {
-      text = PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorTypeName(jsl, value) + '(' + value.length + ')';
+      const length = PRDC_JSLAB_VALUE_SERIALIZER.typedArrayLength(value);
+      text = PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorTypeName(jsl, value) + '(' + length + ')';
     } else if(value_type === 'object') {
       if(value instanceof Date) {
         text = value.toISOString();
       } else if(value instanceof Map) {
-        text = 'Map(' + value.size + ')';
+        text = 'Map(' + PRDC_JSLAB_VALUE_SERIALIZER.collectionSize(value) + ')';
       } else if(value instanceof Set) {
-        text = 'Set(' + value.size + ')';
+        text = 'Set(' + PRDC_JSLAB_VALUE_SERIALIZER.collectionSize(value) + ')';
       } else {
         var keys = Object.keys(value);
         var shown = keys.slice(0, 3);
@@ -110,6 +112,7 @@ class PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER {
   /**
    * Converts value to lowercase searchable text.
    * @param {*} value Input value.
+   * @param {Object} jsl Owning JSLAB runtime.
    * @returns {string}
    */
   static inspectorSearchValue(jsl, value) {
@@ -127,28 +130,31 @@ class PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER {
 
   /**
    * Converts known wrappers to structures that inspector can render.
-   * @param {Object} jsl JSL context.
    * @param {*} value Input value.
    * @returns {*}
    */
-  static inspectorToInspectable(jsl, value) {
-    var inspectable = value;
-    if(inspectable &&
-      typeof inspectable.getInspectorColumns === 'function' &&
-      typeof inspectable.getInspectorRows === 'function') {
-      return inspectable;
-    }
-    if(inspectable && typeof inspectable.toArray === 'function') {
+  static inspectorToInspectable(value) {
+    if(this.isInspectorTable(value)) return value;
+    const toArray = PRDC_JSLAB_VALUE_SERIALIZER.dataProperty(value, 'toArray');
+    if(typeof toArray === 'function') {
       try {
-        inspectable = inspectable.toArray();
+        return toArray.call(value);
       } catch(err) {
         // Keep original value when conversion fails.
       }
     }
-    if(jsl.inter.format.isTypedArray(inspectable)) {
-      inspectable = Array.from(inspectable);
-    }
-    return inspectable;
+    return value;
+  }
+
+  /**
+   * Checks for display methods without evaluating lookalike getters.
+   * @param {*} value Input value.
+   * @returns {boolean} Whether the value provides Inspector table methods.
+   */
+  static isInspectorTable(value) {
+    const { dataProperty } = PRDC_JSLAB_VALUE_SERIALIZER;
+    return typeof dataProperty(value, 'getInspectorColumns') === 'function' &&
+      typeof dataProperty(value, 'getInspectorRows') === 'function';
   }
 
   /**
@@ -162,9 +168,9 @@ class PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER {
   }
 
   /**
-   * Converts value into expression text usable in inspector editing.
+   * Prefills the editor from small, passive data without invoking user serialization hooks.
    * @param {*} value Input value.
-   * @returns {string}
+   * @returns {string} Default expression, or an empty string if the value cannot be safely prefilled.
    */
   static inspectorToExpression(value) {
     if(value === null) {
@@ -173,17 +179,48 @@ class PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER {
     if(typeof value === 'undefined') {
       return 'undefined';
     }
-    if(typeof value === 'string') {
-      return JSON.stringify(value);
-    }
     if(typeof value === 'number' || typeof value === 'boolean') {
       return String(value);
     }
     if(typeof value === 'bigint') {
       return String(value) + 'n';
     }
+
+    const limit = 4096;
+    const unsupported = Symbol();
+    let remaining = limit;
+    const snapshot = (input, depth = 0) => {
+      const type = typeof input;
+      remaining -= type === 'string' ? input.length + 1 : 1;
+      if(remaining < 0 || depth > 32) throw unsupported;
+      if(input === null || type === 'string' || type === 'number' || type === 'boolean') return input;
+      if(type !== 'object') throw unsupported;
+
+      const array = Array.isArray(input);
+      if(!array) {
+        const prototype = Object.getPrototypeOf(input);
+        if(prototype !== Object.prototype && prototype !== null) throw unsupported;
+      }
+      const keys = array ? undefined : Object.keys(input);
+      const length = array ? input.length : keys.length;
+      if(length > remaining) throw unsupported;
+      const copy = array ? Object.setPrototypeOf(new Array(length), null) : Object.create(null);
+      for(let index = 0; index < length; index++) {
+        const key = array ? String(index) : keys[index];
+        const descriptor = Object.getOwnPropertyDescriptor(input, key);
+        if(!descriptor && array) {
+          remaining--;
+          continue;
+        }
+        if(!descriptor || !Object.hasOwn(descriptor, 'value')) throw unsupported;
+        remaining -= key.length;
+        copy[key] = snapshot(descriptor.value, depth + 1);
+      }
+      return copy;
+    };
     try {
-      return JSON.stringify(value);
+      const expression = JSON.stringify(snapshot(value));
+      return expression.length <= limit ? expression : '';
     } catch(err) {
       return '';
     }
@@ -263,12 +300,12 @@ class PRDC_JSLAB_LIB_INSPECTOR {
       options = {};
     }
 
-    var max_rows = Number(options.max_rows);
+    var max_rows = Math.floor(Number(options.max_rows));
     if(!isFinite(max_rows) || max_rows < 1) {
       max_rows = 200;
     }
 
-    var max_cols = Number(options.max_cols);
+    var max_cols = Math.floor(Number(options.max_cols));
     if(!isFinite(max_cols) || max_cols < 1) {
       max_cols = 30;
     }
@@ -329,10 +366,18 @@ class PRDC_JSLAB_LIB_INSPECTOR {
     var txt_col_key = this.jsl.inter.lang.string(420);
     var txt_col_value = this.jsl.inter.lang.string(421);
 
-    var getTypeName = (value) => PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorTypeName(this.jsl, value);
-    var previewValue = (value) => PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorPreviewValue(this.jsl, value, max_chars);
+    const accessor = Symbol();
+    var getTypeName = value => value === accessor ? '' :
+      PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorTypeName(this.jsl, value);
+    var previewValue = value => value === accessor ? this.jsl.inter.lang.string(593) :
+      PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorPreviewValue(this.jsl, value, max_chars);
     var searchValue = (value) => PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorSearchValue(this.jsl, value);
-    var toInspectable = (value) => PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorToInspectable(this.jsl, value);
+    const preview_only = !filter_text_lc && !filter_expr && !sort_by;
+    const readObjectCell = (owner, key) => {
+      if(!preview_only) return owner?.[key];
+      const descriptor = owner && Object.getOwnPropertyDescriptor(owner, key);
+      return descriptor && !Object.hasOwn(descriptor, 'value') ? accessor : descriptor?.value;
+    };
     var isRowArray = (value) => PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorIsRowArray(this.jsl, value);
     var toExpression = PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorToExpression;
     var compareValues = PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorCompareValues;
@@ -359,7 +404,7 @@ class PRDC_JSLAB_LIB_INSPECTOR {
       };
     }
 
-    function renderTableModel(columns, rows, note_parts, variable, view) {
+    function renderTableModel(columns, rows, note_parts, variable, view, full_size, presorted = false) {
       var total_rows = rows.length;
       var filtered_rows = rows;
       if(filter_text_lc.length) {
@@ -405,7 +450,7 @@ class PRDC_JSLAB_LIB_INSPECTOR {
         }
       }
 
-      var sorted_rows = filtered_rows.slice();
+      var sorted_rows = filtered_rows;
       var sort_col_index = -1;
       if(sort_by.length) {
         sort_col_index = columns.findIndex(function(col) {
@@ -413,7 +458,7 @@ class PRDC_JSLAB_LIB_INSPECTOR {
         });
       }
 
-      if(sort_col_index >= 0) {
+      if(!presorted && sort_col_index >= 0) {
         var sort_factor = sort_dir === 'desc' ? -1 : 1;
         sorted_rows = sorted_rows.map(function(row, index) {
           return { row: row, index: index };
@@ -434,21 +479,23 @@ class PRDC_JSLAB_LIB_INSPECTOR {
       var trimmed_rows = sorted_rows.slice(0, shown_rows);
       var trimmed_columns = columns.slice(0, shown_cols);
 
-      if(sorted_rows.length > shown_rows) {
+      const available_rows = full_size?.rows ?? sorted_rows.length;
+      const available_cols = full_size?.columns ?? total_cols;
+      if(available_rows > shown_rows) {
         note_parts.push(formatLang(414, {
           shown: shown_rows,
-          total: sorted_rows.length
+          total: available_rows
         }));
       }
-      if(total_cols > shown_cols) {
+      if(available_cols > shown_cols) {
         note_parts.push(formatLang(415, {
           shown: shown_cols,
-          total: total_cols
+          total: available_cols
         }));
       }
 
-      var state_sort_by = sort_col_index >= 0 ? sort_by : '';
-      var state_sort_dir = sort_col_index >= 0 ? sort_dir : 'asc';
+      var state_sort_by = presorted || sort_col_index >= 0 ? sort_by : '';
+      var state_sort_dir = presorted || sort_col_index >= 0 ? sort_dir : 'asc';
       var model_columns = [];
       for(var col_i = 0; col_i < trimmed_columns.length; col_i++) {
         var column = trimmed_columns[col_i];
@@ -518,19 +565,16 @@ class PRDC_JSLAB_LIB_INSPECTOR {
     }
 
     var raw_value = this.jsl.context[name];
-    var inspectable = toInspectable(raw_value);
+    var inspectable = PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorToInspectable(raw_value);
     var inspector_type = getTypeName(raw_value);
     var summary_parts = [txt_meta_type + ': ' + inspector_type];
     var note_parts = [];
     var content_model = undefined;
     var resolved_view = '';
 
-    if(inspectable &&
-      typeof inspectable.getInspectorColumns === 'function' &&
-      typeof inspectable.getInspectorRows === 'function') {
+    if(PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.isInspectorTable(inspectable)) {
       resolved_view = 'table';
-      if(inspectable.constructor &&
-        inspectable.constructor.name === 'PRDC_JSLAB_TIMETABLE') {
+      if(PRDC_JSLAB_VALUE_SERIALIZER.className(inspectable) === 'PRDC_JSLAB_TIMETABLE') {
         resolved_view = 'timetable';
       }
 
@@ -541,9 +585,11 @@ class PRDC_JSLAB_LIB_INSPECTOR {
         { action: 'table-copy-csv', label: txt_copy_csv }
       ];
 
-      var table_columns = inspectable.getInspectorColumns();
-      var table_rows = inspectable.getInspectorRows();
-      var table_height = table_rows.length;
+      const bounded_table = preview_only &&
+        typeof inspectable._getInspectorRows === 'function' && typeof inspectable.height === 'function';
+      const table_columns = bounded_table ? inspectable.getInspectorColumns(max_cols) : inspectable.getInspectorColumns();
+      const table_rows = bounded_table ? inspectable._getInspectorRows(max_rows, max_cols) : inspectable.getInspectorRows();
+      const table_height = bounded_table ? inspectable.height() : table_rows.length;
       var table_width;
       if(typeof inspectable.width === 'function') {
         table_width = inspectable.width();
@@ -559,27 +605,32 @@ class PRDC_JSLAB_LIB_INSPECTOR {
       }
 
       if(typeof inspectable.variableTypes === 'function') {
-        var table_types = inspectable.variableTypes();
-        if(table_types && typeof table_types === 'object') {
-          var type_pairs = [];
-          Object.keys(table_types).forEach(function(type_key) {
-            type_pairs.push(type_key + ':' + table_types[type_key]);
-          });
-          if(type_pairs.length) {
-            summary_parts.push(txt_meta_types + ': ' + type_pairs.join(', '));
-          }
+        const type_pairs = bounded_table ? table_columns.filter(column => column.header_kind === 'variable')
+          .map(column => column.name + ':' + column.type) : Object.entries(inspectable.variableTypes() || {})
+          .map(([key, type]) => key + ':' + type);
+        if(type_pairs.length) {
+          summary_parts.push(txt_meta_types + ': ' + type_pairs.join(', '));
         }
       }
 
-      content_model = renderTableModel(table_columns, table_rows, note_parts, name, resolved_view);
-    } else if(Array.isArray(inspectable)) {
-      var is_matrix = inspectable.length > 0 && inspectable.every(isRowArray);
-      var is_object_rows = inspectable.length > 0 && inspectable.every((entry) => {
-        return entry !== null &&
-          typeof entry === 'object' &&
-          !Array.isArray(entry) &&
-          !this.jsl.inter.format.isTypedArray(entry);
-      });
+      const has_row_names = inspectable.RowNames?.length === table_height && table_height > 0;
+      const metadata_columns = 1 + Number(resolved_view === 'timetable') + Number(has_row_names);
+      const full_size = bounded_table ? { rows: table_height, columns: table_width + metadata_columns } : undefined;
+      content_model = renderTableModel(table_columns, table_rows, note_parts, name, resolved_view, full_size);
+    } else if(isRowArray(inspectable)) {
+      const classify_rows = preferred_view !== 'array' && Array.isArray(inspectable) && inspectable.length > 0;
+      let is_matrix = classify_rows, is_object_rows = classify_rows, n_cols = 0;
+      for(let index = 0; (is_matrix || is_object_rows) && index < inspectable.length; index++) {
+        if(!(index in inspectable)) continue;
+        const row = readObjectCell(inspectable, index);
+        const row_array = isRowArray(row);
+        is_matrix = is_matrix && row_array;
+        is_object_rows = is_object_rows && !row_array && row !== null && typeof row === 'object';
+        if(is_matrix) {
+          const length = Array.isArray(row) ? row.length : PRDC_JSLAB_VALUE_SERIALIZER.typedArrayLength(row);
+          n_cols = Math.max(n_cols, length);
+        }
+      }
 
       if(preferred_view === 'matrix' && is_matrix) {
         resolved_view = 'matrix';
@@ -596,40 +647,54 @@ class PRDC_JSLAB_LIB_INSPECTOR {
       }
 
       if(resolved_view === 'matrix') {
-        var normalized_rows = inspectable.map(function(row) {
-          return Array.isArray(row) ? row : Array.from(row);
-        });
-        var n_rows = normalized_rows.length;
-        var n_cols = normalized_rows.reduce(function(max_len, row) {
-          return Math.max(max_len, row.length);
-        }, 0);
+        var n_rows = inspectable.length;
         summary_parts.push(txt_meta_size + ': ' + n_rows + ' x ' + n_cols);
+        const bounded = !filter_text_lc && !filter_expr;
+        const row_limit = bounded ? Math.min(n_rows, max_rows) : n_rows;
+        const col_limit = bounded ? Math.min(n_cols, max_cols - 1) : n_cols;
+        const sort_column = /^c(0|[1-9]\d*)$/.test(sort_by) ? Number(sort_by.slice(1)) : -1;
+        const sorts_values = bounded && sort_column >= 0 && sort_column < n_cols;
+        const presorted = sorts_values || (bounded && sort_by === '__row');
+        const descending = sort_dir === 'desc';
+        let row_order;
+        if(sorts_values) {
+          const direction = descending ? -1 : 1;
+          row_order = Array.from({ length: n_rows }, (_, index) =>
+            ({ index, value: inspectable[index]?.[sort_column] }));
+          row_order.sort((a, b) => (compareValues(a.value, b.value) || a.index - b.index) * direction);
+        }
 
         var matrix_columns = [{ key: '__row', label: '#', sortable: true, editable: false }];
-        for(var col_i = 0; col_i < n_cols; col_i++) {
+        for(var col_i = 0; col_i < col_limit; col_i++) {
           matrix_columns.push({ key: 'c' + col_i, label: String(col_i), sortable: true, editable: true });
         }
         var matrix_rows = [];
-        for(var row_i = 0; row_i < n_rows; row_i++) {
-          var values = [row_i];
+        for(var row_i = 0; row_i < row_limit; row_i++) {
+          const sorted = row_order?.[row_i];
+          const index = sorted?.index ?? (presorted && descending ? n_rows - row_i - 1 : row_i);
+          const row = readObjectCell(inspectable, index);
+          var values = [index];
           var paths = [null];
           var record = {};
-          for(var col_j = 0; col_j < n_cols; col_j++) {
-            var matrix_value = normalized_rows[row_i][col_j];
+          for(var col_j = 0; col_j < col_limit; col_j++) {
+            var matrix_value = sorted && col_j === sort_column ? sorted.value : readObjectCell(row, col_j);
             values.push(matrix_value);
-            paths.push([row_i, col_j]);
+            paths.push(row === undefined || matrix_value === accessor ? null : [index, col_j]);
             record['c' + col_j] = matrix_value;
           }
           matrix_rows.push({ values: values, paths: paths, record: record });
         }
-        content_model = renderTableModel(matrix_columns, matrix_rows, note_parts, name, resolved_view);
+        const full_size = bounded ? { rows: n_rows, columns: n_cols + 1 } : undefined;
+        content_model = renderTableModel(matrix_columns, matrix_rows, note_parts, name, resolved_view, full_size, presorted);
       } else if(resolved_view === 'objectRows') {
         summary_parts.push(txt_meta_rows + ': ' + inspectable.length);
         var key_set = new Set();
         var key_order = [];
         var key_scan_rows = Math.min(inspectable.length, max_rows);
         for(var key_i = 0; key_i < key_scan_rows; key_i++) {
-          Object.keys(inspectable[key_i]).forEach(function(key) {
+          const row = readObjectCell(inspectable, key_i);
+          if(row === undefined) continue;
+          Object.keys(row).forEach(function(key) {
             if(!key_set.has(key)) {
               key_set.add(key);
               key_order.push(key);
@@ -637,93 +702,109 @@ class PRDC_JSLAB_LIB_INSPECTOR {
           });
         }
         summary_parts.push(txt_meta_fields + ': ' + key_order.length);
+        const visible_keys = preview_only ? key_order.slice(0, max_cols - 1) : key_order;
 
         var object_columns = [{ key: '__row', label: '#', sortable: true, editable: false }];
-        for(var col_k = 0; col_k < key_order.length; col_k++) {
-          object_columns.push({ key: key_order[col_k], label: key_order[col_k], sortable: true, editable: true });
+        for(const key of visible_keys) {
+          object_columns.push({ key, label: key, sortable: true, editable: true });
         }
 
-        var object_rows = inspectable.map(function(row, idx) {
+        const row_limit = preview_only ? Math.min(inspectable.length, max_rows) : inspectable.length;
+        var object_rows = [];
+        for(let idx = 0; idx < row_limit; idx++) {
+          const row = readObjectCell(inspectable, idx);
           var values = [idx];
           var paths = [null];
           var record = {};
-          for(var j = 0; j < key_order.length; j++) {
-            var row_value = row[key_order[j]];
+          for(const key of visible_keys) {
+            const row_value = readObjectCell(row, key);
             values.push(row_value);
-            paths.push([idx, key_order[j]]);
-            record[key_order[j]] = row_value;
+            paths.push(row === undefined || row_value === accessor ? null : [idx, key]);
+            record[key] = row_value === accessor ? undefined : row_value;
           }
-          return { values: values, paths: paths, record: record };
-        });
-        content_model = renderTableModel(object_columns, object_rows, note_parts, name, resolved_view);
+          object_rows.push({ values, paths, record });
+        }
+        const full_size = preview_only ? { rows: inspectable.length, columns: key_order.length + 1 } : undefined;
+        content_model = renderTableModel(object_columns, object_rows, note_parts, name, resolved_view, full_size);
       } else {
-        summary_parts.push(txt_meta_length + ': ' + inspectable.length);
+        const length = Array.isArray(inspectable) ? inspectable.length :
+          PRDC_JSLAB_VALUE_SERIALIZER.typedArrayLength(inspectable);
+        summary_parts.push(txt_meta_length + ': ' + length);
         var vector_columns = [
           { key: '__row', label: '#', sortable: true, editable: false },
           { key: 'value', label: txt_col_value, sortable: true, editable: true }
         ];
-        var vector_rows = inspectable.map(function(value, index) {
-          return {
+        const row_limit = preview_only ? Math.min(length, max_rows) : length;
+        var vector_rows = [];
+        for(let index = 0; index < row_limit; index++) {
+          const value = readObjectCell(inspectable, index);
+          vector_rows.push({
             values: [index, value],
-            paths: [null, [index]],
+            paths: [null, value === accessor ? null : [index]],
             record: { value: value }
-          };
-        });
-        content_model = renderTableModel(vector_columns, vector_rows, note_parts, name, resolved_view);
+          });
+        }
+        const full_size = preview_only ? { rows: length } : undefined;
+        content_model = renderTableModel(vector_columns, vector_rows, note_parts, name, resolved_view, full_size);
       }
     } else if(inspectable instanceof Map) {
       resolved_view = 'map';
-      summary_parts.push(txt_meta_entries + ': ' + inspectable.size);
+      const size = PRDC_JSLAB_VALUE_SERIALIZER.collectionSize(inspectable);
+      summary_parts.push(txt_meta_entries + ': ' + size);
       var map_rows = [];
       var map_index = 0;
-      inspectable.forEach(function(value, key) {
+      for(const [key, value] of Map.prototype.entries.call(inspectable)) {
         map_rows.push({
           values: [map_index, key, value],
           paths: [null, null, null],
           record: { key: key, value: value }
         });
         map_index += 1;
-      });
+        if(preview_only && map_index >= max_rows) break;
+      }
       content_model = renderTableModel([
         { key: '__row', label: '#', sortable: true, editable: false },
         { key: 'key', label: txt_col_key, sortable: true, editable: false },
         { key: 'value', label: txt_col_value, sortable: true, editable: false }
-      ], map_rows, note_parts, name, resolved_view);
+      ], map_rows, note_parts, name, resolved_view, preview_only ? { rows: size } : undefined);
     } else if(inspectable instanceof Set) {
       resolved_view = 'set';
-      summary_parts.push(txt_meta_entries + ': ' + inspectable.size);
+      const size = PRDC_JSLAB_VALUE_SERIALIZER.collectionSize(inspectable);
+      summary_parts.push(txt_meta_entries + ': ' + size);
       var set_rows = [];
       var set_index = 0;
-      inspectable.forEach(function(value) {
+      for(const value of Set.prototype.values.call(inspectable)) {
         set_rows.push({
           values: [set_index, value],
           paths: [null, null],
           record: { value: value }
         });
         set_index += 1;
-      });
+        if(preview_only && set_index >= max_rows) break;
+      }
       content_model = renderTableModel([
         { key: '__row', label: '#', sortable: true, editable: false },
         { key: 'value', label: txt_col_value, sortable: true, editable: false }
-      ], set_rows, note_parts, name, resolved_view);
+      ], set_rows, note_parts, name, resolved_view, preview_only ? { rows: size } : undefined);
     } else if(inspectable && typeof inspectable === 'object') {
       resolved_view = 'object';
       var keys = Object.keys(inspectable);
       summary_parts.push(txt_meta_keys + ': ' + keys.length);
       if(keys.length) {
-        var rows = keys.map(function(key) {
-          var object_value = inspectable[key];
+        const visible_keys = preview_only ? keys.slice(0, max_rows) : keys;
+        var rows = visible_keys.map(function(key) {
+          const object_value = readObjectCell(inspectable, key);
           return {
             values: [key, getTypeName(object_value), object_value],
-            paths: [null, null, [key]],
-            record: { key: key, value: object_value }
+            paths: [null, null, object_value === accessor ? null : [key]],
+            record: { key: key, value: object_value === accessor ? undefined : object_value }
           };
         });
         content_model = renderTableModel([
           { key: 'key', label: txt_col_key, sortable: true, editable: false },
           { key: 'type', label: txt_meta_type, sortable: true, editable: false },
           { key: 'value', label: txt_col_value, sortable: true, editable: true }
-        ], rows, note_parts, name, resolved_view);
+        ], rows, note_parts, name, resolved_view, preview_only ? { rows: keys.length } : undefined);
       } else {
         content_model = {
           type: 'empty',
@@ -785,15 +866,19 @@ class PRDC_JSLAB_LIB_INSPECTOR {
       return false;
     }
 
+    const execution = this.jsl.inter.execution;
+    const generation = execution?.generation;
     var new_value;
     try {
       new_value = this.jsl._eval(expression);
     } catch(err) {
+      if(execution?.generation !== generation) return false;
       this.jsl.inter.env.error('@inspectSetVariable: ' + this.jsl.formatLang(434, {
         error: err.message
       }));
       return false;
     }
+    if(execution?.generation !== generation) return false;
 
     if(path.length === 0) {
       this.jsl.context[name] = new_value;
@@ -911,15 +996,19 @@ class PRDC_JSLAB_LIB_INSPECTOR {
         return false;
       }
 
+      const execution = this.jsl.inter.execution;
+      const generation = execution?.generation;
       var new_values;
       try {
         new_values = this.jsl._eval(expression);
       } catch(err) {
+        if(execution?.generation !== generation) return false;
         this.jsl.inter.env.error('@inspectTableAction: ' + this.jsl.formatLang(434, {
           error: err.message
         }));
         return false;
       }
+      if(execution?.generation !== generation) return false;
 
       if(!Array.isArray(new_values) &&
         !this.jsl.inter.format.isTypedArray(new_values)) {

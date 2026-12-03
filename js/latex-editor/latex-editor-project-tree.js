@@ -23,6 +23,7 @@ class PRDC_JSLAB_LATEX_EDITOR_PROJECT_TREE {
   /**
    * Draws project files and restores expanded folders after a refresh.
    * @param {Object} project Project root and child entries.
+   * @returns {void}
    */
   render(project) {
     const expanded = new Set(Array.from(this.container.querySelectorAll('details[open]'), element => element.dataset.file));
@@ -96,6 +97,7 @@ class PRDC_JSLAB_LATEX_EDITOR_PROJECT_TREE {
   /**
    * Highlights the active file and expands its ancestor folders.
    * @param {string|null} file Active file path.
+   * @returns {void}
    */
   select(file) {
     for(const row of this.container.querySelectorAll('.latex-tree-file')) {
@@ -113,6 +115,7 @@ class PRDC_JSLAB_LATEX_EDITOR_PROJECT_TREE {
   /**
    * Marks files whose current editor document contains unsaved changes.
    * @param {Map} documents Loaded project files.
+   * @returns {void}
    */
   markDirty(documents) {
     for(const row of this.container.querySelectorAll('button.latex-tree-file')) {

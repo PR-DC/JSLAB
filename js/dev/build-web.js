@@ -29,6 +29,7 @@ class PRDC_JSLAB_DEV_BUILD_WEB_HELPER {
    * Handles inject scripts before body close.
    * @param {*} html Html.
    * @param {*} scripts Scripts.
+   * @returns {*}
    */
   static injectScriptsBeforeBodyClose(html, scripts) {
     if(!Array.isArray(scripts) || !scripts.length) {
@@ -425,6 +426,8 @@ class PRDC_JSLAB_DEV_BUILD_WEB_HELPER {
    * @param {Object<string, string>} window_templates
    * @param {Object<string, string>} app_assets
    * @param {string} sandbox_frame_source
+   * @param {*} native_wasm_info
+   * @param {*} optional_assets
    * @returns {string}
    */
   static buildWebRuntimeDataScript(package_json, docs_index, window_templates, app_assets, sandbox_frame_source, native_wasm_info, optional_assets) {
@@ -514,6 +517,7 @@ class PRDC_JSLAB_DEV_BUILD_WEB_HELPER {
   /**
    * Ensures a directory exists.
    * @param {string} dir_path
+   * @returns {void}
    */
   static ensureDirectory(dir_path) {
     fs.mkdirSync(dir_path, { recursive: true });
@@ -522,6 +526,7 @@ class PRDC_JSLAB_DEV_BUILD_WEB_HELPER {
   /**
    * Removes all children from a directory while keeping the root folder.
    * @param {string} dir_path
+   * @returns {void}
    */
   static emptyDirectory(dir_path) {
     if(!fs.existsSync(dir_path)) {
@@ -539,6 +544,7 @@ class PRDC_JSLAB_DEV_BUILD_WEB_HELPER {
    * Copies a file while creating parent directories.
    * @param {string} from_path
    * @param {string} to_path
+   * @returns {void}
    */
   static copyFile(from_path, to_path) {
     fs.mkdirSync(path.dirname(to_path), { recursive: true });
@@ -553,6 +559,7 @@ class PRDC_JSLAB_DEV_BUILD_WEB_HELPER {
    * Copies a directory recursively.
    * @param {string} from_path
    * @param {string} to_path
+   * @returns {void}
    */
   static copyFolder(from_path, to_path) {
     fs.mkdirSync(to_path, { recursive: true });
@@ -612,6 +619,7 @@ class PRDC_JSLAB_DEV_BUILD_WEB_HELPER {
 
   /**
    * Builds the static dist-web bundle.
+   * @returns {Promise<void>}
    */
   static async buildWeb() {
     PRDC_JSLAB_DEV_BUILD_WEB_HELPER.emptyDirectory(dist_root);
@@ -733,6 +741,7 @@ class PRDC_JSLAB_DEV_BUILD_WEB_HELPER {
       path.join(dist_root, 'lib', 'svg-to-pdfkit-' + svg_to_pdfkit_version, 'source.js'));
     PRDC_JSLAB_DEV_BUILD_WEB_HELPER.copyFile(path.join(app_root, 'js', 'other-shared', 'terminal-buffer.js'), path.join(js_shared_root, 'terminal-buffer.js'));
     PRDC_JSLAB_DEV_BUILD_WEB_HELPER.copyFile(path.join(app_root, 'js', 'windows', 'mathjax-config.js'), path.join(js_windows_root, 'mathjax-config.js'));
+    PRDC_JSLAB_DEV_BUILD_WEB_HELPER.copyFile(path.join(app_root, 'js', 'windows', 'map-view.js'), path.join(js_windows_root, 'map-view.js'));
     PRDC_JSLAB_DEV_BUILD_WEB_HELPER.copyFile(path.join(app_root, 'js', 'windows', 'plot.js'), path.join(js_windows_root, 'plot.js'));
     PRDC_JSLAB_DEV_BUILD_WEB_HELPER.copyFile(path.join(app_root, 'js', 'windows', 'plot-mesh-animation.js'), path.join(js_windows_root, 'plot-mesh-animation.js'));
     PRDC_JSLAB_DEV_BUILD_WEB_HELPER.copyFile(path.join(app_root, 'js', 'windows', 'serial-terminal.js'), path.join(js_windows_root, 'serial-terminal.js'));

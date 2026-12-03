@@ -10,6 +10,7 @@
  * Windows Script Host requires ES3 syntax, so this namespace uses function properties.
  */
 var PRDC_JSLAB_SPREADSHEET_COM_HOST = {
+
 /**
  * Returns whether a value is an array.
  */
@@ -599,7 +600,7 @@ while(!stopping && !input.AtEndOfStream) {
       result: PRDC_JSLAB_SPREADSHEET_COM_HOST.dispatch(request.method, request.args || []) };
   } catch(error) {
     response = { id: request ? request.id : null, ok: false,
-      error: error && error.message ? String(error.message) : String(error) };
+      error: error ? String(error.description || error.message || error) : 'The COM operation failed.' };
   }
   output.WriteLine(PRDC_JSLAB_SPREADSHEET_COM_HOST.stringifyJson(response));
 }

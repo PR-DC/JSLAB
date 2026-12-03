@@ -6,10 +6,12 @@
  */
 const { PRDC_POPUP } = require("../../lib/PRDC_POPUP/PRDC_POPUP");
 const { isInternalDebugFrame } = require("../other-shared/debugger-frames");
+
 /**
  * Class for debugger pane view.
  */
 class PRDC_JSLAB_EDITOR_DEBUGGER_PANE_VIEW {
+
   /**
    * Initializes the debugger pane view instance.
    * @param {*} document Document.
@@ -78,6 +80,8 @@ class PRDC_JSLAB_EDITOR_DEBUGGER_PANE_VIEW {
 
   /**
    * Updates live controls without evaluating code or retaining scope handles.
+   * @param {*} state
+   * @returns {void}
    */
   update(state) {
     state = state || { state: 'unavailable' };
@@ -126,6 +130,8 @@ class PRDC_JSLAB_EDITOR_DEBUGGER_PANE_VIEW {
 
   /**
    * Serializes actions and displays transport/engine errors in the existing pane.
+   * @param {*} operation
+   * @returns {Promise<void>}
    */
   async _run(operation) {
     if(this.busy) {
@@ -152,6 +158,7 @@ class PRDC_JSLAB_EDITOR_DEBUGGER_PANE_VIEW {
    * Handles options.
    * @param {*} select Select.
    * @param {*} items Items.
+   * @returns {void}
    */
   _options(select, items) {
     select.replaceChildren();

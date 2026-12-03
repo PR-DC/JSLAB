@@ -6,10 +6,12 @@
  */
 
 (function(root) {
+
   /**
    * Shares resource naming, notes detection and presentation validation.
    */
   class PRDC_JSLAB_PRESENTATION_CONTENT {
+
     /**
      * Maps a resource module to its standalone bundle name.
      * @param {string} module_path Original resource path.
@@ -67,6 +69,7 @@
       const placeholder = '%' + 'presentation_config' + '%';
       return content + '\n' + template.replace(placeholder, JSON.stringify(config || {}, false, 2));
     }
+
       /**
      * Builds portable resource loading and translated viewer globals.
      * @param {Function} current_string Translation lookup.
@@ -192,6 +195,7 @@
     /**
    * Checks whether local reference.
    * @param {*} url_text Url text.
+   * @returns {boolean}
    */
   static isLocalReference(url_text) {
       var value = String(url_text || '').trim();
@@ -214,14 +218,52 @@
    * Shares render scheduling and completion tracking for presentation elements.
    */
   class PRDC_JSLAB_PRESENTATION_ELEMENT extends (root.HTMLElement || Object) {
+
     /**
-     * Renders connected elements after an observed attribute changes.
+     * Starts rendering when the element is attached to a visible slide.
+     * @returns {void}
      */
-    attributeChangedCallback() {
-      if(!this.is_connected) {
+    connectedCallback() {
+      if(this.constructor.viewer._shouldRenderElementNow(this)) this._render();
+    }
+
+    /**
+     * Releases work and resources owned by the detached element.
+     * @returns {void}
+     */
+    disconnectedCallback() {
+      this._releaseContent();
+    }
+
+    /**
+     * Retires the current render and releases its renderer-specific resources.
+     * @returns {void}
+     */
+    _releaseContent() {
+      const request = this._render_request;
+      this._render_request = undefined;
+      this._render_promise = null;
+      this._finished_loading = false;
+      request?.abort();
+      this._disposeContent?.();
+    }
+
+    /**
+     * Retires stale work and renders connected elements after an observed attribute changes.
+     * @param {string} name Observed attribute.
+     * @param {string|null} previous Previous value.
+     * @param {string|null} value Current value.
+     * @returns {void}
+     */
+    attributeChangedCallback(name, previous, value) {
+      if(!this.isConnected) {
         return;
       }
-      if(presentation._shouldRenderElementNow(this)) {
+      if(previous !== value) {
+        if(this._render_promise || (name === 'src' && previous && !value)) this._releaseContent();
+        this._finished_loading = false;
+      }
+      if(this.constructor.viewer._shouldRenderElementNow(this)) {
         this._render();
       }
     }
@@ -230,20 +272,37 @@
      * Coalesces overlapping renders and settles loading state.
      * @returns {Promise<boolean>} Loading completion state.
      */
-    async _render() {
+    _render() {
       if(this._render_promise) {
         return this._render_promise;
       }
-      this._render_promise = this._renderImpl();
-      try {
-        await this._render_promise;
-      } finally {
-        if(!this._finished_loading) {
+      if(!this.isConnected || this.constructor.viewer._lifetime.signal.aborted) return Promise.resolve(false);
+      const request = this._render_request = new AbortController();
+      const { signal } = request;
+      this._finished_loading = false;
+      this._render_failed = false;
+      this._render_promise = new Promise(resolve => {
+        const abort = () => resolve(false);
+        signal.addEventListener('abort', abort, { once: true });
+        const finish = () => {
+          signal.removeEventListener('abort', abort);
+          if(this._render_request !== request) return;
           this._finished_loading = true;
-        }
-        this._render_promise = null;
-      }
-      return this._finished_loading;
+          this._render_request = undefined;
+          this._render_promise = null;
+          resolve(true);
+        };
+        Promise.resolve().then(() => {
+          if(!signal.aborted) return this._renderImpl(signal);
+        }).then(finish, error => {
+          if(!signal.aborted) {
+            this._render_failed = true;
+            this.constructor.reportRenderError(this.localName + ':', error);
+          }
+          finish();
+        });
+      });
+      return this._render_promise;
     }
   }
 

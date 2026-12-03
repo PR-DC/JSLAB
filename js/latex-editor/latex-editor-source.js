@@ -121,6 +121,7 @@ class PRDC_JSLAB_LATEX_EDITOR_SOURCE {
   /**
    * Applies one formatting command to the current source.
    * @param {string} command Formatting command.
+   * @returns {void}
    */
   format(command) {
     if(!this.editor.docs.get(this.editor.active)?.doc) return;
@@ -148,6 +149,7 @@ class PRDC_JSLAB_LATEX_EDITOR_SOURCE {
   /**
    * Wraps the selections, or removes the same style from a selection.
    * @param {string} command Inline LaTeX command.
+   * @returns {void}
    */
   inline(command) {
     const prefix = '\\' + command + '{';
@@ -188,6 +190,7 @@ class PRDC_JSLAB_LATEX_EDITOR_SOURCE {
   /**
    * Changes an existing heading or turns the selection into a heading.
    * @param {string} command Heading level or normal text.
+   * @returns {void}
    */
   heading(command) {
     const cm = this.code;
@@ -213,6 +216,7 @@ class PRDC_JSLAB_LATEX_EDITOR_SOURCE {
   /**
    * Turns the selected lines into an itemized or numbered list.
    * @param {string} environment LaTeX list environment.
+   * @returns {void}
    */
   list(environment) {
     const cm = this.code;
@@ -278,6 +282,7 @@ class PRDC_JSLAB_LATEX_EDITOR_SOURCE {
   /**
    * Nests selected list items or lifts them into the enclosing list.
    * @param {boolean} increase Whether to add one nesting level.
+   * @returns {void}
    */
   indentList(increase) {
     const cm = this.code;
@@ -331,6 +336,7 @@ class PRDC_JSLAB_LATEX_EDITOR_SOURCE {
   /**
    * Changes the case of the selected source.
    * @param {boolean} upper Whether to uppercase the selection.
+   * @returns {void}
    */
   changeCase(upper) {
     this.code.replaceSelections(this.code.getSelections().map(text => upper ? text.toUpperCase() : text.toLowerCase()), 'around', '+input');
@@ -338,6 +344,7 @@ class PRDC_JSLAB_LATEX_EDITOR_SOURCE {
 
   /**
    * Duplicates the selection or the current line.
+   * @returns {void}
    */
   duplicate() {
     const cm = this.code;
@@ -352,6 +359,7 @@ class PRDC_JSLAB_LATEX_EDITOR_SOURCE {
   /**
    * Adds the next or previous occurrence to the selection.
    * @param {boolean} reverse Whether to search backward.
+   * @returns {void}
    */
   selectOccurrence(reverse) {
     const cm = this.code;
@@ -377,6 +385,7 @@ class PRDC_JSLAB_LATEX_EDITOR_SOURCE {
    * Copies the active selection to an adjacent line.
    * @param {number} direction Vertical movement in lines.
    * @param {boolean} cumulative Whether to retain the original selection.
+   * @returns {void}
    */
   verticalSelection(direction, cumulative) {
     const cm = this.code;
@@ -398,6 +407,7 @@ class PRDC_JSLAB_LATEX_EDITOR_SOURCE {
 
   /**
    * Opens a localized line-number prompt.
+   * @returns {void}
    */
   goToLine() {
     const label = document.createElement('label');
@@ -418,6 +428,7 @@ class PRDC_JSLAB_LATEX_EDITOR_SOURCE {
 
   /**
    * Opens LaTeX command, environment, reference, or bibliography completions.
+   * @returns {void}
    */
   complete() {
     this.code.showHint({ completeSingle: false, hint: cm => this.hints(cm) });

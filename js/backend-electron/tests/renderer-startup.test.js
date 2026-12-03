@@ -13,6 +13,7 @@ class PRDC_JSLAB_ELECTRON_TESTS_RENDERER_STARTUP_HELPER {
   /**
    * Runs helper in context.
    * @param {Object} options Options.
+   * @returns {Object}
    */
   static runHelperInContext(options) {
     options = options || {};
@@ -33,7 +34,7 @@ class PRDC_JSLAB_ELECTRON_TESTS_RENDERER_STARTUP_HELPER {
           document_handlers[name] = cb;
         }
       },
-      console: console,
+      console: options.console || console,
       $: options.$ || function() {
         return {
           each: function() {},
@@ -76,6 +77,7 @@ class PRDC_JSLAB_ELECTRON_TESTS_RENDERER_STARTUP_HELPER {
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { PRDC_JSLAB_CLI_SESSION } = require('../../cli/session');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 var tests = new PRDC_JSLAB_TESTS();
 
@@ -106,6 +108,117 @@ tests.add('helper sets process arguments from ipcRenderer in renderer context', 
   });
 
   assert.deepEqual(run.context.process_arguments, ['electron', '--test-app']);
+}, { tags: ['unit', 'shared', 'helper'] });
+
+tests.add('renderer suppresses only the legacy VM warning emitted by Electron', function(assert) {
+  const warnings = [];
+  const { context } = PRDC_JSLAB_ELECTRON_TESTS_RENDERER_STARTUP_HELPER.runHelperInContext({
+    process_type: 'renderer',
+    console: { warn: (...args) => warnings.push(args) }
+  });
+  const legacy = 'The vm module of Node.js is deprecated in the renderer process and will be removed.';
+  vm.runInNewContext('console.warn(' + JSON.stringify(legacy) + ')', context, {
+    filename: 'node:electron/js2c/renderer_init'
+  });
+  context.console.warn(legacy);
+  context.console.warn('Other warning', 42);
+  assert.deepEqual(warnings, [[legacy], ['Other warning', 42]]);
+}, { tags: ['unit', 'shared', 'helper'] });
+
+tests.add('Electron CSP diagnostics stay in DevTools while ordinary warnings reach the Command Window', function(assert) {
+  const warnings = [], diagnostics = [];
+  const { context } = PRDC_JSLAB_ELECTRON_TESTS_RENDERER_STARTUP_HELPER.runHelperInContext({
+    process_type: 'renderer',
+    console: { warn: (...args) => diagnostics.push(args) }
+  });
+  const target = { warn: (...args) => warnings.push(args) };
+  const Startup = context.exports.PRDC_JSLAB_ELECTRON_RENDERER_STARTUP;
+  Startup.filterElectronWarnings(target, context.console);
+  const csp = '%cElectron Security Warning (Insecure Content-Security-Policy) renderer diagnostic';
+  const other = '%cElectron Security Warning (Unexpected setting) another diagnostic';
+  vm.runInNewContext('target.warn(csp, style); target.warn(other, style);',
+    { target, csp, other, style: 'font-weight: bold;' }, { filename: 'node:electron/js2c/renderer_init' });
+  target.warn(csp, 'font-weight: bold;');
+  target.warn('Ordinary script warning');
+  assert.deepEqual(diagnostics, [[csp, 'font-weight: bold;']]);
+  assert.deepEqual(warnings, [[other, 'font-weight: bold;'], [csp, 'font-weight: bold;'], ['Ordinary script warning']]);
+}, { tags: ['unit', 'shared', 'helper'] });
+
+tests.add('live renderer filters the Electron VM warning and preserves an identical script warning', async function(assert) {
+  const session = new PRDC_JSLAB_CLI_SESSION({ cwd: process.cwd(), headless: true, timeout: 15 });
+  const legacy = 'The vm module of Node.js is deprecated in the renderer process and will be removed.';
+  try {
+    await session.start();
+    const fixture = path.join(session.profile, 'renderer-warning-module.js');
+    fs.writeFileSync(fixture, 'module.exports = 42;');
+    const result = await session.execute('evaluate_code', { code: `await (async () => {
+      const warning = ${JSON.stringify(legacy)};
+      const warn = console.warn;
+      let unfiltered;
+      console.warn = message => { unfiltered = message; };
+      try {
+        jsl._require('vm');
+      } finally {
+        console.warn = warn;
+      }
+      if(unfiltered !== warning) throw Error('Electron did not emit the legacy warning.');
+      const vm = jsl._require('vm');
+      if(typeof vm.runInThisContext !== 'function') throw Error('Node VM module did not load.');
+      console.warn(warning);
+      return require(${JSON.stringify(fixture)});
+    })();` });
+    assert.ok(result.success, result.error);
+    assert.equal(result.value.preview, '42');
+    const warnings = result.output.filter(entry => entry.text === legacy);
+    assert.deepEqual(warnings, [{ type: 'warn', text: legacy }]);
+  } finally {
+    await session.close();
+  }
+}, { tags: ['integration', 'renderer'], timeout_ms: 45000 });
+
+tests.add('Electron scientific worker startup keeps source-map setup diagnostics out of command output', async function(assert) {
+  const session = new PRDC_JSLAB_CLI_SESSION({ cwd: process.cwd(), headless: true, timeout: 15 });
+  try {
+    await session.start();
+    const result = await session.execute('evaluate_code', { code: `await (async () => {
+      const parallel = jsl.inter.parallel;
+      try {
+        return await parallel.run({}, null, [], () => 42);
+      } finally {
+        parallel.terminate();
+      }
+    })();` });
+    assert.ok(result.success, result.error);
+    assert.equal(result.value.preview, '42');
+    assert.deepEqual(result.output.filter(entry => entry.text.includes('SourceMapConsumer.initialize is a no-op')), []);
+  } finally {
+    await session.close();
+  }
+}, { tags: ['integration', 'renderer'], timeout_ms: 45000 });
+
+tests.add('application logs preserve errors with no Error object in both Electron processes', function(assert) {
+  const source = fs.readFileSync(path.join(__dirname, '../../../lib/PRDC_APP_LOGGER/PRDC_APP_LOGGER.js'), 'utf8');
+  for(const renderer of [true, false]) {
+    const handlers = new Map();
+    const written = [];
+    const context = {
+      exports: {},
+      require: () => ({ openSync: () => 1, write: (_fd, message) => written.push(message) }),
+      console: { log() {} },
+      ipcRenderer: { send() {} }
+    };
+    if(renderer) context.window = { addEventListener() {} };
+    else context.process = { on: (event, handler) => handlers.set(event, handler) };
+    vm.runInNewContext(source, context);
+    new context.exports.PRDC_APP_LOGGER('fixture.log');
+    const reject = renderer ? reason => context.window.onunhandledrejection({ reason }) : handlers.get('unhandledRejection');
+    reject(null);
+    reject('startup failure');
+    if(renderer) context.window.onerror('script load failed', 'fixture.js', 1, 1);
+    else handlers.get('uncaughtException')(null, 'main');
+    assert.deepEqual(written.map(entry => entry.match(/Error: ([^\n]*)/)[1]),
+      ['null', 'startup failure', renderer ? 'script load failed' : 'null']);
+  }
 }, { tags: ['unit', 'shared', 'helper'] });
 
 tests.add('ready helper runs callback immediately or on DOMContentLoaded', function(assert) {

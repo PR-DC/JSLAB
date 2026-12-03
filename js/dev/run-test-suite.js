@@ -16,6 +16,7 @@ class PRDC_JSLAB_DEV_RUN_TEST_SUITE_HELPER {
    * Returns arg value.
    * @param {string} name Name.
    * @param {*} fallback Fallback.
+   * @returns {*}
    */
   static getArgValue(name, fallback) {
     var prefix = '--' + name + '=';
@@ -30,6 +31,7 @@ class PRDC_JSLAB_DEV_RUN_TEST_SUITE_HELPER {
 
   /**
    * Runs.
+   * @returns {Promise<void>}
    */
   static async run() {
     var app_root = path.resolve(__dirname, '..', '..');

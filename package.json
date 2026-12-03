@@ -160,7 +160,7 @@
     "artifactName": "JSLAB_1.0.4.${ext}"
   },
   "devDependencies": {
-    "electron": "30.0.2",
+    "electron": "45.2.2",
     "electron-builder": "24.13.3",
     "markdown-it": "15.0.3"
   },
@@ -168,7 +168,7 @@
     "@babel/parser": "7.27.5",
     "@babel/plugin-syntax-top-level-await": "7.14.5",
     "@jridgewell/trace-mapping": "0.3.31",
-    "@lydell/node-pty": "1.1.0",
+    "@lydell/node-pty": "1.2.0-beta.18",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",

@@ -14,6 +14,7 @@ class PRDC_JSLAB_SHARED_TESTS_TESTER_CORE_TEST_HELPER {
    * Creates fixture.
    * @param {*} prefix Prefix.
    * @param {*} files Files.
+   * @returns {*}
    */
   static makeFixture(prefix, files) {
     var dir = path.join(
@@ -31,6 +32,7 @@ class PRDC_JSLAB_SHARED_TESTS_TESTER_CORE_TEST_HELPER {
   /**
    * Converts to tester folder.
    * @param {*} abs_dir Abs dir.
+   * @returns {*}
    */
   static toTesterFolder(abs_dir) {
     return path.relative(path.join(process.cwd(), 'js'), abs_dir);
@@ -44,6 +46,33 @@ const { PRDC_JSLAB_TESTER } = require('../tester');
 const { PRDC_JSLAB_TESTS } = require('../tester');
 var tests = new PRDC_JSLAB_TESTS();
 
+
+tests.add('tester reads a rejection thenable once and matches its original error', async function(assert) {
+  const failure = Error('Original rejection');
+  let reads = 0;
+  const pending = {
+    get then() {
+      if(++reads > 1) throw Error('then read twice');
+      return function(_resolve, reject) {
+        reject(this === pending ? failure : Error('incorrect then receiver'));
+      };
+    }
+  };
+  assert.equal(await assert.rejects(pending, error => error === failure), true);
+  assert.equal(reads, 1);
+}, { tags: ['unit', 'shared', 'tester'] });
+
+tests.add('tester error constructors match the thrown or rejected error type', async function(assert) {
+  const wrong = () => { throw new TypeError('wrong type'); };
+  const expected = new RangeError('expected type');
+  const correct = () => { throw expected; };
+  assert.equal(assert.throws(correct, RangeError), true);
+  assert.equal(await assert.rejects(Promise.reject(expected), Error), true);
+  assert.throws(() => assert.throws(wrong, RangeError), /Thrown error did not match/);
+  await assert.rejects(() => assert.rejects(Promise.reject(new TypeError('wrong type')), RangeError),
+    /Rejected error did not match/);
+  assert.throws(() => assert.throws(() => { throw 'not an Error'; }, Error), /Thrown error did not match/);
+}, { tags: ['unit', 'shared', 'tester'] });
 
 tests.add('tester applies process arguments and filters listed tests', async function(assert) {
   var fixture_dir = PRDC_JSLAB_SHARED_TESTS_TESTER_CORE_TEST_HELPER.makeFixture('tester-filter', {

@@ -44,6 +44,8 @@ class PRDC_JSLAB_DEV_RUN_CLI_TESTS_HELPER {
 
   /**
    * Exercises a real Windows terminal, including multiline input and Ctrl+C.
+   * @param {*} folder
+   * @returns {Promise<void>}
    */
   static async testTerminal(folder) {
     var pty = require('@lydell/node-pty');
@@ -55,7 +57,7 @@ class PRDC_JSLAB_DEV_RUN_CLI_TESTS_HELPER {
     fs.writeFileSync(startup_script, "if(argv[0] !== 'script arg') throw Error('Script arguments lost'); var cli_answer = 6; plot([0,1,2], [0,1,4]); await jsl.inter.figures.getCurrentFigure().ready;");
     var terminal = pty.spawn(executable, [entry, '--history-file', history_file,
       '--cwd', folder, startup_script, '--', 'script arg'], {
-      name: 'xterm-color', cols: 120, rows: 30, cwd: root, env: cli_env
+      name: 'xterm-color', cols: 120, rows: 30, cwd: root, env: cli_env, useConptyDll: true
     });
     var output = '';
     terminal.onData(function(data) {
@@ -163,6 +165,7 @@ class PRDC_JSLAB_DEV_RUN_CLI_TESTS_HELPER {
   /**
    * Checks the bare REPL and explicit batch behavior in a real terminal.
    * @param {string} folder Temporary test directory.
+   * @returns {Promise<void>}
    */
   static async testTerminalModes(folder) {
     var pty = require('@lydell/node-pty');
@@ -173,7 +176,7 @@ class PRDC_JSLAB_DEV_RUN_CLI_TESTS_HELPER {
         var output = '';
         var sent_exit = false;
         var terminal = pty.spawn(executable, [entry].concat(batch ? ['--batch', script] : ['--no-history']), {
-          name: 'xterm-color', cols: 120, rows: 30, cwd: root, env: cli_env
+          name: 'xterm-color', cols: 120, rows: 30, cwd: root, env: cli_env, useConptyDll: true
         });
         var timer = setTimeout(function() {
           terminal.kill();
@@ -207,6 +210,7 @@ class PRDC_JSLAB_DEV_RUN_CLI_TESTS_HELPER {
 
   /**
    * Checks batch execution, error codes and interactive runtime behavior.
+   * @returns {Promise<void>}
    */
   static async main() {
     var folder = fs.mkdtempSync(path.join(os.tmpdir(), 'jslab-cli-tests-'));

@@ -26,6 +26,8 @@ class PRDC_JSLAB_LIB_GEOMETRY {
 
   /**
    * Creates an instance of PRDC_JSLAB_GEOMETRY_SPACE_SEARCH.
+   * @param {...*} args
+   * @returns {PRDC_JSLAB_GEOMETRY_SPACE_SEARCH}
    */
   spaceSearch(...args) {
     return new PRDC_JSLAB_GEOMETRY_SPACE_SEARCH(this.jsl, ...args);
@@ -33,6 +35,8 @@ class PRDC_JSLAB_LIB_GEOMETRY {
 
   /**
    * Creates an instance of PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D.
+   * @param {...*} args
+   * @returns {PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D}
    */
   boundaryFollow2D(...args) {
     return new PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D(this.jsl, ...args);
@@ -40,6 +44,8 @@ class PRDC_JSLAB_LIB_GEOMETRY {
 
   /**
    * Creates an instance of PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_3D.
+   * @param {...*} args
+   * @returns {PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_3D}
    */
   boundaryFollow3D(...args) {
     return new PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_3D(this.jsl, ...args);
@@ -270,19 +276,14 @@ class PRDC_JSLAB_LIB_GEOMETRY {
    * @returns {number} 1 (on segment), 0 (not on segment)
    */
   isPointOnLine(P, A, B) {
-    // i = (B - A) / ||B - A||
-    const AB = this.jsl.inter.minus(B, A);
-    const i = this.jsl.inter.scale(AB, 1.0 / this.jsl.inter.norm(AB));
-
-    // dot(A - P, i) and dot(B - P, i)
-    const d1 = this.jsl.inter.dot(this.jsl.inter.minus(A, P), i);
-    const d2 = this.jsl.inter.dot(this.jsl.inter.minus(B, P), i);
-
-    // If both dot products have the same sign, P is outside the segment
-    if((d1 > 0 && d2 > 0) || (d1 < 0 && d2 < 0)) {
-      return 0;
-    }
-    return 1;
+    const { dot, minus, norm, scale, EPS } = this.jsl.inter;
+    const segment = minus(B, A);
+    const length = norm(segment);
+    if(length === 0) return Number(norm(minus(P, A)) <= EPS);
+    const direction = scale(segment, 1 / length);
+    const projection = dot(minus(P, A), direction);
+    return Number(projection >= -EPS && projection <= length + EPS &&
+      this.pointLineDistance(P, A, direction).d <= EPS);
   }
 
   /**
@@ -295,40 +296,26 @@ class PRDC_JSLAB_LIB_GEOMETRY {
    * @returns {{ A: number[]|null, B: number[]|null, flag: number, id1: number|null, id2: number|null }}
    */
   linesOverlap(P1, P2, P3, P4) {
-    let A = null;
-    let B = null;
-    let id1 = null;
-    let id2 = null;
-    let flag = 0;
-
-    // i = (P2 - P1) / ||P2 - P1||
-    const v = this.jsl.inter.minus(P2, P1);
-    const len = this.jsl.inter.norm(v);
-    const i = this.jsl.inter.scale(v, 1.0 / len);
-
-    const P = [P1, P2, P3, P4];
-
-    const tArr = [];
-    tArr.push([0, 1, 1]);
-    tArr.push([this.jsl.inter.dot(this.jsl.inter.minus(P2, P1), i), 2, 1]);
-    tArr.push([this.jsl.inter.dot(this.jsl.inter.minus(P3, P1), i), 3, 2]);
-    tArr.push([this.jsl.inter.dot(this.jsl.inter.minus(P4, P1), i), 4, 2]);
-
-    // Sort rows by the first column
-    tArr.sort((a, b) => a[0] - b[0]);
-
-    if(Math.abs(tArr[0][2] - tArr[1][2]) <= this.jsl.inter.EPS) {
-      // no overlap
-      flag = 1;
-    } else {
-      id1 = tArr[1][1];
-      id2 = tArr[2][1];
-      A = P[id1 - 1];
-      B = P[id2 - 1];
-      flag = 0;
+    const { dot, minus, norm, scale, EPS } = this.jsl.inter;
+    const no_overlap = { A: null, B: null, flag: 1, id1: null, id2: null };
+    const segment = minus(P2, P1);
+    const length = norm(segment);
+    if(length === 0) {
+      return this.isPointOnLine(P1, P3, P4) ? { A: P1, B: P1, flag: 0, id1: 1, id2: 1 } : no_overlap;
     }
+    const direction = scale(segment, 1 / length);
+    if(this.pointLineDistance(P3, P1, direction).d > EPS ||
+        this.pointLineDistance(P4, P1, direction).d > EPS) return no_overlap;
 
-    return { A, B, flag, id1, id2 };
+    const t3 = dot(minus(P3, P1), direction);
+    const t4 = dot(minus(P4, P1), direction);
+    const lower = Math.min(t3, t4), upper = Math.max(t3, t4);
+    if(lower > length || upper < 0) return no_overlap;
+
+    const id1 = lower < 0 ? 1 : (t3 <= t4 ? 3 : 4);
+    const id2 = upper >= length ? 2 : (t3 <= t4 ? 4 : 3);
+    const points = [P1, P2, P3, P4];
+    return { A: points[id1 - 1], B: points[id2 - 1], flag: 0, id1, id2 };
   }
 
   /**
@@ -392,12 +379,18 @@ class PRDC_JSLAB_LIB_GEOMETRY {
    * @returns {PRDC_JSLAB_TRIANGLE[]} Array of triangles.
    */
   delaunayTriangulation(points) {
-    var min_x = Math.min(...points.map(p => p[0]));
-    var min_y = Math.min(...points.map(p => p[1]));
-    var max_x = Math.max(...points.map(p => p[0]));
-    var max_y = Math.max(...points.map(p => p[1]));
+    if(points.length < 3) return [];
+    let min_x = Infinity, min_y = Infinity;
+    let max_x = -Infinity, max_y = -Infinity;
+    for(const [x, y] of points) {
+      min_x = Math.min(min_x, x);
+      min_y = Math.min(min_y, y);
+      max_x = Math.max(max_x, x);
+      max_y = Math.max(max_y, y);
+    }
 
     var dx = max_x - min_x, dy = max_y - min_y;
+    if(dx === 0 || dy === 0) return [];
     var delta_max = Math.max(dx, dy) * 2;
     var p1 = [min_x - delta_max, min_y - delta_max, 0];
     var p2 = [min_x + delta_max * 2, min_y - delta_max, 0];
@@ -405,47 +398,44 @@ class PRDC_JSLAB_LIB_GEOMETRY {
 
     var triangles = [this.triangle(p1, p2, p3)];
 
-    for(var point of points) {
-      var bad_triangles = triangles.filter(tri => tri.circumcircleContains(point));
-
-      var edges = [];
-      for(var tri of bad_triangles) {
-        edges.push(...tri.edges);
+    for(const point of points) {
+      const edges_by_start = new Map();
+      const edges = [];
+      let kept = 0;
+      for(const triangle of triangles) {
+        if(!triangle.circumcircleContains(point)) {
+          triangles[kept++] = triangle;
+          continue;
+        }
+        for(const [start, end] of triangle.edges) {
+          let ends = edges_by_start.get(start);
+          const shared = ends?.get(end) ?? edges_by_start.get(end)?.get(start);
+          if(shared) {
+            shared.boundary = false;
+          } else {
+            if(!ends) edges_by_start.set(start, ends = new Map());
+            const edge = { start, end, boundary: true };
+            ends.set(end, edge);
+            edges.push(edge);
+          }
+        }
       }
-
-      var unique_edges = edges.filter((edge, index, arr) =>
-        arr.filter(e => (e[0] === edge[1] && e[1] === edge[0]) ||
-                        (e[0] === edge[0] && e[1] === edge[1])).length === 1
-      );
-
-      triangles = triangles.filter(tri => !bad_triangles.includes(tri));
-
-      for(var edge of unique_edges) {
-        triangles.push(this.triangle(edge[0], edge[1], point));
+      triangles.length = kept;
+      for(const { start, end, boundary } of edges) {
+        if(boundary) triangles.push(this.triangle(start, end, point));
       }
     }
 
-    var final_triangles = [];
-    for(var tri of triangles) {
-      if(tri.p1 == p1 || tri.p2 == p1 || tri.p3 == p1) {
-        continue;
-      }
-      if(tri.p1 == p2 || tri.p2 == p2 || tri.p3 == p2) {
-        continue;
-      }
-      if(tri.p1 == p3 || tri.p2 == p3 || tri.p3 == p3) {
-        continue;
-      }
-      final_triangles.push(tri);
-    }
-    return final_triangles;
+    const temporary_vertices = new Set([p1, p2, p3]);
+    return triangles.filter(({ v1, v2, v3 }) =>
+      !temporary_vertices.has(v1) && !temporary_vertices.has(v2) && !temporary_vertices.has(v3));
   }
 
   /**
    * Generates a rotation matrix to rotate from vector a to vector b.
    * @param {number[]} a - The initial unit vector.
    * @param {number[]} b - The target unit vector.
-   * @returns {number[][]} - The resulting rotation matrix.
+   * @returns {number[]} The rotation matrix in column-major order.
    */
   getRotationMatrix(a, b) {
     // a and b are unit vectors
@@ -453,7 +443,7 @@ class PRDC_JSLAB_LIB_GEOMETRY {
     var s = this.jsl.inter.env.math.norm(v);
     var c = this.jsl.inter.array.dotVector(a, b);
 
-    if(c == -1) { // Vectors are opposite
+    if(c <= -1 || (s === 0 && c < 0)) { // Vectors are opposite
       // Find a vector orthogonal to 'a'
       var orthogonal = [0, 0, 0];
       if(this.jsl.inter.env.math.abs(a[0]) < this.jsl.inter.env.math.abs(a[1]) &&
@@ -469,9 +459,9 @@ class PRDC_JSLAB_LIB_GEOMETRY {
       // Compute rotation matrix using Householder reflection
       var o = orthogonal;
       return [
-        [ -1 + 2 * o[0] * o[0],      2 * o[0] * o[1],      2 * o[0] * o[2],
-          2 * o[1] * o[0],  -1 + 2 * o[1] * o[1],     2 * o[1] * o[2],
-          2 * o[2] * o[0],      2 * o[2] * o[1], -1 + 2 * o[2] * o[2]]
+        -1 + 2 * o[0] * o[0],      2 * o[0] * o[1],      2 * o[0] * o[2],
+        2 * o[1] * o[0],      -1 + 2 * o[1] * o[1],      2 * o[1] * o[2],
+        2 * o[2] * o[0],           2 * o[2] * o[1], -1 + 2 * o[2] * o[2]
       ];
     } else if(s === 0) { // Vectors are the same
       // Return identity matrix
@@ -703,16 +693,14 @@ class PRDC_JSLAB_LIB_GEOMETRY {
       ri = new Array(xi.length).fill(ri[0]);
     }
 
-    var segments = opts.segments || 32;
-    delete opts.segments;
-
-    var disks = this._surfaceTraces(opts);
+    const { segments, ...trace_options } = opts;
+    var disks = this._surfaceTraces(trace_options);
 
     var vertex_index = 0;
-    var z_axis = [0, 0, 1]; // Assuming disk normal initially aligns with x-axis
+    var z_axis = [0, 0, 1];
 
     // Create a unit circle in the XY plane for the disk
-    var points = [...this.circle(1, segments)];
+    var points = this.circle(1, segments || 32);
 
     for(var i = 0; i < xi.length; i++) {
       var x0 = xi[i];
@@ -728,16 +716,14 @@ class PRDC_JSLAB_LIB_GEOMETRY {
       // Normalize the normal vector to ensure it's a unit vector
       var dir = this.jsl.inter.array.normalizeVector(normal);
 
-      // Compute rotation matrix to rotate from x-axis to the normal vector
+      // Compute rotation matrix to rotate from z-axis to the normal vector
       var R = this.getRotationMatrix(z_axis, dir);
 
       // Translation vector is the disk center point
       var translation = [x0, y0, z0];
 
-      var circle = [...points];
-
       // Transform the circle points to the correct position and orientation
-      var transformed_points = this.transform(circle, radius, R, translation);
+      var transformed_points = this.transform(points, radius, R, translation);
 
       // Add circle outline to line data for edges
       for(var j = 0; j < transformed_points.length; j++) {
@@ -865,7 +851,7 @@ class PRDC_JSLAB_LIB_GEOMETRY {
       // (the 5th is a repeat of the 1st).
       // Triangulate the rectangle as two triangles: (0,1,2) and (0,2,3)
       const n = 4; // We only take indices 0..3
-      const base_index = 0;
+      const base_index = planes.area.x.length;
 
       for(let j = 0; j < n; j++) {
         planes.area.x.push(rectangle_points[j][0]);
@@ -888,6 +874,7 @@ class PRDC_JSLAB_LIB_GEOMETRY {
    * @param {number[]} x2i - X2 coordinates of lines.
    * @param {number[]} y2i - Y2 coordinates of lines.
    * @param {number[]} z2i - Z2 coordinates of lines.
+   * @param {Object} opts Options for the operation.
    * @returns {Object} - lines object.
    */
   createLines3D(x1i, y1i, z1i, x2i, y2i, z2i, opts) {
@@ -938,6 +925,7 @@ class PRDC_JSLAB_LIB_GEOMETRY {
    * @param {number[]} xi - X coordinates of points.
    * @param {number[]} yi - Y coordinates of points.
    * @param {number[]} zi - Z coordinates of points.
+   * @param {Object} opts Options for the operation.
    * @returns {Object} - points object.
    */
   createPoints3D(xi, yi, zi, opts) {
@@ -979,6 +967,11 @@ class PRDC_JSLAB_LIB_GEOMETRY {
    * @param {number[]} xi - X coordinates of points.
    * @param {number[]} yi - Y coordinates of points.
    * @param {number[]} zi - Z coordinates of points.
+   * @param {*} texti
+   * @param {*} dxi
+   * @param {*} dyi
+   * @param {*} dzi
+   * @param {Object} opts Options for the operation.
    * @returns {Object} - points object.
    */
   createText3D(xi, yi, zi, texti, dxi, dyi, dzi, opts) {
@@ -1064,6 +1057,9 @@ class PRDC_JSLAB_LIB_GEOMETRY {
    * @returns {number[][]} - Array of points forming the circle.
    */
   circle(radius, segments) {
+    if(!Number.isFinite(segments) || segments > 0xffffffff) {
+      throw new RangeError('Segment counts must be finite and fit in an array.');
+    }
     var points = [];
     for(var i = 0; i < segments; i++) {
       var angle = 2 * Math.PI * i / segments;
@@ -1080,8 +1076,12 @@ class PRDC_JSLAB_LIB_GEOMETRY {
    * @returns {number[][]} - Array of points forming the disk.
    */
   disk(radius, segments_a, segments_r) {
-    var points = [];
-    points.push([0, 0, 0]);
+    if(!Number.isFinite(segments_a) || !Number.isFinite(segments_r) ||
+        Math.floor(segments_a) * Math.floor(segments_r) >= 0xffffffff) {
+      throw new RangeError('Segment counts must be finite and fit in an array.');
+    }
+    var points = [[0, 0, 0]];
+    if(segments_a < 1 || segments_r < 1) return points;
     for(var j = 1; j <= segments_r; j++) {
       var r = radius * j / segments_r;
       for(var i = 1; i <= segments_a; i++) {
@@ -1126,6 +1126,7 @@ class PRDC_JSLAB_LIB_GEOMETRY {
    * @param {string} filename - The path to the OFF file.
    * @param {number[][]} vertices - Array of vertex coordinates.
    * @param {number[][]} faces - Array of face indices.
+   * @returns {void}
    */
   writeOff(filename, vertices, faces) {
     var shp = new this.jsl.inter.env.AlphaShape3D();
@@ -1143,54 +1144,45 @@ class PRDC_JSLAB_LIB_GEOMETRY {
    * @throws Will throw an error if the file cannot be read or is not a valid OFF file.
    */
   readOff(filename) {
-    var data = this.jsl.inter.env.readFileSync(filename, 'utf8');
-    var tokens = data.split(/\s+/).filter(token => token.length > 0);
-    if(tokens[0] !== 'OFF') {
-      this.jsl.inter.env.error('@readOff: ' + this.jsl.inter.lang.string(193));
-    }
-    tokens.shift();
-    if(tokens.length < 3) {
-      this.jsl.inter.env.error('@readOff: ' + this.jsl.inter.lang.string(194));
-    }
-
-    var j = 0;
-    tokens = tokens.map(x => parseFloat(x));
-
-    var nvert = tokens[j++];
-    var nface = tokens[j++];
-    if(!isNaN(tokens[j])) {
-      j++;
-    }
-
-    // Read vertex coordinates
-    var vertices = this.jsl.inter.createArray(nvert);
-    var k = 0;
-    for(var i = 0; i < nvert; i++) {
-      if(j + 2 >= tokens.length) {
-        this.jsl.inter.env.error('@readOff: ' + this.jsl.inter.lang.string(195));
-        break;
+    const { env, lang } = this.jsl.inter;
+    const data = env.readFileSync(filename, 'utf8');
+    const tokens = data.matchAll(/#[^\r\n]*|[^\s#]+/g);
+    const next = () => {
+      for(let token = tokens.next(); !token.done; token = tokens.next()) {
+        if(token.value[0][0] !== '#') return token.value[0];
       }
-      vertices[k++] = [tokens[j++], tokens[j++], tokens[j++]];
+    };
+    const fail = id => env.error('@readOff: ' + lang.string(id));
+    const validCount = value => Number.isSafeInteger(value) && value >= 0;
+
+    if(next() !== 'OFF') return fail(193);
+    const vertex_count = Number(next());
+    const face_count = Number(next());
+    const edge_count = Number(next());
+    if(!validCount(vertex_count) || !validCount(face_count) || !Number.isSafeInteger(edge_count)) return fail(194);
+
+    const vertices = [];
+    for(let i = 0; i < vertex_count; i++) {
+      const vertex = [Number(next()), Number(next()), Number(next())];
+      if(!vertex.every(Number.isFinite)) return fail(195);
+      vertices.push(vertex);
     }
 
-    // Read face data
-    var faces = this.jsl.inter.createArray(nface);
-    var k = 0;
-    for(let i = 0; i < nface; i++) {
-      if(j >= tokens.length) {
-        this.jsl.inter.env.error('@readOff: ' + this.jsl.inter.lang.string(196));
-        break;
+    const faces = [];
+    for(let i = 0; i < face_count; i++) {
+      const count = Number(next());
+      if(!validCount(count)) return fail(196);
+      const face = [];
+      for(let j = 0; j < count; j++) {
+        const index = Number(next());
+        if(!validCount(index) || index >= vertex_count) return fail(196);
+        face.push(index);
       }
-      var vertices_per_face = tokens[j++];
-      var face = [];
-      for(let v = 0; v < vertices_per_face; v++) {
-        face.push(tokens[j++]);
-      }
-      faces[k++] = face;
+      faces.push(face);
     }
-
-    return [ vertices, faces ];
+    return [vertices, faces];
   }
+
   /**
    * Creates independent line and filled surface traces with common plot options.
    * @param {Object} opts Plot options.
@@ -1238,6 +1230,7 @@ exports.PRDC_JSLAB_LIB_GEOMETRY = PRDC_JSLAB_LIB_GEOMETRY;
 class PRDC_JSLAB_TRIANGLE {
 
   #jsl;
+  static #coordinate_bits = new DataView(new ArrayBuffer(8));
 
   /**
    * Creates a new triangle instance.
@@ -1246,6 +1239,9 @@ class PRDC_JSLAB_TRIANGLE {
    * @param {Array} p1 - First vertex.
    * @param {Array} p2 - Second vertex.
    * @param {Array} p3 - Third vertex.
+   * @param {*} v1
+   * @param {*} v2
+   * @param {*} v3
    */
   constructor(jsl, v1, v2, v3) {
     this.#jsl = jsl;
@@ -1257,6 +1253,7 @@ class PRDC_JSLAB_TRIANGLE {
    * @param {Array} v1 - First vertex.
    * @param {Array} v2 - Second vertex.
    * @param {Array} v3 - Third vertex.
+   * @returns {void}
    */
   _set(v1, v2, v3) {
     if(Array.isArray(v1[0])) {
@@ -1288,11 +1285,56 @@ class PRDC_JSLAB_TRIANGLE {
     var bx_ = bx - dx, by_ = by - dy;
     var cx_ = cx - dx, cy_ = cy - dy;
 
-    var det = (ax_ * ax_ + ay_ * ay_) * (bx_ * cy_ - cx_ * by_) -
-              (bx_ * bx_ + by_ * by_) * (ax_ * cy_ - cx_ * ay_) +
-              (cx_ * cx_ + cy_ * cy_) * (ax_ * by_ - bx_ * ay_);
+    const a_lift = ax_ * ax_ + ay_ * ay_;
+    const b_lift = bx_ * bx_ + by_ * by_;
+    const c_lift = cx_ * cx_ + cy_ * cy_;
+    const bc1 = bx_ * cy_, bc2 = cx_ * by_;
+    const ca1 = cx_ * ay_, ca2 = ax_ * cy_;
+    const ab1 = ax_ * by_, ab2 = bx_ * ay_;
+    const det = a_lift * (bc1 - bc2) + b_lift * (ca1 - ca2) + c_lift * (ab1 - ab2);
+    // Each sum of absolute cross products is bounded by the mean of its two squared lengths.
+    const roundoff = 8 * Number.EPSILON * (a_lift * (b_lift + c_lift) + b_lift * c_lift);
+    const turn1 = (bx - ax) * (cy - ay), turn2 = (by - ay) * (cx - ax);
+    const orientation = turn1 - turn2;
+    if(Math.abs(det) > roundoff && Math.abs(orientation) >
+        8 * Number.EPSILON * (Math.abs(turn1) + Math.abs(turn2))) {
+      return (det > 0) === (orientation > 0);
+    }
+    return PRDC_JSLAB_TRIANGLE.#exactCircumcircle([ax, ay, bx, by, cx, cy, dx, dy]);
+  }
 
-    return det > 0;
+  /**
+   * Computes the determinant signs exactly for coordinates near the circle or a collinear triangle.
+   * @param {number[]} coordinates Triangle vertices followed by the query point, in XY order.
+   * @returns {boolean} Whether the point is strictly inside a nondegenerate triangle's circumcircle.
+   */
+  static #exactCircumcircle(coordinates) {
+    if(!coordinates.every(Number.isFinite)) return false;
+    const bits = PRDC_JSLAB_TRIANGLE.#coordinate_bits;
+    let exponent = Infinity;
+    const parts = coordinates.map(value => {
+      if(value === 0) return [0n, 0];
+      bits.setFloat64(0, value);
+      const high = bits.getUint32(0);
+      const encoded = (high >>> 20) & 0x7ff;
+      const power = Math.max(1, encoded) - 1075;
+      const mantissa = BigInt(((high & 0xfffff) + (encoded ? 0x100000 : 0)) * 0x100000000 + bits.getUint32(4));
+      exponent = Math.min(exponent, power);
+      return [value < 0 ? -mantissa : mantissa, power];
+    });
+    // Scale the original binary coordinates to integers with a common exponent.
+    const [ax, ay, bx, by, cx, cy, dx, dy] = parts.map(([mantissa, power]) =>
+      mantissa === 0n ? 0n : mantissa << BigInt(power - exponent));
+    const a_x = ax - dx, a_y = ay - dy;
+    const b_x = bx - dx, b_y = by - dy;
+    const c_x = cx - dx, c_y = cy - dy;
+    const ab = a_x * b_y - b_x * a_y;
+    const bc = b_x * c_y - c_x * b_y;
+    const ca = c_x * a_y - a_x * c_y;
+    const orientation = ab + bc + ca;
+    const det = (a_x * a_x + a_y * a_y) * bc + (b_x * b_x + b_y * b_y) * ca +
+      (c_x * c_x + c_y * c_y) * ab;
+    return (det > 0n && orientation > 0n) || (det < 0n && orientation < 0n);
   }
 
   /**

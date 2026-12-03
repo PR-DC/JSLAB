@@ -13,6 +13,7 @@ class PRDC_JSLAB_DEV_CLEAR_APP_DATA_HELPER {
 
   /**
    * Runs the module entry point.
+   * @returns {void}
    */
   static main() {
     var path = os.homedir() + '\\AppData\\Roaming\\' + data.name;

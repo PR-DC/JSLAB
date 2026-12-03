@@ -14,6 +14,7 @@ class PRDC_JSLAB_EDITOR_TESTS_GUI_EDITOR_CONTROLS_TEST_HELPER {
   /**
    * Returns the active script.
    * @param {*} c C.
+   * @returns {*}
    */
   static active(c) {
     return c.script_manager.getScriptByTab(c.script_manager.active_tab)[0];
@@ -66,6 +67,43 @@ guiTest(tests, 'editor', 'canceling Save As preserves the unsaved document', ['#
   assert.equal(f.files.size, 0);
 });
 
+guiTest(tests, 'editor', 'Save As keeps edits made during the write marked as unsaved', [], async function(assert, f, c) {
+  const script = PRDC_JSLAB_EDITOR_TESTS_GUI_EDITOR_CONTROLS_TEST_HELPER.active(c);
+  const destination = path.join(root, 'gui-delayed-save.jsl');
+  let select, finish, sent;
+  c.platform.chooseSaveTarget = () => new Promise(resolve => { select = resolve; });
+  c.platform.writeSaveTarget = (_target, code) => {
+    sent = code;
+    return new Promise(resolve => { finish = resolve; });
+  };
+  script.code_editor.setValue('before picker');
+  const saved = script.saveAs();
+  script.code_editor.setValue('during picker');
+  select({ path: destination });
+  await f.tick();
+  assert.equal(sent, 'during picker');
+  script.code_editor.setValue('during write');
+  finish();
+  assert.equal(await saved, true);
+  assert.equal(script.path, destination);
+  assert.equal(script.saved_code, 'during picker');
+  assert.equal(script.code_editor.getValue(), 'during write');
+  assert.equal(script.tab.classList.contains('changed'), true);
+});
+
+guiTest(tests, 'editor', 'a closed editor tab discards a late Save As selection', [], async function(assert, f, c) {
+  const script = PRDC_JSLAB_EDITOR_TESTS_GUI_EDITOR_CONTROLS_TEST_HELPER.active(c);
+  let select, writes = 0;
+  c.platform.chooseSaveTarget = () => new Promise(resolve => { select = resolve; });
+  c.platform.writeSaveTarget = () => { writes++; };
+  const saved = script.saveAs();
+  c.script_manager.removeScriptByTab(script.tab);
+  assert.equal(script.tab.isConnected, false);
+  select({ path: path.join(root, 'gui-closed-save.jsl') });
+  assert.equal(await saved, false);
+  assert.equal(writes, 0);
+});
+
 guiTest(tests, 'editor', 'open menu loads a file and reopening activates the existing tab', ['#open-menu'], async function(assert, f, c) {
   var file = path.join(root, 'gui-open.jsl');
   f.files.set(file, 'opened content');
@@ -86,6 +124,29 @@ guiTest(tests, 'editor', 'canceling Open leaves tabs unchanged', ['#open-menu'],
   await f.tick();
   await f.tick();
   assert.equal(c.script_manager.scripts.length, 1);
+});
+
+guiTest(tests, 'editor', 'editor shutdown ignores pending Open selections and failures', ['#open-menu'], async function(assert, f, c) {
+  const file = path.join(root, 'gui-late-open.jsl');
+  const pending = [], errors = [];
+  f.files.set(file, 'opened too late');
+  c.platform.host.invoke = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
+  c.editor.errorInternal = error => errors.push(error);
+  f.click('#open-menu');
+  f.click('#open-menu');
+  assert.equal(pending.length, 2);
+  const manager = c.script_manager;
+  manager.closeAllScripts();
+  sent(assert, f, 'MainProcess', 'close-editor');
+  pending[0].resolve({ canceled: false, filePaths: [file] });
+  pending[1].reject(Error('Late open picker failure'));
+  await f.tick();
+  manager.openScript([file, 1]);
+  manager.createScript();
+  assert.equal(manager.scripts.length, 0);
+  assert.deepEqual(errors, []);
+  f.click('#open-menu');
+  assert.equal(pending.length, 2);
 });
 
 guiTest(tests, 'editor', 'run toolbar saves the script and requests execution', ['#run-menu'], async function(assert, f, c) {

@@ -13,6 +13,7 @@ class PRDC_JSLAB_ELECTRON_TESTS_SPREADSHEET_LINKS_HELPER {
   /**
    * Creates link.
    * @param {*} LinkClass Link class.
+   * @returns {Object}
    */
   static createLink(LinkClass) {
     var cleanup;
@@ -197,6 +198,117 @@ tests.add('failed quit keeps the link available for recovery', async function(as
   await assert.rejects(harness.link.quit(true), /saveAs required/);
   assert.equal(harness.link.active, true);
   assert.equal(harness.link.opened, true);
+}, { tags: ['unit', 'spreadsheet-links', 'lifecycle'] });
+
+tests.add('A stalled spreadsheet pipe rejects further commands until it drains', async function(assert) {
+  const { once } = require('node:events');
+  const host = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null });
+  host.kill = () => { host.exitCode = 0; };
+  const commands = [];
+  let release;
+  host.stdin = new Writable({ highWaterMark: 1, write(chunk, _encoding, callback) {
+    const { id, method } = JSON.parse(chunk.toString());
+    commands.push(method);
+    const reply = () => {
+      host.stdout.write(JSON.stringify({ id, ok: true, result: true }) + '\n');
+      callback();
+    };
+    if(method === 'save' && !release) release = reply;
+    else reply();
+  } });
+  const link = new PRDC_JSLAB_EXCEL_LINK({ app_path: process.cwd(),
+    inter: { env: { platform: 'win32', spawn: () => host } } });
+  try {
+    await link.start(false);
+    await assert.rejects(link._request('save', [], 10), /timed out.*may still complete/);
+    assert.equal(host.stdin.writableNeedDrain, true);
+    await assert.rejects(link._request('write', [], 20), /pipe is busy/);
+    assert.equal(link._pending.size, 0);
+    const drained = once(host.stdin, 'drain');
+    release();
+    release = undefined;
+    await drained;
+    assert.deepEqual(commands, ['start', 'save']);
+    assert.equal(await link.visible(true), true);
+    assert.deepEqual(commands, ['start', 'save', 'visible']);
+  } finally {
+    release?.();
+    await link._disposeHost();
+  }
+}, { tags: ['unit', 'spreadsheet-links', 'transport'] });
+
+
+tests.add('spreadsheet cleanup follows each host across restart and ignores retired host events', async function(assert) {
+  const hosts = [];
+  const cleanups = new Set();
+  const link = new PRDC_JSLAB_EXCEL_LINK({
+    app_path: process.cwd(),
+    addForCleanup(owner, callback) {
+      cleanups.add(callback);
+      return () => cleanups.delete(callback);
+    },
+    inter: { env: { platform: 'win32', spawn() {
+      const host = new EventEmitter();
+      host.stdout = new PassThrough();
+      host.stderr = new PassThrough();
+      host.exitCode = null;
+      host.kill = () => { host.exitCode = 1; };
+      host.stdin = new Writable({ write(chunk, encoding, callback) {
+        const { id, method } = JSON.parse(chunk.toString());
+        if(method !== 'save') {
+          queueMicrotask(() => host.stdout.write(JSON.stringify({ id, ok: true, result: true }) + '\n'));
+        }
+        callback();
+      }, final(callback) {
+        queueMicrotask(() => {
+          host.exitCode = 0;
+          host.emit('exit', 0);
+        });
+        callback();
+      } });
+      hosts.push(host);
+      return host;
+    } } }
+  });
+  const cleanup = async () => {
+    const callbacks = Array.from(cleanups);
+    cleanups.clear();
+    await Promise.all(callbacks.map(callback => callback()));
+  };
+  try {
+    await link.start();
+    const cancelled = assert.rejects(link._request('save', [], 100), /closed/i);
+    await cleanup();
+    await cancelled;
+    assert.equal(link.active, false);
+
+    await Promise.all([link.start(), link.start(false)]);
+    assert.equal(hosts.length, 2);
+    assert.equal(link.visible_state, false);
+    assert.equal(cleanups.size, 1);
+    const pending = link.visible(true);
+    hosts[0].stdout.write('late invalid response\n');
+    hosts[0].emit('close', 1);
+    hosts[0].emit('exit', 1);
+    assert.equal(link.active, true);
+    assert.equal(await pending, true);
+
+    const write = hosts[1].stdin.write;
+    try {
+      hosts[1].stdin.write = () => { throw Error('Broken pipe'); };
+      await assert.rejects(link.visible(false), /Broken pipe/);
+      assert.equal(link._pending.size, 0);
+    } finally {
+      hosts[1].stdin.write = write;
+    }
+
+    await cleanup();
+    assert.equal(link.active, false);
+    assert.equal(hosts[1].exitCode, 0);
+    assert.equal(link._pending.size, 0);
+  } finally {
+    await link._disposeHost();
+  }
 }, { tags: ['unit', 'spreadsheet-links', 'lifecycle'] });
 
 exports.MODULE_TESTS = tests;

@@ -112,6 +112,9 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Returns a compiler-owned translation in the selected interface language.
+   * @param {*} id
+   * @param {*} fallback
+   * @returns {*}
    */
   _text(id, fallback) {
     return PRDC_JSLAB_SIMULATE_COMPILER.getText(id, this.language && this.language.lang || 'en') || fallback;
@@ -119,6 +122,8 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Normalizes degree conversion calls in workspace expressions.
+   * @param {*} expression
+   * @returns {*}
    */
   _translateDegreeCalls(expression) {
     const { normalizeWorkspaceExpression } = PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
@@ -127,6 +132,9 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Removes stored bindings that duplicate literal block property values.
+   * @param {*} bindings
+   * @param {*} model
+   * @returns {*}
    */
   _removeRedundantComponentBindings(bindings, model) {
     const { isLiteralModelicaValue } = PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
@@ -164,6 +172,9 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Removes stored bindings that duplicate literal parameter definitions.
+   * @param {*} bindings
+   * @param {*} model
+   * @returns {*}
    */
   _removeRedundantParameterBindings(bindings, model) {
     const { isLiteralModelicaValue } = PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
@@ -185,6 +196,9 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Converts a Modelica literal into its JSLAB-facing expression form.
+   * @param {*} value
+   * @param {boolean} [initialization]
+   * @returns {*}
    */
   modelicaValueToJSLAB(value, initialization = false) {
     const { modelicaValueToJSLAB } = PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
@@ -193,6 +207,8 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Imports a legacy Modelica source into the native JSLAB Simulate project model.
+   * @param {*} source
+   * @returns {*}
    */
   importModelica(source) {
     var parsed = this.parse(source);
@@ -205,6 +221,8 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Parses the native .jslmo project container.
+   * @param {*} source
+   * @returns {*}
    */
   parseProject(source) {
     try {
@@ -236,6 +254,8 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Serializes the native .jslmo project container.
+   * @param {*} project
+   * @returns {*}
    */
   serializeProject(project) {
     var normalize = entry => [entry[0], this._translateDegreeCalls(entry[1])];
@@ -254,6 +274,8 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Validate portable external library sources before saving or restoring a project.
+   * @param {*} libraries
+   * @returns {*}
    */
   _projectLibraries(libraries) {
     if(libraries == null) {
@@ -287,6 +309,8 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Parses Modelica into the reduced MoiJS AST and a renderer-safe summary.
+   * @param {*} source
+   * @returns {Object}
    */
   parse(source) {
     const { parser: modelica_parser } = PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
@@ -307,6 +331,9 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Reduces parser prototypes to the data required by the GUI.
+   * @param {*} ast
+   * @param {*} source
+   * @returns {Object}
    */
   _summarize(ast, source) {
     const { sourceNodeText, sourceNodeRange, parseAnnotation, _sourceTokens,
@@ -464,6 +491,11 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Locates a complete component statement without crossing adjacent declarations.
+   * @param {*} type
+   * @param {*} source
+   * @param {*} line_starts
+   * @param {*} tokens
+   * @returns {Object}
    */
   _statementRange(type, source, line_starts, tokens) {
     const { sourceNodeRange } = PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
@@ -496,6 +528,9 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Extracts editable top-level component modifiers and their source ranges.
+   * @param {string} text
+   * @param {*} name
+   * @returns {*}
    */
   _componentModifiers(text, name) {
     const { componentModifiers } = PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
@@ -504,6 +539,11 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Finds a matching delimiter while skipping escaped string contents.
+   * @param {string} text
+   * @param {*} start
+   * @param {*} open
+   * @param {*} close
+   * @returns {*}
    */
   _matchingDelimiter(text, start, open, close) {
     var depth = 0, quoted = false, escaped = false;
@@ -530,6 +570,11 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Splits source ranges outside nested expressions and quoted strings.
+   * @param {string} text
+   * @param {*} start
+   * @param {*} end
+   * @param {*} separator
+   * @returns {*}
    */
   _splitTopLevel(text, start, end, separator) {
     var ranges = [], item_start = start;
@@ -569,6 +614,9 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Locates the first requested character outside nested expressions.
+   * @param {string} text
+   * @param {*} expected
+   * @returns {*}
    */
   _topLevelCharacter(text, expected) {
     var ranges = this._splitTopLevel(text, 0, text.length, expected);
@@ -577,6 +625,10 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Extracts a standard Placement transformation from source text.
+   * @param {*} annotation
+   * @param {*} source
+   * @param {*} line_starts
+   * @returns {(null|Object)}
    */
   _placement(annotation, source, line_starts) {
     const { sourceNodeText, sourceNodeRange, parseAnnotation } = PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
@@ -625,6 +677,8 @@ class PRDC_JSLAB_SIMULATE_PROJECT {
 
   /**
    * Extracts the standard RGB color from a connection Line annotation.
+   * @param {string} text
+   * @returns {*}
    */
   _lineColor(text) {
     var match = /\bcolor\s*=\s*\{\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\}/i.exec(text);

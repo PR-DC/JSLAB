@@ -43,8 +43,6 @@ class PRDC_JSLAB_WEB_APP_HOST {
     this.sandbox_api = null;
     this.window_manager = null;
     this.bridge = null;
-    this.local_save_targets = {};
-    this.local_save_target_id = 0;
     this.editor_window_id = 'jslab-web-editor';
     this.session_user = 'browser@local';
     this.status_text_id = 87;
@@ -74,6 +72,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
    * Starts the browser shell.
+   * @returns {Promise<void>}
    */
   async start() {
     await this.runtime._registerLibraryCache();
@@ -121,11 +120,14 @@ class PRDC_JSLAB_WEB_APP_HOST {
         return obj.runtime.getRuntimeInfo();
       },
       getGamepads: function() {
-        return JSON.stringify(Array.from(navigator.getGamepads?.() || [], gamepad => gamepad && ({
-          id: gamepad.id, index: gamepad.index, connected: gamepad.connected, mapping: gamepad.mapping,
-          timestamp: gamepad.timestamp, axes: Array.from(gamepad.axes),
-          buttons: Array.from(gamepad.buttons, ({ pressed, touched, value }) => ({ pressed, touched, value }))
-        })));
+        return JSON.stringify(Array.from(navigator.getGamepads?.() || [],
+          gamepad => gamepad && obj._snapshotGamepad(gamepad)));
+      },
+      getGamepad: function(id) {
+        for(const gamepad of navigator.getGamepads?.() || []) {
+          if(gamepad?.connected && gamepad.id == id) return JSON.stringify(obj._snapshotGamepad(gamepad));
+        }
+        return 'false';
       },
       getRuntimeCapability: function(name) {
         return obj.runtime.getRuntimeCapability(name);
@@ -220,10 +222,9 @@ class PRDC_JSLAB_WEB_APP_HOST {
         const { PRDC_JSLAB_WEB_LATEX } = await obj._loadLatex();
         return PRDC_JSLAB_WEB_LATEX.compileFile(obj, file);
       },
-      prepareExamples: async function(show) {
+      prepareExamples: async function() {
         const folder = await obj.examples.prepare();
-        if(show) obj._setCurrentPath(folder);
-        else await obj._refreshWorkspaceList();
+        await obj._refreshWorkspaceList();
         return folder;
       },
       getLatexEditorHost: function(frame) {
@@ -236,23 +237,28 @@ class PRDC_JSLAB_WEB_APP_HOST {
       getSimulateLibraryURL: function() {
         return obj.windows._getSimulateLibraryURL();
       },
-      resolveSimulateValue: function(expression) {
+      resolveSimulateValue: function(expression, request_id) {
         if(obj.worker_debugger?.state === 'paused') {
           return Promise.resolve({ success: false, error: obj.language.currentString(631) });
         }
-        return obj.sandbox_api.resolveSimulateValue(expression);
+        return obj.sandbox_api.resolveSimulateValue(expression, request_id);
       },
       publishSimulation: async function(data) {
         const published = await obj.sandbox_api.publishSimulation(data);
         if(published) obj._simulation_result = data;
         return published;
       },
-      openSimulationAnimation: async function(data) {
-        if(!obj._simulation_result) {
+      openSimulationAnimation: async function(data, frame) {
+        const owner = obj.window_manager.windows.get('simulate-window');
+        if(!owner || owner.iframe.contentWindow !== frame || !obj._simulation_result) {
           return false;
         }
-        obj.ui_sandbox_api.publishSimulation(obj._simulation_result);
-        return obj.ui_sandbox_api.openSimulationAnimation(data);
+        const request_id = data?.request_id;
+        const request_signal = obj.windows._simulate_requests?.signal(request_id, obj);
+        if(request_id != null && !request_signal) return false;
+        const signal = request_signal ? AbortSignal.any([owner.simulate_signal, request_signal]) : owner.simulate_signal;
+        obj.ui_sandbox_api.publishSimulation({ ...obj._simulation_result, request_id: undefined });
+        return obj.ui_sandbox_api.openSimulationAnimation({ ...data, request_id: undefined }, signal);
       },
       toggleSimulateMaximize: function() {
         return obj.window_manager.toggleMaximize('simulate-window');
@@ -274,8 +280,10 @@ class PRDC_JSLAB_WEB_APP_HOST {
       readWorkspaceText: function(file_path) {
         return obj.fs.readTextFile(file_path);
       },
-      buildPresentationDocument: function(root_path) {
-        return obj.ui_sandbox_api.buildPresentationDocument(root_path);
+      buildPresentationDocument: function(root_path, wid) {
+        const owner = obj.window_manager.windows.get(String(wid));
+        if(!owner?.sandbox_owned) return '';
+        return obj.ui_sandbox_api.buildPresentationDocument(root_path, owner.closed_signal);
       },
       readWorkspaceTextSync: function(file_path) {
         return obj.fs.readTextFileSync(file_path);
@@ -284,22 +292,26 @@ class PRDC_JSLAB_WEB_APP_HOST {
         return obj.fs.readBytesSync(file_path);
       },
       writeWorkspaceTextSync: function(file_path, data) {
-        obj.fs.writeTextFileSync(file_path, data);
-        obj._refreshWorkspaceList();
+        if(obj.fs.writeTextFileSync(file_path, data)) obj._refreshWorkspaceList();
         return true;
       },
       writeWorkspaceBytesSync: function(file_path, data) {
-        obj.fs.writeBytesSync(file_path, data);
-        obj._refreshWorkspaceList();
+        if(obj.fs.writeBytesSync(file_path, data)) obj._refreshWorkspaceList();
         return true;
       },
       copyWorkspaceFileSync: function(from_path, to_path) {
-        return obj.fs.copyFileSync(from_path, to_path);
+        return obj.fs.copyFileSync(from_path, to_path) ? obj.fs.normalizePath(to_path) : false;
+      },
+      moveWorkspaceFileSync: function(from_path, to_path) {
+        const moved = obj.fs.moveFileSync(from_path, to_path);
+        if(moved) obj._refreshWorkspaceList();
+        return moved;
       },
       removeWorkspacePathSync: function(file_path) {
-        obj.fs.removeSync(file_path);
+        const removed = obj.fs.removeSync(file_path, true);
+        if(!removed) return false;
         obj._refreshWorkspaceList();
-        return true;
+        return JSON.stringify(removed);
       },
       makeWorkspaceDirectorySync: function(dir_path) {
         obj.fs.makeDirectorySync(dir_path);
@@ -309,30 +321,34 @@ class PRDC_JSLAB_WEB_APP_HOST {
       readWorkspaceDirSync: function(dir_path, options) {
         return obj.fs.readDirSync(dir_path, options);
       },
+      getWorkspacePathMetadataSync: function(path, directory) {
+        const metadata = directory ? obj.fs.readDirSync(path, { withMetadata: true }) : obj.fs.statSync(path);
+        return metadata === undefined ? false : JSON.stringify(metadata);
+      },
       existsWorkspaceFileSync: function(file_path) {
         return obj.fs.existsFileSync(file_path);
       },
       existsWorkspaceDirectorySync: function(dir_path) {
         return obj.fs.existsDirectorySync(dir_path);
       },
-      showSaveDialog: function(options) {
-        return obj.files._showSaveDialog(options);
+      showSaveDialog: function(options, signal) {
+        return obj.files._showSaveDialog(options, signal);
       },
-      showOpenDialog: function(options) {
-        return obj.files._showOpenDialog(options);
+      showOpenDialog: function(options, signal) {
+        return obj.files._showOpenDialog(options, signal);
       },
       showSaveDialogSync: function() {
         return false;
       },
-      saveLocalFile: function(target, data, options) {
-        return obj.files._saveLocalFile(target, data, options);
+      saveLocalFile: function(target, data, options, signal) {
+        return obj.files._saveLocalFile(target, data, options, signal);
       },
-      svgToPdf: function(svg_data, width, height, fonts) {
-        return obj.files._svgToPdf(svg_data, width, height, fonts);
+      svgToPdf: function(svg_data, width, height, fonts, signal) {
+        return obj.files._svgToPdf(svg_data, width, height, fonts, signal);
       },
       printWindowToPdf: function(wid, options) {
         const win = obj.window_manager.windows.get(String(wid));
-        return obj.files._printWindowToPdf(win?.iframe.contentDocument, options);
+        return obj.files._printWindowToPdf(win?.iframe.contentDocument, options, win?.closed_signal);
       },
       downloadLocalFileSync: function(file_path, data, options) {
         return obj.files._downloadLocalFileSync(file_path, data, options);
@@ -425,6 +441,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
         return true;
       },
       emitSandboxStatsUpdated: function(stats) {
+        if(obj.worker_debugger) return false;
         obj.handleSandboxStatsUpdated(stats);
         return true;
       }
@@ -432,7 +449,21 @@ class PRDC_JSLAB_WEB_APP_HOST {
   }
 
   /**
+   * Copies the state of a gamepad for the sandbox worker.
+   * @param {Gamepad} gamepad Browser controller.
+   * @returns {Object} Transferable controller state.
+   */
+  _snapshotGamepad(gamepad) {
+    return {
+      id: gamepad.id, index: gamepad.index, connected: gamepad.connected, mapping: gamepad.mapping,
+      timestamp: gamepad.timestamp, axes: Array.from(gamepad.axes),
+      buttons: Array.from(gamepad.buttons, ({ pressed, touched, value }) => ({ pressed, touched, value }))
+    };
+  }
+
+  /**
    * Wires the header and footer actions.
+   * @returns {void}
    */
   _bindHeaderActions() {
     document.getElementById('github-button').addEventListener('click', () => this.platform.shell.openExternal('https://github.com/PR-DC/JSLAB'));
@@ -442,6 +473,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
   /**
    * Opens a modal dialog.
    * @param {string} id
+   * @returns {*}
    */
   _openDialog(id) {
     if(id == 'paths-container') {
@@ -453,6 +485,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
   /**
    * Public dialog opener used by the web sandbox env.
    * @param {string} id
+   * @returns {void}
    */
   openMainDialog(id) {
     this._openDialog(id);
@@ -461,6 +494,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
   /**
    * Closes a modal dialog.
    * @param {string} id
+   * @returns {void}
    */
   _closeDialog(id) {
     this.main.gui.closeDialog($('#' + id));
@@ -469,6 +503,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
   /**
    * Changes the shell language immediately.
    * @param {string} lang
+   * @returns {void}
    */
   changeLanguage(lang) {
     this.main.gui.changeLangauge(lang);
@@ -492,6 +527,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
    * Loads the shared Web LaTeX host on its first use in this page.
+   * @returns {Promise<*>}
    */
   async _loadLatex() {
     await PRDC_JSLAB_WEB_FILES.loadScript('js/init-latex-host.js', () => globalThis.__JSLAB_WEB_LATEX__);
@@ -499,15 +535,21 @@ class PRDC_JSLAB_WEB_APP_HOST {
   }
 
   /**
-   * Refreshes the workspace file list.
+   * Batches automatic file tree refreshes while workspace writes continue.
+   * @returns {Promise<void>} Completion of the shared tree refresh.
    */
-  async _refreshWorkspaceList() {
-    this.main.file_browser.updateFileBrowser();
+  _refreshWorkspaceList() {
+    this._workspace_list_refresh ??= new Promise(resolve => setTimeout(resolve, 50)).then(() => {
+      this._workspace_list_refresh = undefined;
+      this.main.file_browser.updateFileBrowser();
+    });
+    return this._workspace_list_refresh;
   }
 
   /**
    * Renders workspace values in the existing main-window table style.
    * @param {Object} workspace
+   * @returns {void}
    */
   _renderWorkspaceVariables(workspace) {
     this.platform.host.emit('MainWindow', 'set-workspace', Array.isArray(workspace) ? workspace : []);
@@ -516,6 +558,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
   /**
    * Sets the virtual current path display.
    * @param {string} path
+   * @returns {void}
    */
   _setCurrentPath(path) {
     this.main.folder_navigation.setPath(path);
@@ -524,6 +567,8 @@ class PRDC_JSLAB_WEB_APP_HOST {
   /**
    * Adds a command to history.
    * @param {string} cmd
+   * @param {*} command
+   * @returns {void}
    */
   _pushHistoryCommand(command) {
     this.main.command_history.updateHistory(command);
@@ -533,6 +578,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
    * Handles runtime log messages emitted by the sandbox iframe.
    * @param {string} message
    * @param {string} [level]
+   * @returns {void}
    */
   handleSandboxRuntimeLog(message, level) {
     const actions = { clear: 'clear', warn: 'warn', error: 'error', ans: 'show-ans',
@@ -544,6 +590,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
   /**
    * Handles workspace updates emitted by the sandbox iframe.
    * @param {Object} workspace
+   * @returns {void}
    */
   handleSandboxWorkspaceUpdated(workspace) {
     this._renderWorkspaceVariables(workspace || []);
@@ -553,6 +600,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
    * Handles status updates emitted by the sandbox iframe.
    * @param {string} state
    * @param {string} text
+   * @returns {void}
    */
   handleSandboxStatusUpdated(state, text) {
     this._setStatus(state || 'ready', text || '');
@@ -561,6 +609,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
   /**
    * Handles stats updates emitted by the sandbox iframe.
    * @param {Object} stats
+   * @returns {void}
    */
   handleSandboxStatsUpdated(stats) {
     this._setStats(stats || {});
@@ -577,6 +626,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
   /**
    * Sets command input value and focuses the editor.
    * @param {string} value
+   * @returns {void}
    */
   _setCommandInputValue(value) {
     this.code_input.setValue(value);
@@ -585,6 +635,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
    * Focuses the command input editor.
+   * @returns {void}
    */
   _focusCommandInput() {
     this.code_input.focus();
@@ -593,6 +644,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
   /**
    * Opens a terminal dialog panel.
    * @param {HTMLElement} dialog
+   * @returns {*}
    */
   _openTerminalDialog(dialog) {
     return this.main.command_window.openTerminalDialog($(dialog));
@@ -601,6 +653,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
   /**
    * Closes a terminal dialog panel.
    * @param {HTMLElement} dialog
+   * @returns {*}
    */
   _closeTerminalDialog(dialog) {
     return this.main.command_window.closeTerminalDialog($(dialog));
@@ -611,6 +664,8 @@ class PRDC_JSLAB_WEB_APP_HOST {
    * @param {string} message_class
    * @param {string} html
    * @param {string} [raw]
+   * @param {*} type
+   * @returns {*}
    */
   _appendCommandWindowMessage(type, html, raw) {
     return this.main.command_window.addMessage(type, html, raw)[0];
@@ -621,6 +676,10 @@ class PRDC_JSLAB_WEB_APP_HOST {
    * @param {string} variable
    * @param {number} left
    * @param {number} top
+   * @param {*} name
+   * @param {*} x
+   * @param {*} y
+   * @returns {void}
    */
   _openWorkspaceContextMenu(name, x, y) {
     this.main.workspace.openContextMenu(name, x, y);
@@ -628,6 +687,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
    * Hides the workspace context menu.
+   * @returns {void}
    */
   _hideWorkspaceContextMenu() {
     this.main.workspace.hideContextMenu();
@@ -639,6 +699,10 @@ class PRDC_JSLAB_WEB_APP_HOST {
    * @param {string} kind
    * @param {number} left
    * @param {number} top
+   * @param {*} path
+   * @param {*} x
+   * @param {*} y
+   * @returns {*}
    */
   _openFileBrowserContextMenu(path, kind, x, y) {
     this.files._hideFileBrowserImportMenu();
@@ -647,6 +711,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
    * Hides the file browser context menu.
+   * @returns {*}
    */
   _hideFileBrowserContextMenu() {
     return this.main.file_browser.hideContextMenu();
@@ -654,6 +719,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
    * Removes the selected file browser item from workspace storage.
+   * @returns {*}
    */
   _removeSelectedWorkspaceFile() {
     return this.main.file_browser.removeSelectedEntry();
@@ -661,6 +727,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
    * Evaluates inspectVariable for the selected workspace symbol.
+   * @returns {void}
    */
   _inspectWorkspaceVariable() {
     this.main.workspace.inspectSelectedVariable();
@@ -670,6 +737,8 @@ class PRDC_JSLAB_WEB_APP_HOST {
    * Updates bottom status bar and icon.
    * @param {string} state
    * @param {string} text
+   * @param {*} text_id
+   * @returns {void}
    */
   _setStatus(state, text, text_id) {
     this.status_text_id = Number.isInteger(text_id) ? text_id : null;
@@ -679,6 +748,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
   /**
    * Updates sandbox stats popup values.
    * @param {Object} stats
+   * @returns {void}
    */
   _setStats(stats) {
     this.stats = { ...this.stats, ...stats };
@@ -687,6 +757,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
    * Refreshes shell strings after a language change.
+   * @returns {void}
    */
   _onLanguageChange() {
     this.language.update('html');
@@ -718,6 +789,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
    * Exposes common controllers through the existing browser bridge interface.
+   * @returns {void}
    */
   _connectMainControllers() {
     const terminal = this.main.command_window;
@@ -745,10 +817,6 @@ class PRDC_JSLAB_WEB_APP_HOST {
       "handleInspectorAction": "handleInspectorAction",
       "editInspectorCell": "editInspectorCell",
       "_scheduleConsolePreview": "scheduleConsolePreview",
-      "_initLiveExpressions": "initLiveExpressions",
-      "_renderLiveExpressions": "renderLiveExpressions",
-      "_saveLiveExpressions": "saveLiveExpressions",
-      "_updateLiveExpressions": "updateLiveExpressions",
       "_initConsoleTools": "initConsoleTools",
       "_openConsoleTools": "openConsoleTools",
       "_closeConsoleTools": "closeConsoleTools",
@@ -796,7 +864,6 @@ class PRDC_JSLAB_WEB_APP_HOST {
       "min_messages_max": "min_messages_max",
       "command_history_index": "i_history",
       "console_preview": "console_preview",
-      "live_expressions": "live_expressions",
       "console_filter": "console_filter",
       "inspector_dialog_resolver": "inspector_dialog_resolver"
     };
@@ -827,6 +894,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
  * Interrupts only a browser scientific execution owned by Assistant.
+ * @returns {Promise<void>}
  */
   async _interruptAssistantExecution() {
     if(this.assistant_execution && this.worker_debugger?.state === 'running') {
@@ -836,6 +904,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
  * Reads main-window context directly from its common controller.
+ * @returns {*}
  */
   _readMainAssistantContext() {
     return this.main.getAssistantContext();
@@ -843,6 +912,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
  * Reads Editor context from the managed document's common controller.
+ * @returns {*}
  */
   _readEditorAssistantContext() {
     return this._getAssistantEditor()?.getAssistantContext() || null;
@@ -850,6 +920,7 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
  * Returns the common Editor controller within its browser surface.
+ * @returns {*}
  */
   _getAssistantEditor() {
     return this.window_manager.windows.get(this.editor_window_id)?.iframe.contentWindow?.win_editor;
@@ -857,6 +928,8 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
  * Runs Assistant code on the existing browser sandbox worker.
+ * @param {*} code
+ * @returns {Promise<*>}
  */
   async _evaluateAssistantCode(code) {
     if(this.main.evaluating) {
@@ -876,6 +949,9 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
  * Reads the shared runtime's documentation without starting an execution.
+ * @param {string} query
+ * @param {*} type
+ * @returns {*}
  */
   _readAssistantHelp(query, type) {
     return this.ui_sandbox_api.getHelp(query, type);
@@ -883,6 +959,8 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
  * Opens or focuses the browser Editor and validates workspace paths.
+ * @param {string} file_path
+ * @returns {Promise<boolean>}
  */
   async _openAssistantEditor(file_path) {
     if(file_path) {
@@ -898,6 +976,8 @@ class PRDC_JSLAB_WEB_APP_HOST {
 
   /**
  * Applies an approved edit through the common Editor controller.
+ * @param {string} text
+ * @returns {Object}
  */
   _replaceAssistantSelection(text) {
     const editor = this._getAssistantEditor();

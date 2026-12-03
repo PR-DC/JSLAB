@@ -20,6 +20,7 @@ class PRDC_JSLAB_LIB_MATH {
 
     // Additional math constants
     if(this.jsl.inter.env.math) {
+
       /**
        * Pi number.
        * @type {number}
@@ -70,45 +71,73 @@ class PRDC_JSLAB_LIB_MATH {
    * @returns {Number|Array} The interpolated y-value(s) at xq.
    */
   interp(x, y, xq, mode = 'none') {
-    // Helper function for scalar interpolation
+    const indexed_samples = Array.isArray(x) || (ArrayBuffer.isView(x) && typeof x.every === 'function');
+    const ordered = Array.isArray(xq) && xq.length > 1 && indexed_samples &&
+      x.every((value, index) => Number.isFinite(value) && (!index || value >= x[index - 1]));
+    let after_start, before_end;
+    const adjacent = (edge, direction) => {
+      let neighbor = -1, distance = Infinity;
+      for(let i = 0; i < x.length; i++) {
+        const offset = direction * (x[i] - x[edge]);
+        if(offset > 0 && (neighbor < 0 || offset < distance || (direction < 0 && offset === distance))) {
+          neighbor = i;
+          distance = offset;
+        }
+      }
+      return neighbor;
+    };
     const interpolate = (xqi) => {
-      // Use lastIndexOf to get the last occurrence of an exact match.
-      const i = x.lastIndexOf(xqi);
-      if(i >= 0) {
-        return y[i];
+      let left = -1, right = x.length;
+      if(ordered && typeof xqi === 'number') {
+        // Find the first greater sample. The preceding sample is the last exact match.
+        let lo = 0, hi = x.length;
+        while(lo < hi) {
+          const mid = Math.floor((lo + hi) / 2);
+          if(x[mid] <= xqi) lo = mid + 1;
+          else hi = mid;
+        }
+        right = lo;
+        left = lo - 1;
+        if(left >= 0 && x[left] === xqi) return y[left];
+      } else {
+        const exact = x.lastIndexOf(xqi);
+        if(exact >= 0) return y[exact];
+        let x1 = null, x2 = null;
+        for(const v of x) {
+          if(v < xqi && (x1 === null || v > x1)) x1 = v;
+          if(v > xqi && (x2 === null || v < x2)) x2 = v;
+        }
+        if(x1 !== null) left = x.lastIndexOf(x1);
+        if(x2 !== null) right = x.indexOf(x2);
       }
 
-      // Find the closest points for interpolation
-      let x1 = null, x2 = null;
-      for(let v of x) {
-        if(v < xqi && (x1 === null || v > x1)) {
-          x1 = v;
-        }
-        if(v > xqi && (x2 === null || v < x2)) {
-          x2 = v;
-        }
-      }
-
-      // Handle extrapolation if mode is 'extrap'
-      if(mode === 'extrap') {
-        if(xqi < x[0]) {
-          const gradient = (y[1] - y[0]) / (x[1] - x[0]);
-          return y[0] + (xqi - x[0]) * gradient;
-        } else if(xqi > x[x.length - 1]) {
-          const lastIdx = x.length - 1;
-          const gradient = (y[lastIdx] - y[lastIdx - 1]) / (x[lastIdx] - x[lastIdx - 1]);
-          return y[lastIdx] + (xqi - x[lastIdx]) * gradient;
-        }
+      // Use the nearest distinct pair only when the query lies outside the samples.
+      if(mode === 'extrap' && (left < 0 || right === x.length)) {
+        const lower = left < 0;
+        const edge = lower ? right : left;
+        if(edge === x.length) return NaN;
+        const neighbor = lower ? (after_start ??= adjacent(edge, 1)) : (before_end ??= adjacent(edge, -1));
+        if(neighbor < 0) return NaN;
+        const gradient = (y[neighbor] - y[edge]) / (x[neighbor] - x[edge]);
+        return y[edge] + (xqi - x[edge]) * gradient;
       }
 
       // Interpolate between x1 and x2
-      if(x1 !== null && x2 !== null && x1 !== x2) {
-        // Use the last occurrence for x1 and the first occurrence for x2
-        const idx1 = x.lastIndexOf(x1);
-        const idx2 = x.indexOf(x2);
-        const y1 = y[idx1];
-        const y2 = y[idx2];
-        return y1 + (xqi - x1) * (y2 - y1) / (x2 - x1);
+      if(left >= 0 && right < x.length) {
+        const x1 = x[left], x2 = x[right];
+        const span = x2 - x1;
+        const y1 = y[left], y2 = y[right];
+        const change = y2 - y1;
+        const offset = xqi - x1;
+        const product = offset * change;
+        if(Number.isFinite(span) && Number.isFinite(product) && (product !== 0 || change === 0)) {
+          return y1 + product / span;
+        }
+        const fraction = span === Infinity ? (xqi / 2 - x1 / 2) / (x2 / 2 - x1 / 2) : offset / span;
+        if(!Number.isFinite(change) && Number.isFinite(y1) && Number.isFinite(y2)) {
+          return (1 - fraction) * y1 + fraction * y2;
+        }
+        return y1 + fraction * change;
       }
 
       // Return NaN if no valid interpolation point is found
@@ -128,137 +157,78 @@ class PRDC_JSLAB_LIB_MATH {
    * @returns {Array[]} Gradient components [dz_x, dz_y].
    */
   gridGradient(x, y, z, N_a = 11) {
-    var obj = this;
-    var hx = x[1] - x[0];
-    var hy = y[1] - y[0];
-    var N_a_c = Math.floor(N_a / 2);
+    const rows = z.length;
+    const cols = z[0]?.length ?? 0;
+    const { array } = this.jsl.inter;
+    const dz_x = array.zeros(rows, cols);
+    const dz_y = array.zeros(rows, cols);
+    const mean_x = array.zeros(rows, cols);
+    const mean_y = array.zeros(rows, cols);
 
-    var n = z.length;
-    var m = z[0].length;
-
-    var dz_x = this.jsl.inter.array.zeros(n, m);
-    var dz_y = this.jsl.inter.array.zeros(n, m);
-    var dz_x_m = this.jsl.inter.array.zeros(n, m);
-    var dz_y_m = this.jsl.inter.array.zeros(n, m);
-
-    // Compute the gradient at a single point (x,y)
-    // In our function, x is the horizontal index and y is the vertical index.
-    function pointGradient(x, y) {
-      if(x < 0 || x >= m || y < 0 || y >= n) {
-        return;
+    const difference = (first, last, first_coordinate, last_coordinate) => {
+      const distance = last_coordinate - first_coordinate;
+      return Number.isFinite(distance) && distance !== 0 ? (last - first) / distance : 0;
+    };
+    const gradient = (previous, current, next, axis, index) => {
+      if(Number.isFinite(previous) && Number.isFinite(next)) {
+        return difference(previous, next, axis[index - 1], axis[index + 1]);
       }
-      // Check if gradients are already calculated
-      if(dz_x[y][x] !== 0 || dz_y[y][x] !== 0) {
-        return;
-      }
+      if(!Number.isFinite(current)) return 0;
+      if(Number.isFinite(next)) return difference(current, next, axis[index], axis[index + 1]);
+      if(Number.isFinite(previous)) return difference(previous, current, axis[index - 1], axis[index]);
+      return 0;
+    };
 
-      if(obj.jsl._isNaN(z[y][x])) {
-        // If the current value is NaN or Inf, try using central differences if available
-        // x component:
-        if(x === 0 || x === m - 1) {
-          dz_x[y][x] = 0;
-        } else if(!obj.jsl._isNaN(z[y][x - 1]) && !obj.jsl._isNaN(z[y][x + 1])) {
-          dz_x[y][x] = (z[y][x + 1] - z[y][x - 1]) / 2;
-        } else {
-          dz_x[y][x] = 0;
-        }
-        // y component:
-        if(y === 0 || y === n - 1) {
-          dz_y[y][x] = 0;
-        } else if(!obj.jsl._isNaN(z[y - 1][x]) && !obj.jsl._isNaN(z[y + 1][x])) {
-          dz_y[y][x] = (z[y + 1][x] - z[y - 1][x]) / 2;
-        } else {
-          dz_y[y][x] = 0;
-        }
-      } else {
-        // If the value is valid, use one-sided differences on the boundaries
-        // x component:
-        if(x === 0 || x === m - 1) {
-          if(x === 0 && !obj.jsl._isNaN(z[y][x + 1])) {
-            dz_x[y][x] = z[y][x + 1] - z[y][x];
-          } else if(x === m - 1 && !obj.jsl._isNaN(z[y][x - 1])) {
-            dz_x[y][x] = z[y][x] - z[y][x - 1];
-          } else {
-            dz_x[y][x] = 0;
-          }
-        } else {
-          if(!obj.jsl._isNaN(z[y][x - 1]) && !obj.jsl._isNaN(z[y][x + 1])) {
-            dz_x[y][x] = (z[y][x + 1] - z[y][x - 1]) / 2;
-          } else if(!obj.jsl._isNaN(z[y][x + 1])) {
-            dz_x[y][x] = z[y][x + 1] - z[y][x];
-          } else if(!obj.jsl._isNaN(z[y][x - 1])) {
-            dz_x[y][x] = z[y][x] - z[y][x - 1];
-          } else {
-            dz_x[y][x] = 0;
-          }
-        }
-        // y component:
-        if(y === 0 || y === n - 1) {
-          if(y === 0 && !obj.jsl._isNaN(z[y + 1][x])) {
-            dz_y[y][x] = z[y + 1][x] - z[y][x];
-          } else if(y === n - 1 && !obj.jsl._isNaN(z[y - 1][x])) {
-            dz_y[y][x] = z[y][x] - z[y - 1][x];
-          } else {
-            dz_y[y][x] = 0;
-          }
-        } else {
-          if(!obj.jsl._isNaN(z[y - 1][x]) && !obj.jsl._isNaN(z[y + 1][x])) {
-            dz_y[y][x] = (z[y + 1][x] - z[y - 1][x]) / 2;
-          } else if(!obj.jsl._isNaN(z[y + 1][x])) {
-            dz_y[y][x] = z[y + 1][x] - z[y][x];
-          } else if(!obj.jsl._isNaN(z[y - 1][x])) {
-            dz_y[y][x] = z[y][x] - z[y - 1][x];
-          } else {
-            dz_y[y][x] = 0;
-          }
-        }
+    for(let row = 0; row < rows; row++) {
+      for(let col = 0; col < cols; col++) {
+        const value = z[row][col];
+        dz_x[row][col] = gradient(z[row][col - 1], value, z[row][col + 1], x, col);
+        dz_y[row][col] = gradient(z[row - 1]?.[col], value, z[row + 1]?.[col], y, row);
       }
-      // Scale the gradients by the grid spacing
-      dz_x[y][x] /= hx;
-      dz_y[y][x] /= hy;
     }
 
-
-    // Compute the mean gradient at a point using its neighborhood
-    function meanGradient(x, y) {
-      // Check if already calculated
-      if(dz_x_m[y][x] !== 0 || dz_y_m[y][x] !== 0) {
-        return;
-      }
-      var sum_x = 0, sum_y = 0, count_x = 0, count_y = 0;
-      for(var p = 0; p < N_a; p++) {
-        for(var q = 0; q < N_a; q++) {
-          var nx = x + q - N_a_c;
-          var ny = y + p - N_a_c;
-          if(!(nx < 0 || nx >= m || ny < 0 || ny >= n)) {
-            if(dz_x[ny][nx] !== 0) {
-              sum_x += dz_x[ny][nx];
+    const before = Math.floor(N_a / 2);
+    const after = N_a === Infinity ? Infinity : Math.ceil(N_a) - before - 1;
+    const max_offset = Math.max(rows, cols) - 1;
+    const whole_grid = rows > 0 && cols > 0 && before >= max_offset && after >= max_offset;
+    const output_rows = whole_grid ? 1 : rows;
+    const output_cols = whole_grid ? 1 : cols;
+    for(let row = 0; row < output_rows; row++) {
+      const first_row = Math.max(0, row - before);
+      const last_row = Math.min(rows - 1, row + after);
+      for(let col = 0; col < output_cols; col++) {
+        const first_col = Math.max(0, col - before);
+        const last_col = Math.min(cols - 1, col + after);
+        let sum_x = 0, sum_y = 0, count_x = 0, count_y = 0;
+        for(let neighbor_row = first_row; neighbor_row <= last_row; neighbor_row++) {
+          for(let neighbor_col = first_col; neighbor_col <= last_col; neighbor_col++) {
+            const gx = dz_x[neighbor_row][neighbor_col];
+            const gy = dz_y[neighbor_row][neighbor_col];
+            if(gx !== 0) {
+              sum_x += gx;
               count_x++;
             }
-            if(dz_y[ny][nx] !== 0) {
-              sum_y += dz_y[ny][nx];
+            if(gy !== 0) {
+              sum_y += gy;
               count_y++;
             }
           }
         }
-      }
-      dz_x_m[y][x] = count_x > 1 ? sum_x / count_x : sum_x;
-      dz_y_m[y][x] = count_y > 1 ? sum_y / count_y : sum_y;
-    }
-
-    for(var y = 0; y < n; y++) {
-      for(var x = 0; x < m; x++) {
-        pointGradient(x, y);
-      }
-    }
-    // Calculate mean gradient for all points
-    for(var y = 0; y < n; y++) {
-      for(var x = 0; x < m; x++) {
-        meanGradient(x, y);
+        mean_x[row][col] = count_x ? sum_x / count_x : 0;
+        mean_y[row][col] = count_y ? sum_y / count_y : 0;
       }
     }
 
-    return [dz_x_m, dz_y_m];
+    if(whole_grid) {
+      const gx = mean_x[0][0];
+      const gy = mean_y[0][0];
+      for(let row = 0; row < rows; row++) {
+        mean_x[row].fill(gx);
+        mean_y[row].fill(gy);
+      }
+    }
+
+    return [mean_x, mean_y];
   }
 
   /**
@@ -266,8 +236,8 @@ class PRDC_JSLAB_LIB_MATH {
    * @param {Array} x - X coordinates.
    * @param {Array} y - Y coordinates.
    * @param {Array} z - Data values.
-   * @param {Array} xq - Query X coordinates.
-   * @param {Array} yq - Query Y coordinates.
+   * @param {Array} xq - Query X coordinates in output column order.
+   * @param {Array} yq - Query Y coordinates in output row order.
    * @param {string} [method="linear"] - Interpolation method.
    * @param {Object} [opts_in] - Optional settings.
    * @returns {Array[]} Interpolated grid [xq, yq, zq].
@@ -282,42 +252,53 @@ class PRDC_JSLAB_LIB_MATH {
       ...opts_in
     };
 
-    function isBetween(A, a, b) {
+    function isBetween(A, lower, upper) {
       var B = [];
       for(var i = 0; i < A.length; i += 1) {
-        if(A[i] >= (a - (b - a) * opts.k_e) &&
-           A[i] <= (b + (b - a) * opts.k_e)) {
+        const value = A[i];
+        if(value >= lower && value <= upper) {
           B.push(i);
         }
       }
       return B;
     }
 
+    const partitionLimits = (queries, count) => {
+      let lower = Infinity, upper = -Infinity;
+      for(let index = 0; index < queries.length; index++) {
+        const value = queries[index];
+        if(value < lower) lower = value;
+        if(value > upper) upper = value;
+      }
+      return this.jsl.inter.array.linspace(lower, upper, count + 1);
+    };
+
     var q_ids = [];
     var i_ids = [];
 
-    var limits_x = this.jsl.inter.array.linspace(xq[0], this.jsl.inter.array.end(xq), opts.Ngx + 1);
-    var limits_y = this.jsl.inter.array.linspace(yq[0], this.jsl.inter.array.end(yq), opts.Ngy + 1);
+    var limits_x = partitionLimits(xq, opts.Ngx);
+    var limits_y = partitionLimits(yq, opts.Ngy);
 
-    for(var i = 0; i < opts.Ngx; i++) {
-      var i_idx = isBetween(x, limits_x[i], limits_x[i + 1]);
-      for(var j = 0; j < opts.Ngy; j++) {
-        var i_idy = isBetween(y, limits_y[j], limits_y[j + 1]);
-        var i_id = this.jsl.inter.array.arrayIntersect(i_idx, i_idy);
-        i_ids.push(structuredClone(i_id));
-
-        var q_ids_ij = [];
-        for(var k = 0; k < xq.length; k++) {
-          for(var m = 0; m < yq.length; m++) {
-            if(limits_x[i] <= xq[k] &&
-                 xq[k] <= limits_x[i + 1] &&
-                 limits_y[j] <= yq[m] &&
-                 yq[m] <= limits_y[j + 1]) {
-              q_ids_ij.push([k, m]);
-            }
-          }
+    const y_partitions = [];
+    for(let j = 0; j < opts.Ngy; j++) {
+      const lower = limits_y[j];
+      const upper = limits_y[j + 1];
+      const padding = (upper - lower) * opts.k_e;
+      y_partitions.push({ samples: isBetween(y, lower - padding, upper + padding), query: isBetween(yq, lower, upper) });
+    }
+    for(let i = 0; i < opts.Ngx; i++) {
+      const lower = limits_x[i];
+      const upper = limits_x[i + 1];
+      const padding = (upper - lower) * opts.k_e;
+      const samples_x = isBetween(x, lower - padding, upper + padding);
+      const query_x = isBetween(xq, lower, upper);
+      for(const partition of y_partitions) {
+        i_ids.push(this.jsl.inter.array.arrayIntersect(samples_x, partition.samples));
+        const query_indices = [];
+        for(const column of query_x) {
+          for(const row of partition.query) query_indices.push([column, row]);
         }
-        q_ids.push([...q_ids_ij]);
+        q_ids.push(query_indices);
       }
     }
 
@@ -328,13 +309,15 @@ class PRDC_JSLAB_LIB_MATH {
         var gc_q_ids = q_ids[i];
         var gc_i_ids = i_ids[i];
         for(var j = 0; j < gc_q_ids.length; j++) {
+          const [column, row] = gc_q_ids[j];
+          const query_x = xq[column];
+          const query_y = yq[row];
           var L_min;
           for(var k = 0; k < gc_i_ids.length; k++) {
-            var L = Math.sqrt(Math.pow(x[gc_i_ids[k]] - xq[gc_q_ids[j][0]], 2) +
-                              Math.pow(y[gc_i_ids[k]] - yq[gc_q_ids[j][1]], 2));
+            var L = Math.sqrt(Math.pow(x[gc_i_ids[k]] - query_x, 2) + Math.pow(y[gc_i_ids[k]] - query_y, 2));
             if(k == 0 || L < L_min) {
               L_min = L;
-              zq[gc_q_ids[j][1]][gc_q_ids[j][0]] = z[gc_i_ids[k]];
+              zq[row][column] = z[gc_i_ids[k]];
             }
           }
         }
@@ -427,6 +410,19 @@ class PRDC_JSLAB_LIB_MATH {
    * @throws {Error} If inputs are invalid or the detected grid is too small.
    */
   buildGridFromFlat(xFlat, yFlat, zFlat, tolIn) {
+    return this._buildGridFromFlat(xFlat, yFlat, zFlat, tolIn, 0);
+  }
+
+  /**
+   * Builds a grid only when the flattened samples meet the required fill ratio.
+   * @param {number[]|TypedArray} xFlat Flattened X coordinates.
+   * @param {number[]|TypedArray} yFlat Flattened Y coordinates.
+   * @param {number[]|TypedArray} zFlat Flattened values.
+   * @param {Object|undefined} tolIn Optional axis quantization tolerances.
+   * @param {number} minFill Minimum fraction of cells with finite samples.
+   * @returns {Object|undefined} Reconstructed grid, or undefined below the required fill ratio.
+   */
+  _buildGridFromFlat(xFlat, yFlat, zFlat, tolIn, minFill) {
     const obj = this;
     const N = xFlat.length;
     if(yFlat.length !== N || zFlat.length !== N) {
@@ -478,12 +474,16 @@ class PRDC_JSLAB_LIB_MATH {
     if(m < 2 || n < 2) {
       throw new Error(this.jsl.inter.lang.string(268));
     }
+    // Even distinct finite samples cannot fill more cells than the input contains.
+    const cell_count = m * n;
+    if(N / cell_count < minFill) return;
 
     const xIndex = new Map(xAxis.map((v, i) => [kx(v), i]));
     const yIndex = new Map(yAxis.map((v, i) => [ky(v), i]));
 
     const Z = Array.from({ length: n }, () => Array(m).fill(NaN));
     const filled = Array.from({ length: n }, () => Array(m).fill(false));
+    let filled_count = 0;
 
     for(let i = 0; i < N; i++) {
       const xv = xFlat[i], yv = yFlat[i], zv = zFlat[i];
@@ -496,9 +496,11 @@ class PRDC_JSLAB_LIB_MATH {
         continue;
       }
       Z[yi][xi] = zv;
+      if(!filled[yi][xi]) filled_count++;
       filled[yi][xi] = true;
     }
 
+    if(filled_count / cell_count < minFill) return;
     return { xAxis, yAxis, Z, m, n, filled };
   }
 
@@ -539,34 +541,21 @@ class PRDC_JSLAB_LIB_MATH {
     // Normalize to (xAxis, yAxis, Z2D)
     let xAxis, yAxis, Z;
 
-    const zIs2D = Array.isArray(z) && Array.isArray(z[0]);
+    const first_row = z[0];
+    const zIs2D = Array.isArray(z) && (Array.isArray(first_row) ||
+      (ArrayBuffer.isView(first_row) && typeof first_row.length === 'number'));
 
     if(zIs2D) {
       xAxis = x;
       yAxis = y;
       Z = z;
     } else {
-      // rebuild grid from flat arrays
-      const g = obj.buildGridFromFlat(x, y, z, opts.tolIn);
+      const required = allowMissing ? minFillIfMissing : minFill;
+      const g = obj._buildGridFromFlat(x, y, z, opts.tolIn, required);
+      if(!g) return [];
       xAxis = g.xAxis;
       yAxis = g.yAxis;
       Z = g.Z;
-
-      // detect if this really looks like a grid
-      let filledCount = 0;
-      for(let iy = 0; iy < g.n; iy++) {
-        for(let ix = 0; ix < g.m; ix++) {
-          const v = Z[iy][ix];
-          if(!obj.jsl._isNaN(v) && Number.isFinite(v)) {
-            filledCount++;
-          }
-        }
-      }
-      const fillRatio = filledCount / (g.m * g.n);
-      const required = allowMissing ? minFillIfMissing : minFill;
-      if(fillRatio < required) {
-        return [];
-      }
     }
 
     const n = Z.length;
@@ -582,17 +571,22 @@ class PRDC_JSLAB_LIB_MATH {
     const solveLen = solveAxisArr.length;
 
     // Find bracketing indices k0, k1=k0+1 along known axis
+    const first = knownAxisArr[0];
+    const last = knownAxisArr[knownLen - 1];
     let k0 = -1;
-    if(known0 <= knownAxisArr[0]) {
-      if(!extrap) {
+    let t;
+    if(known0 <= first) {
+      if(!extrap && known0 < first) {
         return [];
       }
       k0 = 0;
-    } else if(known0 >= knownAxisArr[knownLen - 1]) {
-      if(!extrap) {
+      t = 0;
+    } else if(known0 >= last) {
+      if(!extrap && known0 > last) {
         return [];
       }
       k0 = knownLen - 2;
+      t = 1;
     } else {
       // binary search
       let lo = 0, hi = knownLen - 2;
@@ -615,7 +609,7 @@ class PRDC_JSLAB_LIB_MATH {
 
     const k1 = k0 + 1;
     const d = knownAxisArr[k1] - knownAxisArr[k0];
-    const t = (d !== 0) ? ((known0 - knownAxisArr[k0]) / d) : 0;
+    t ??= d !== 0 ? (known0 - knownAxisArr[k0]) / d : 0;
 
     function isBad(v) {
       return obj.jsl._isNaN(v) || !Number.isFinite(v);
@@ -669,22 +663,16 @@ class PRDC_JSLAB_LIB_MATH {
 
     // Find crossings zslice(s) = z0
     const sols = [];
-    for(let k = 0; k < solveLen - 1; k++) {
+    for(let k = 0; k < solveLen; k++) {
       const a = zslice[k];
-      const b = zslice[k + 1];
-      if(!isFiniteNumber(a) || !isFiniteNumber(b)) {
-        continue;
-      }
-
+      if(!isFiniteNumber(a)) continue;
       const fa = a - z0;
-      const fb = b - z0;
-
       if(Math.abs(fa) <= eps) {
         sols.push(solveAxisArr[k]);
       }
-      if(Math.abs(fb) <= eps) {
-        sols.push(solveAxisArr[k + 1]);
-      }
+      const b = zslice[k + 1];
+      if(!isFiniteNumber(b)) continue;
+      const fb = b - z0;
 
       if(fa * fb < 0) {
         const denom = (b - a);
@@ -744,6 +732,7 @@ class PRDC_JSLAB_LIB_MATH {
    * @param {number} [opts.minFill=0.98] - Minimum filled ratio to accept as grid.
    * @param {boolean} [opts.allowMissing=false] - If true, allow lower fill ratio.
    * @param {number} [opts.minFillIfMissing=0.50] - Minimum filled ratio when allowMissing is true.
+   * @returns {*}
    */
   gridSolveXforYZ(x, y, z, y0, z0, opts = {}) {
     return this._gridSolve1D(x, y, z, 1, y0, z0, opts);
@@ -926,19 +915,18 @@ class PRDC_JSLAB_LIB_MATH {
    * @returns {Array} - Coefficients of the resulting polynomial.
    */
   poly(A) {
-    if(A[0].length) {
+    if(Array.isArray(A[0]) || A[0]?.length) {
       return this.charpoly(A);
     }
 
-    let p = [1];
+    const p = [1];
 
     for(const root of A) {
-      var next = new Array(p.length + 1).fill(0);
-      for(var i = 0; i < p.length; i++) {
-        next[i] += p[i];
-        next[i + 1] -= p[i] * root;
+      p.push(0);
+      // Update from the constant term so each product uses the previous coefficients.
+      for(let i = p.length - 1; i > 0; i--) {
+        p[i] -= p[i - 1] * root;
       }
-      p = next;
     }
 
     return p;
@@ -963,12 +951,18 @@ class PRDC_JSLAB_LIB_MATH {
    * @returns {number[]} The resulting y-values after evaluating the polynomial at x_in.
    */
   polyval(p, x_in) {
-    var y_out = [];
-    y_out.length = x_in.length;
-    for(var k = 0; k < x_in.length; k++) {
-      var y = p[0];
-      for(var i = 1; i < p.length; i++) {
-        y = y * x_in[k] + p[i];
+    const count = x_in.length;
+    const y_out = [];
+    y_out.length = count;
+    if(!count) return y_out;
+    const coefficients = p.length;
+    if(coefficients <= 1) return y_out.fill(p[0]);
+
+    for(let k = 0; k < count; k++) {
+      const x = x_in[k];
+      let y = p[0];
+      for(let i = 1; i < coefficients; i++) {
+        y = y * x + p[i];
       }
       y_out[k] = y;
     }
@@ -1179,7 +1173,7 @@ class PRDC_JSLAB_LIB_MATH {
   /**
    * Finds the minimum value in an array of numbers, which can include both real numbers and complex numbers.
    * Complex numbers are represented as objects with 'real' and 'imag' properties.
-   * The comparison follows Octave's rules:
+   * When complex values are present, the comparison follows Octave's rules:
    * 1. Compare magnitudes (absolute values) of the numbers.
    * 2. If magnitudes are equal, compare real parts.
    * 3. If real parts are equal, compare imaginary parts.
@@ -1195,7 +1189,7 @@ class PRDC_JSLAB_LIB_MATH {
   /**
    * Finds the maximum value in an array of numbers, which can include both real numbers and complex numbers.
    * Complex numbers are represented as objects with 'real' and 'imag' properties.
-   * The comparison follows Octave's rules:
+   * When complex values are present, the comparison follows Octave's rules:
    * 1. Compare magnitudes (absolute values) of the numbers.
    * 2. If magnitudes are equal, compare real parts.
    * 3. If real parts are equal, compare imaginary parts.
@@ -1321,10 +1315,13 @@ class PRDC_JSLAB_LIB_MATH {
    */
   charpoly(matrix) {
     const n = matrix.length;
-    const m = matrix[0].length;
-
-    if(n !== m || n < 1) {
+    if(!n) {
       throw new Error(this.jsl.inter.lang.string(271));
+    }
+    for(const row of matrix) {
+      if(row?.length !== n) {
+        throw new Error(this.jsl.inter.lang.string(271));
+      }
     }
 
     if(n == 1) {
@@ -1344,6 +1341,7 @@ class PRDC_JSLAB_LIB_MATH {
 
     return p;
   }
+
   /**
    * Reduces mixed real and complex values using the selected ordering direction.
    * @param {Array} arr Input values.
@@ -1356,38 +1354,27 @@ class PRDC_JSLAB_LIB_MATH {
       this.jsl.inter.env.error('@' + operation + ': ' + this.jsl.inter.lang.string(190));
       return;
     }
-    arr = arr.filter(num => !isNaN(num));
-
-    // Separate real numbers and complex numbers
     const real_numbers = [];
-    const complex_numbers = [];
+    let extreme = null;
     for(const num of arr) {
+      if(num == null) continue;
       if(typeof num === 'object' && num.real !== undefined && num.imag !== undefined) {
-        complex_numbers.push(num);
-      } else {
+        if(!isNaN(num.real) && !isNaN(num.imag) &&
+            (extreme === null || this.compareComplex(num, extreme) * direction > 0)) {
+          extreme = num;
+        }
+      } else if(!isNaN(num)) {
         real_numbers.push(num);
       }
     }
-
-    // Reduce real values through the numerical backend.
-    let real_extreme = real_numbers.length > 0 ? this.jsl.inter.env.math[operation](real_numbers) : null;
-
-    // Apply the existing complex ordering to complex values.
-    let complex_extreme = complex_numbers.length > 0 ? complex_numbers[0] : null;
-    for(let i = 1; i < complex_numbers.length; i++) {
-      if(this.compareComplex(complex_numbers[i], complex_extreme) * direction > 0) {
-        complex_extreme = complex_numbers[i];
-      }
+    if(extreme === null) {
+      return real_numbers.length ? this.jsl.inter.env.math[operation](real_numbers) : null;
     }
-
-    // Compare the real and complex candidates.
-    if(real_extreme !== null && complex_extreme !== null) {
-      return this.compareComplex(real_extreme, complex_extreme) * direction > 0 ? real_extreme : complex_extreme;
-    } else if(real_extreme !== null) {
-      return real_extreme;
-    } else {
-      return complex_extreme;
+    // In a mixed array, real numbers participate in the same magnitude ordering.
+    for(const num of real_numbers) {
+      if(this.compareComplex(num, extreme) * direction > 0) extreme = num;
     }
+    return extreme;
   }
 
 }

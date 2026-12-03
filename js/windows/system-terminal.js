@@ -20,11 +20,13 @@ class PRDC_JSLAB_WIN_SYSTEM_TERMINAL {
    */
   constructor(platform) {
     this.platform = platform;
+    this._closed = false;
   }
 
 
   /**
    * Initializes window state, controls and host events after the document loads.
+   * @returns {void}
    */
   onReady() {
     const { host, clipboard } = this.platform;
@@ -92,8 +94,8 @@ class PRDC_JSLAB_WIN_SYSTEM_TERMINAL {
       return true;
     });
 
-    host.on('pty', function(_event, data) {
-      if(!data || data.id !== obj.pty_id) {
+    obj._on_pty = function(_event, data) {
+      if(obj._closed || !data || data.id !== obj.pty_id) {
         return;
       }
       if(data.type === 'data') {
@@ -115,11 +117,16 @@ class PRDC_JSLAB_WIN_SYSTEM_TERMINAL {
           signal: data.signal
         });
       }
-    });
+    };
+    host.on('pty', obj._on_pty);
 
-    window.addEventListener('resize', obj.fitTerminal.bind(obj));
+    obj._on_resize = obj.fitTerminal.bind(obj);
+    window.addEventListener('resize', obj._on_resize);
+    obj._on_unload = () => obj._dispose();
+    window.addEventListener('unload', obj._on_unload, { once: true });
 
-    host.on('TerminalWindow', function(_event, action, data) {
+    obj._on_command = function(_event, action, data) {
+      if(obj._closed) return;
       if(action === 'set-language') {
         language.set(data);
         document.title = obj.terminal_name;
@@ -146,17 +153,40 @@ class PRDC_JSLAB_WIN_SYSTEM_TERMINAL {
           obj.terminal.focus();
         }
       }
-    });
+    };
+    host.on('TerminalWindow', obj._on_command);
+  }
+
+  /**
+   * Retires terminal input, output and resize work before the renderer is removed.
+   * @returns {void}
+   */
+  _dispose() {
+    if(this._closed) return;
+    this._closed = true;
+    this.pty_id = null;
+    clearTimeout(this.resize_timer);
+    this.resize_timer = null;
+    window.removeEventListener('unload', this._on_unload);
+    window.removeEventListener('resize', this._on_resize);
+    const { host } = this.platform;
+    host.removeListener('pty', this._on_pty);
+    host.removeListener('TerminalWindow', this._on_command);
+    this.terminal.dispose();
   }
 
   /**
    * Fits the emulator and synchronizes its rows and columns with the PTY.
+   * @returns {void}
    */
   fitTerminal() {
+    if(this._closed) return;
     const { host } = this.platform;
     var obj = this;
     clearTimeout(obj.resize_timer);
     obj.resize_timer = setTimeout(function() {
+      if(obj._closed) return;
+      obj.resize_timer = null;
       try {
         obj.fit_addon.fit();
         if(obj.pty_id !== null) {
@@ -171,35 +201,56 @@ class PRDC_JSLAB_WIN_SYSTEM_TERMINAL {
 
   /**
    * Starts a fresh interactive system shell in the current terminal view.
+   * @returns {boolean} Whether the view acquired a live shell.
    */
   startShell() {
+    if(this._closed || this._starting_shell) return false;
     const { host } = this.platform;
-    var obj = this;
-    if(obj.pty_id !== null) {
-      host.sendSync('sync-message', 'pty', { action: 'kill', data: { id: obj.pty_id } });
-      obj.pty_id = null;
+    this._starting_shell = true;
+    try {
+      const previous = this.pty_id;
+      this.pty_id = null;
+      if(previous !== null) {
+        host.sendSync('sync-message', 'pty', { action: 'kill', data: { id: previous } });
+      }
+      if(this._closed) return false;
+      this.terminal.reset();
+      this.fit_addon.fit();
+      const id = this.platform.createShell(this.terminal_options, {
+        cols: this.terminal.cols, rows: this.terminal.rows
+      });
+      const started = Number.isSafeInteger(id) && id > 0;
+      if(this._closed) {
+        if(started) host.sendSync('sync-message', 'pty', { action: 'kill', data: { id } });
+        return false;
+      }
+      if(!started) {
+        this.terminal.writeln(language.currentString(791));
+        host.send('TerminalWindowEvent', { id: this.terminal_window_id, type: 'exit', exitCode: null, signal: null });
+        return false;
+      }
+      this.pty_id = id;
+      host.send('TerminalWindowEvent', { id: this.terminal_window_id, type: 'started' });
+      this.terminal.focus();
+      return true;
+    } catch(error) {
+      if(!this._closed) throw error;
+      return false;
+    } finally {
+      this._starting_shell = false;
     }
-    obj.terminal.reset();
-    obj.fit_addon.fit();
-    obj.pty_id = obj.platform.createShell(obj.terminal_options, {
-      cols: obj.terminal.cols, rows: obj.terminal.rows
-    });
-    host.send('TerminalWindowEvent', {
-      id: obj.terminal_window_id,
-      type: 'started'
-    });
-    obj.terminal.focus();
   }
 
   /**
    * Writes text to the shell, starting it first when necessary.
+   * @param {*} data
+   * @returns {*}
    */
   writeShell(data) {
+    if(this._closed) return false;
     const { host } = this.platform;
     var obj = this;
-    if(obj.pty_id === null) {
-      obj.startShell();
-    }
+    if(obj.pty_id === null && !obj.startShell()) return false;
     return host.sendSync('sync-message', 'pty', {
       action: 'write',
       data: { id: obj.pty_id, buffer: obj.platform.encodeTerminalData(data) }

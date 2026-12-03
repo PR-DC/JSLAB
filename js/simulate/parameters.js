@@ -19,6 +19,7 @@ class PRDC_JSLAB_SIMULATE_PARAMETERS {
 
   /**
    * Connects controls for model parameter editing.
+   * @returns {void}
    */
   _bindParametersEvents() {
 
@@ -42,6 +43,7 @@ class PRDC_JSLAB_SIMULATE_PARAMETERS {
 
   /**
    * Displays editable project parameters and their workspace bindings.
+   * @returns {void}
    */
   renderParameters() {
     var obj = this;
@@ -101,6 +103,7 @@ class PRDC_JSLAB_SIMULATE_PARAMETERS {
 
   /**
    * Opens the project parameter dialog after closing other overlays.
+   * @returns {void}
    */
   showParameters() {
     var obj = this;
@@ -116,6 +119,7 @@ class PRDC_JSLAB_SIMULATE_PARAMETERS {
 
   /**
    * Closes the project parameter dialog.
+   * @returns {void}
    */
   hideParameters() {
     document.getElementById('simulate-parameters-dialog').hidden = true;
@@ -123,6 +127,7 @@ class PRDC_JSLAB_SIMULATE_PARAMETERS {
 
   /**
    * Validates parameter definitions and applies their source and binding changes.
+   * @returns {*}
    */
   applyParameters() {
     var obj = this;
@@ -237,6 +242,7 @@ class PRDC_JSLAB_SIMULATE_PARAMETERS {
 
   /**
    * Adds an editable parameter draft with a unique name.
+   * @returns {void}
    */
   addParameter() {
     var obj = this;

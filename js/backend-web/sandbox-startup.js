@@ -15,6 +15,7 @@ class PRDC_JSLAB_WEB_SANDBOX_STARTUP {
 
   /**
    * Ensures browser process.
+   * @returns {*}
    */
   static ensureBrowserProcess() {
     return PRDC_JSLAB_WEB_NODE_COMPATIBILITY.ensure();
@@ -23,6 +24,7 @@ class PRDC_JSLAB_WEB_SANDBOX_STARTUP {
   /**
    * Returns a bounded workspace preview for the host interface.
    * @param {*} value Value.
+   * @returns {*}
    */
   static previewValue(value) {
     if(value === undefined) {

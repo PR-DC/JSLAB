@@ -95,7 +95,7 @@ class PRDC_JSLAB_LIB_NETWORKING {
             return rr.concat(
               i.family === 'IPv4' && !i.internal && i.address || []);
           }, []));
-      }, [])[0];
+      }, [])[0] || '';
   }
 
   /**
@@ -106,22 +106,53 @@ class PRDC_JSLAB_LIB_NETWORKING {
    * @returns {Promise<boolean>} A promise that resolves to `true` if the connection is successful, `false` otherwise.
    */
   async pingAddressTCP(host, port, timeout = 1000) {
-    var obj = this;
-    return new Promise(function(resolve) {
-      const socket = obj.jsl.inter.env.net.createConnection(port, host);
-      socket.setTimeout(timeout);
-      socket.on('connect', function() {
-        socket.end();
-        resolve(true);
+    const result = await this._probeTCP(host, port, timeout);
+    return result.connected;
+  }
+
+  /**
+   * Opens a one-shot TCP socket owned by the current workspace.
+   * @param {string} host Hostname or address.
+   * @param {number} port TCP port.
+   * @param {number} timeout Socket timeout in milliseconds, or zero to disable it.
+   * @returns {Promise<Object>} Connection outcome, including cancellation or socket error.
+   */
+  _probeTCP(host, port, timeout) {
+    const NativePromise = this.jsl._Promise || Promise;
+    return new NativePromise((resolve, reject) => {
+      const socket = this.jsl.inter.env.net.createConnection(port, host);
+      let finished = false;
+      const finish = result => {
+        if(finished) return;
+        finished = true;
+        unregister();
+        socket.removeListener('connect', connected);
+        socket.removeListener('timeout', disconnected);
+        try {
+          socket.destroy();
+          resolve(result);
+        } catch(error) {
+          reject(error);
+        }
+      };
+      const connected = () => finish({ connected: true });
+      const disconnected = () => finish({ connected: false });
+      const failed = error => finish({ connected: false, error });
+      const unregister = this.jsl.addForCleanup(socket, () => finish({ connected: false, canceled: true }));
+      socket.once('connect', connected);
+      socket.once('timeout', disconnected);
+      // A destroyed socket can still emit an error before close.
+      socket.on('error', failed);
+      socket.once('close', () => {
+        socket.removeListener('error', failed);
+        disconnected();
       });
-      socket.on('timeout', function() {
-        socket.destroy();
-        resolve(false);
-      });
-      socket.on('error', function() {
-        socket.destroy();
-        resolve(false);
-      });
+      try {
+        socket.setTimeout(timeout);
+      } catch(error) {
+        reject(error);
+        disconnected();
+      }
     });
   }
 
@@ -129,16 +160,29 @@ class PRDC_JSLAB_LIB_NETWORKING {
    * Executes a ping command to check if an IP address is reachable.
    * @param {string} host - The IP address or hostname to ping.
    * @param {number} timeout - The timeout in milliseconds for the ping command.
+   * @returns {Promise<boolean>} Whether a reply was received before workspace cleanup.
    */
   async pingAddress(host, timeout) {
-    return new Promise((resolve) => {
-      this.jsl.inter.exec('ping -n 1 -w ' + timeout + ' ' + host, function(error, stdout, stderr) {
-        if(error || stderr) {
-          resolve(false);
-        } else {
-          resolve(stdout.includes('Reply from'));
-        }
-      });
+    const { execution, env } = this.jsl.inter;
+    const signal = execution?.signal();
+    if(signal?.aborted) return false;
+    const NativePromise = this.jsl._Promise || Promise;
+    return new NativePromise((resolve, reject) => {
+      const finish = result => {
+        signal?.removeEventListener('abort', canceled);
+        resolve(result);
+      };
+      const canceled = () => finish(false);
+      signal?.addEventListener('abort', canceled, { once: true });
+      try {
+        const child = env._execFile('ping.exe', ['-n', '1', '-w', String(timeout), String(host)], (error, stdout, stderr) => {
+          finish(!error && !stderr && this._hasIcmpEchoReply(stdout));
+        });
+        if(child === false) finish(false);
+      } catch(error) {
+        signal?.removeEventListener('abort', canceled);
+        reject(error);
+      }
     });
   }
 
@@ -146,14 +190,25 @@ class PRDC_JSLAB_LIB_NETWORKING {
    * Executes a ping command synchronized to check if an IP address is reachable.
    * @param {string} host - The IP address or hostname to ping.
    * @param {number} timeout - The timeout in milliseconds for the ping command.
+   * @returns {boolean} Whether the host sent an echo reply.
    */
   pingAddressSync(host, timeout) {
     try {
-      var stdout = this.jsl.inter.execSync('ping -n 1 -w ' + timeout + ' ' + host);
-      return stdout.includes('Reply from');
+      const result = this.jsl.inter.env.spawnSync('ping.exe', ['-n', '1', '-w', String(timeout), String(host)],
+        { windowsHide: true });
+      return result.status === 0 && this._hasIcmpEchoReply(result.stdout);
     } catch{
       return false;
     }
+  }
+
+  /**
+   * Identifies echo replies by the round-trip time on the Windows ping reply line.
+   * @param {string|Buffer} output Standard output from ping.exe.
+   * @returns {boolean} Whether the output contains an echo reply.
+   */
+  _hasIcmpEchoReply(output) {
+    return /^Reply from .+:[^\r\n]*\btime[=<]\d+ms\b/im.test(output);
   }
 
   /**
@@ -161,21 +216,26 @@ class PRDC_JSLAB_LIB_NETWORKING {
    * @param {number} port - The starting port number to check.
    * @param {number} min_port - The minimum port number in the range.
    * @param {number} max_port - The maximum port number in the range.
+   * @returns {Promise<number|false>} First confirmed unused port, or false when no port can be confirmed.
    */
   async findFirstUnusedPort(port, min_port, max_port) {
-    let currentPort = port;
-
-    while(true) {
-      const inUse = await this.jsl.inter.env.tcpPortUsed.check(port);
-      if(!inUse) {
-        return currentPort;
-      }
-
-      currentPort++;
-      if(currentPort > max_port) {
-        currentPort = min_port;
-      }
+    if(!Number.isInteger(min_port) || !Number.isInteger(max_port) ||
+        min_port < 1 || min_port > max_port || max_port > 65535) {
+      return false;
     }
+    const count = max_port - min_port + 1;
+    const start = Number.isInteger(port) && port >= min_port && port <= max_port ? port : min_port;
+    const signal = this.jsl.inter.execution?.signal();
+    for(let offset = 0; offset < count; offset++) {
+      if(signal?.aborted) return false;
+      const candidate = min_port + (start - min_port + offset) % count;
+      const result = await this._probeTCP('127.0.0.1', candidate, 1000);
+      if(result.canceled || signal?.aborted) return false;
+      if(result.error?.code === 'ECONNREFUSED') return candidate;
+      if(result.error) throw result.error;
+      if(!result.connected) return false;
+    }
+    return false;
   }
 
   /**
@@ -209,6 +269,7 @@ class PRDC_JSLAB_LIB_NETWORKING {
    * @param {string} host - The hostname or IP address.
    * @param {number} port - The port number.
    * @param {function} onConnectCallback - A callback function that is called when the connection is successfully established.
+   * @param {...*} args
    * @returns {PRDC_JSLAB_TCP_SERVER} An instance of the TCP server.
    */
   tcpServer(...args) {

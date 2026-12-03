@@ -29,6 +29,107 @@ webTest(tests, 'web managed window minimizes, restores from taskbar, maximizes a
   t.eq(manager.windows.has(win.id), false);
 });
 
+webTest(tests, 'web managed window close settles readiness before the iframe loads', async function() {
+  const manager = GUI.app.window_manager;
+  const id = 'gui-window-close-during-load';
+  const win = manager.createWindow({ id, srcdoc: '<p>Closing before load</p>' });
+  try {
+    GUI.eq(manager.close(id), true);
+    const settled = await Promise.race([win.ready, new Promise(resolve => setTimeout(resolve, 0, 'pending'))]);
+    GUI.eq(settled, null, 'closed frame readiness');
+    GUI.eq(win.element.isConnected, false);
+    const replacement = manager.createWindow({ id, srcdoc: '<p>Replacement</p>' });
+    const context = await replacement.ready;
+    GUI.eq(context.document.querySelector('p').textContent, 'Replacement');
+  } finally {
+    manager.close(id);
+  }
+});
+
+webTest(tests, 'a vetoed browser script window close preserves its later close notification', async function() {
+  const { app } = GUI;
+  const manager = app.window_manager;
+  const id = 'vetoed-script-close';
+  let notifications = 0;
+  const win = manager.createWindow({ id, srcdoc: '<p>Window</p>', onClose: () => { notifications++; } });
+  const context = await win.ready;
+  try {
+    context.__JSLAB_WEB_BEFORE_CLOSE__ = () => false;
+    GUI.eq(app.windows.closeManagedWindow(id, { notifySandbox: false }), false);
+    GUI.eq(manager.windows.has(id), true);
+    GUI.eq(notifications, 0);
+    delete context.__JSLAB_WEB_BEFORE_CLOSE__;
+    GUI.eq(manager.close(id), true);
+    GUI.eq(notifications, 1);
+  } finally {
+    if(manager.windows.has(id)) {
+      delete context.__JSLAB_WEB_BEFORE_CLOSE__;
+      manager.close(id);
+    }
+  }
+});
+
+webTest(tests, 'web managed window keeps its iframe alive for pending renderer cleanup', async function() {
+  const manager = GUI.app.window_manager;
+  const id = 'delayed-frame-close';
+  const win = manager.createWindow({ id, srcdoc: '<p>Closing frame</p>' });
+  let finish;
+  let calls = 0, reads = 0;
+  const gate = {
+    get then() {
+      GUI.eq(++reads, 1);
+      return resolve => { finish = resolve; };
+    }
+  };
+  await GUI.wait(() => win.iframe.contentDocument?.querySelector('p'));
+  win.iframe.contentWindow.__JSLAB_RENDERER_CLOSE__ = () => {
+    calls++;
+    GUI.eq(manager.close(id), false);
+    return gate;
+  };
+  try {
+    GUI.eq(manager.close(id), true);
+    GUI.eq(manager.windows.has(id), false);
+    GUI.eq(win.element.isConnected, true);
+    GUI.eq(win.element.classList.contains('hidden'), true);
+    GUI.eq(calls, 1);
+    GUI.eq(reads, 1);
+    const replacement = manager.createWindow({ id, srcdoc: '<p>Replacement frame</p>' });
+    await GUI.wait(() => typeof finish === 'function', 'renderer cleanup started');
+    GUI.eq(win.element.isConnected, true);
+    finish();
+    await GUI.wait(() => !win.element.isConnected, 'old iframe removed');
+    GUI.eq(manager.windows.get(id), replacement);
+    GUI.eq(replacement.element.isConnected, true);
+  } finally {
+    finish?.();
+    manager.close(id);
+  }
+});
+
+webTest(tests, 'web managed window times out stalled cleanup and ignores a retired rejection', async function() {
+  const manager = GUI.app.window_manager;
+  const id = 'stalled-frame-close';
+  const win = manager.createWindow({ id, srcdoc: '<p>Closing frame</p>' });
+  await GUI.wait(() => win.iframe.contentDocument?.querySelector('p'));
+  let reject;
+  win.iframe.contentWindow.__JSLAB_RENDERER_CLOSE__ = () => new Promise((_resolve, fail) => { reject = fail; });
+  const originalError = console.error;
+  const errors = [];
+  console.error = error => errors.push(error?.message);
+  try {
+    GUI.eq(manager.close(id), true);
+    GUI.eq(win.element.isConnected, true);
+    await GUI.wait(() => !win.element.isConnected, 'cleanup timeout removed the iframe');
+    reject(Error('retired frame cleanup failed'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    GUI.eq(errors.includes('retired frame cleanup failed'), false);
+  } finally {
+    console.error = originalError;
+    manager.close(id);
+  }
+});
+
 webTest(tests, 'web managed window drag, all resize handles and cancellation clean up interactions', async function() {
   var t = GUI, manager = t.app.window_manager;
   var win = manager.createWindow({ id: 'gui-drag-test', title: 'Drag test', width: 500, height: 400 });
@@ -83,6 +184,19 @@ webTest(tests, 'web Command Window panel fills the space below its title', funct
 });
 
 if(globalThis.gui_browser) {
+  webTest(tests, 'Closing a managed preview releases its nested renderer while attached', async function() {
+    const { app } = GUI;
+    const id = 'gui-nested-renderer';
+    const win = app.window_manager.createWindow({ id, srcdoc: '<iframe srcdoc="<p>Preview</p>"></iframe>' });
+    const view = await win.ready;
+    const child = view.document.querySelector('iframe');
+    await GUI.wait(() => child.contentDocument?.querySelector('p'));
+    const releases = [];
+    child.contentWindow.__JSLAB_RENDERER_CLOSE__ = () => releases.push(child.isConnected && win.iframe.isConnected);
+    GUI.eq(app.window_manager.close(id), true);
+    GUI.eq(JSON.stringify(releases), '[true]');
+  });
+
   tests.add('Closing a script window after its sandbox worker stops produces no unhandled rejection', async function(assert) {
     const errors = gui_browser.errors.length;
     const state = await gui_browser.evaluate(async () => {

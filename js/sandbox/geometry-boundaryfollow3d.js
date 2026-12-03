@@ -973,7 +973,7 @@ class PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_3D extends PRDC_JSLAB_GEOMETRY_BOUNDAR
    */
   trace(dx, dy, dz) {
     this.resetLogs();
-    if(!(dx > 0) || !(dy > 0) || !(dz > 0)) {
+    if(![dx, dy, dz].every(step => Number.isFinite(step) && step > 0)) {
       throw new Error(this.jsl.inter.lang.string(283));
     }
 

@@ -15,6 +15,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_CONTROL_TEST_HELPER {
    * @param {*} start Start.
    * @param {*} end End.
    * @param {number} count Count.
+   * @returns {*}
    */
   static linspace(start, end, count) {
     if(count <= 1) {
@@ -31,6 +32,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_CONTROL_TEST_HELPER {
   /**
    * Creates control harness.
    * @param {*} [inter_overrides] Inter overrides.
+   * @returns {Object}
    */
   static createControlHarness(inter_overrides = {}) {
     var inter = {
@@ -103,6 +105,11 @@ tests.add('lsim computes discrete and continuous responses with native WASM', as
   assert.deepEqual(sys.den, [2, -1]);
   const continuous = harness.control.lsim(harness.control.ss(-1, 1, 1, 0), u, t);
   continuous.y.forEach((value, i) => assert.ok(Math.abs(value - (1 - Math.exp(-t[i]))) < 1e-12));
+  const model = harness.control.ss(-1, 1, 1, 0);
+  for(const invalid_interval of [0, NaN]) {
+    assert.throws(() => harness.control.lsim(model, u, t, invalid_interval), /positive sample interval/);
+  }
+  assert.throws(() => harness.control.lsim(model, u, []), /one sample per time point/);
   const discrete = harness.control.c2d(harness.control.ss(-1, 1, 1, 0), 1);
   assert.ok(Math.abs(discrete.A[0][0] - Math.exp(-1)) < 1e-12);
   assert.ok(Math.abs(discrete.B[0][0] - (1 - Math.exp(-1))) < 1e-12);
@@ -113,6 +120,83 @@ tests.add('lsim computes discrete and continuous responses with native WASM', as
   } };
   harness.control.stepplot(sys, 3);
   assert.deepEqual(traces[0].y, response.y);
+}, { tags: ['unit', 'control'] });
+
+tests.add('lsimplot reads each input sample once and plots each output channel', async function(assert) {
+  const { control, jsl } = PRDC_JSLAB_SANDBOX_TESTS_CONTROL_TEST_HELPER.createControlHarness();
+  const factory = require('../../../build/wasm/native/native_module.js');
+  jsl.inter.env = { native_module: createNativeModule(await factory()) };
+  let traces, reads = 0;
+  const figure = { xlabel() {}, ylabel() {} };
+  jsl.inter.figures = { plot: data => { traces = data; return figure; } };
+  const model = control.ss(0.5, [1, 2], [[1], [2]], [[0, 1], [1, 0]], 1);
+  const first = [3, 4];
+  Object.defineProperty(first, '1', { get() { reads++; return 4; } });
+  const time = new Float64Array([0, 1]);
+
+  assert.equal(control.lsimplot(model, [first, new Float64Array([5, 6])], time), figure);
+  assert.deepEqual(traces.map(trace => trace.y), [[4, 17], [3, 27]]);
+  assert.equal(traces[0].x, time);
+  assert.equal(traces[1].x, time);
+  assert.equal(reads, 1);
+}, { tags: ['unit', 'control'] });
+
+tests.add('lsim reads input samples once even when it generates time values', async function(assert) {
+  const { control, jsl } = PRDC_JSLAB_SANDBOX_TESTS_CONTROL_TEST_HELPER.createControlHarness();
+  const factory = require('../../../build/wasm/native/native_module.js');
+  jsl.inter.env = { native_module: createNativeModule(await factory()) };
+  let reads = 0;
+  const input = [1, 1, 1];
+  Object.defineProperty(input, '0', { get() { reads++; return 1; } });
+  const response = control.lsim(control.tf([1], [1, -0.5], 1), input);
+  assert.deepEqual(response.y, [0, 1, 1.5]);
+  assert.equal(reads, 1);
+});
+
+tests.add('sampled responses accept typed time grids for continuous and discrete models', async function(assert) {
+  const { control, jsl } = PRDC_JSLAB_SANDBOX_TESTS_CONTROL_TEST_HELPER.createControlHarness();
+  const factory = require('../../../build/wasm/native/native_module.js');
+  jsl.inter.env = { native_module: createNativeModule(await factory()) };
+  const time = [0, 0.25, 0.5];
+  const typed = new Float64Array(time);
+  const continuous = control.ss(-2, 1, 1, 0);
+  const discrete = control.ss(0.5, 1, 1, 1, 0.25);
+  const multi_input = control.ss(-2, [1, 2], 1, 0);
+  assert.deepEqual(control.step(continuous, typed).y, control.step(continuous, time).y);
+  assert.deepEqual(control.impulse(discrete, typed).y, control.impulse(discrete, time).y);
+  assert.deepEqual(control.initial(multi_input, [2], typed).y, control.initial(multi_input, [2], time).y);
+});
+
+tests.add('rounded absolute timestamps keep a uniform simulation and estimation grid', async function(assert) {
+  const { control, jsl } = PRDC_JSLAB_SANDBOX_TESTS_CONTROL_TEST_HELPER.createControlHarness();
+  const factory = require('../../../build/wasm/native/native_module.js');
+  jsl.inter.env = { native_module: createNativeModule(await factory()) };
+  const plant = control.tf([1], [1, 2]);
+  const time = Array.from({ length: 101 }, (_, i) => i / 100);
+  const absolute = time.map(value => 1700000000 + value);
+  const input = time.map(() => 1);
+  const expected = control.lsim(plant, input, time).y;
+  const translated = control.lsim(plant, input, absolute).y;
+  translated.forEach((value, i) => assert.approx(value, expected[i], 1e-10));
+  const fit = control.tfest(absolute, input, expected, 1, 0);
+  assert.approx(fit.sys.den[1], 2, 1e-5);
+  absolute[50] += 0.002;
+  assert.throws(() => control.lsim(plant, input, absolute), /uniform grid/);
+  assert.throws(() => control.tfest(absolute, input, expected, 1, 0), /uniform samples/);
+});
+
+tests.add('discrete response methods use unit-spaced samples when Ts is unspecified', async function(assert) {
+  const { control, jsl } = PRDC_JSLAB_SANDBOX_TESTS_CONTROL_TEST_HELPER.createControlHarness();
+  const factory = require('../../../build/wasm/native/native_module.js');
+  jsl.inter.env = { native_module: createNativeModule(await factory()) };
+  const unspecified = control.ss(0.5, 1, 1, 1, -1);
+  const unit = control.ss(0.5, 1, 1, 1, 1);
+  const input = [1, 0, 2];
+  assert.deepEqual(control.lsim(unspecified, input), control.lsim(unit, input));
+  assert.deepEqual(control.step(unspecified, 2), control.step(unit, 2));
+  assert.deepEqual(control.initial(unspecified, [2], 2), control.initial(unit, [2], 2));
+  assert.deepEqual(control.impulse(unspecified, 2), control.impulse(unit, 2));
+  assert.equal(unspecified.Ts, -1);
 }, { tags: ['unit', 'control'] });
 
 tests.add('step builds default unit input/time vectors and delegates to lsim', function(assert) {
@@ -248,6 +332,21 @@ tests.add('basic analysis and responses handle continuous and discrete models', 
   assert.equal(control.isobsv(diagonal, C), false);
 }, { tags: ['unit', 'control'] });
 
+tests.add('discrete PID accumulates error and uses the chosen derivative filter', async function(assert) {
+  const { control, jsl } = PRDC_JSLAB_SANDBOX_TESTS_CONTROL_TEST_HELPER.createControlHarness();
+  const factory = require('../../../build/wasm/native/native_module.js');
+  jsl.inter.env = { native_module: createNativeModule(await factory()) };
+  const dt = 0.25;
+  const pi = control.pid(2, 3, 0, 0, dt);
+  assert.deepEqual(control.pole(pi), [1]);
+  assert.deepEqual(control.step(pi, 0.5).y, [2.75, 3.5, 4.25]);
+  const pd = control.pid(2, 0, 0.5, 0, dt);
+  assert.deepEqual(control.lsim(pd, [0, 1, 1, 0]).y, [0, 4, 2, -2]);
+  const filtered = control.pid(2, 3, 0.5, 0.25, dt);
+  assert.deepEqual(control.step(filtered, 0.5).y, [3.75, 4, 4.5]);
+  assert.deepEqual(control.pid(2, 3, 0, 0, -1).num, control.pid(2, 3, 0, 0, 1).num);
+});
+
 tests.add('loop design computes margins, root locus, and PID coefficients', async function(assert) {
   const { control, jsl } = PRDC_JSLAB_SANDBOX_TESTS_CONTROL_TEST_HELPER.createControlHarness();
   const factory = require('../../../build/wasm/native/native_module.js');
@@ -264,7 +363,7 @@ tests.add('loop design computes margins, root locus, and PID coefficients', asyn
   assert.equal(absent.pm, 180);
   assert.ok(Number.isNaN(absent.wcg) && Number.isNaN(absent.wcp));
   assert.deepEqual(control.pid(2, 3), control.tf([2, 3], [1, 0]));
-  assert.deepEqual(control.pid(2, 3, 4, 0.25, 0.1), control.tf([4.5, 2.75, 3], [0.25, 1, 0], 0.1));
+  assert.deepEqual(control.pid(2, 3, 4, 0.25), control.tf([4.5, 2.75, 3], [0.25, 1, 0]));
   const first_order = control.tf([1], [1, 2]);
   assert.deepEqual(control.rlocus(first_order, [2, 0, 1]), { k: [2, 0, 1], r: [[-4, -2, -3]] });
   jsl.inter.figures = { plot: traces => ({ traces, xlabel() {}, ylabel() {}, axis() {} }) };

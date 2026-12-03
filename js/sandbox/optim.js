@@ -46,6 +46,9 @@ class PRDC_JSLAB_LIB_OPTIM {
       parameterTolerance
     } = options;
 
+    if(!Number.isSafeInteger(maxIterations) || maxIterations < 0) {
+      throw new RangeError('maxIterations must be a nonnegative safe integer.');
+    }
     let convergence = false;
     let x = x0.slice(); // Create a copy of the initial guess
     let currentAlpha = alpha; // Current step size scaling factor
@@ -68,9 +71,10 @@ class PRDC_JSLAB_LIB_OPTIM {
         const idx = indices[i];
 
         // Estimate the derivative (gradient) using finite differences
-        x[idx] += stepSize;
+        const parameter = x[idx];
+        x[idx] = parameter + stepSize;
         const fxi = fnc(x);
-        x[idx] -= stepSize;
+        x[idx] = parameter;
         dx = (fxi - fx) / stepSize;
 
         // Check convergence based on the derivative
@@ -125,6 +129,7 @@ class PRDC_JSLAB_LIB_OPTIM {
    * @param {number} [parameters.sigma=0.5] - Reduction coefficient.
    * @param {Array<Object>} [parameters.history] - Optional array to store the history of simplex states for analysis.
    *
+   * @param {...*} args
    * @returns {{ fx: number, x: number[] }} An object containing:
    * - `fx`: The minimum function value found.
    * - `x`: The parameters corresponding to the minimum function value.
@@ -141,6 +146,7 @@ class PRDC_JSLAB_LIB_OPTIM {
    * @param {number} [params.maxIterations=initial.length * 20] - Maximum number of iterations to perform.
    * @param {Array<Object>} [params.history] - Optional array to store the history of optimization steps for analysis.
    *
+   * @param {...*} args
    * @returns {{ fx: number, x: number[], fxprime: number[] }} An object containing:
    * - `fx`: The minimum function value found.
    * - `x`: The parameters corresponding to the minimum function value.
@@ -159,6 +165,7 @@ class PRDC_JSLAB_LIB_OPTIM {
    * @param {number} [params.learnRate=0.001] - Learning rate or step size for each iteration.
    * @param {Array<Object>} [params.history] - Optional array to store the history of optimization steps for analysis.
    *
+   * @param {...*} args
    * @returns {{ fx: number, x: number[], fxprime: number[] }} An object containing:
    * - `fx`: The minimum function value found.
    * - `x`: The parameters corresponding to the minimum function value.
@@ -178,6 +185,7 @@ class PRDC_JSLAB_LIB_OPTIM {
    * @param {number} [params.c1=1e-3] - Parameter for the Armijo condition in Wolfe Line Search.
    * @param {number} [params.c2=0.1] - Parameter for the curvature condition in Wolfe Line Search.
    * @param {Array<Object>} [params.history] - Optional array to store the history of optimization steps for analysis, including line search details.
+   * @param {...*} args
    * @returns {{ fx: number, x: number[], fxprime: number[] }} An object containing:
    * - `fx`: The minimum function value found.
    * - `x`: The parameters corresponding to the minimum function value.
@@ -195,6 +203,7 @@ class PRDC_JSLAB_LIB_OPTIM {
    * @param {Object} [parameters] - Optional parameters to control the root-finding process.
    * @param {number} [parameters.maxIterations=100] - Maximum number of iterations to perform.
    * @param {number} [parameters.tolerance=1e-10] - Tolerance for convergence. The method stops when the interval width is below this value.
+   * @param {...*} args
    * @returns {number} The root found within the interval [a, b].
    */
   optimBisect(...args) {
@@ -217,6 +226,7 @@ class PRDC_JSLAB_LIB_OPTIM {
    * @param {number} [parameters.sigma=0.5] - Reduction coefficient.
    * @param {Array<Object>} [parameters.history] - Optional array to store the history of simplex states for analysis.
    *
+   * @param {...*} args
    * @returns {{ fx: number, x: number[] }} An object containing:
    * - `fx`: The minimum function value found.
    * - `x`: The parameters corresponding to the minimum function value.
@@ -230,12 +240,16 @@ class PRDC_JSLAB_LIB_OPTIM {
    * @param {function} func - The function to minimize. Should accept a single number and return a number.
    * @param {number} a - The lower bound of the interval.
    * @param {number} b - The upper bound of the interval.
-   * @param {number} [tol=1e-5] - The tolerance for convergence (optional).
-   * @returns {{ fx: number, x: number[]}} An object containing:
+   * @param {number} [tol=1e-5] - Absolute tolerance in the units of the search interval.
+   * @returns {{ fx: number, x: number}} An object containing:
    * - `fx`: The minimum function value found.
    * - `x`: The x-value where the function attains its minimum within [a, b].
    */
   fminbnd(func, a, b, tol = 1e-5) {
+    if(!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(b - a) ||
+        a > b || !Number.isFinite(tol) || tol <= 0) {
+      throw new RangeError(this.jsl.inter.lang.string(788));
+    }
     const eps = 1e-10;  // A small value to prevent division by zero or to avoid precision issues.
     const golden_ratio = (3 - Math.sqrt(5)) / 2;
 
@@ -250,8 +264,8 @@ class PRDC_JSLAB_LIB_OPTIM {
     let e = 0;
 
     while(Math.abs(b - a) > tol) {
-      const m = 0.5 * (a + b);
-      const tol1 = tol * Math.abs(x) + eps;
+      const m = a + 0.5 * (b - a);
+      const tol1 = Math.max(tol / 4, Number.EPSILON * Math.abs(x));
       const tol2 = 2 * tol1;
 
       // Check for convergence
@@ -284,11 +298,12 @@ class PRDC_JSLAB_LIB_OPTIM {
         } else {
           u = x - golden_ratio * (x - a);
         }
-        e = d;
-      } else {
-        e = d;
       }
-
+      if(u === x || u <= a || u >= b) {
+        break;
+      }
+      e = d;
+      d = u - x;
       const fu = func(u);
 
       // Update a, b, v, w, x
@@ -329,6 +344,8 @@ class PRDC_JSLAB_LIB_OPTIM {
    * Creates an instance of PRDC_JSLAB_LIB_OPTIM_RCMIGA.
    * @param {Object} problem - The optimization problem definition.
    * @param {Object} opts - Configuration options for the algorithm.
+   * @param {...*} args
+   * @returns {PRDC_JSLAB_OPTIM_RCMIGA}
    */
   rcmiga(...args) {
     return new PRDC_JSLAB_OPTIM_RCMIGA(this.jsl, ...args);

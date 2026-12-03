@@ -15,6 +15,22 @@ if(!globalThis.__JSLAB_GUI_COMPONENT__) {
   return;
 }
 
+guiTest(tests, 'main', 'sandbox reset clears globals and the retired debugger scope from Workspace', [], function(assert, f, c) {
+  c.workspace.setWorkspace([['oldGlobal', 'number', '1']]);
+  c.debugger.global_workspace = c.workspace.data;
+  c.debug_paused = true;
+  c.debugger.state = { state: 'paused', frames: [] };
+  c.workspace.setWorkspace([['oldLocal', 'number', '2']]);
+  c.onSandboxReset();
+  assert.equal(f.document.querySelectorAll('#workspace .row').length, 0);
+  assert.deepEqual(c.workspace.data, []);
+  assert.equal(c.debugger.global_workspace, null);
+  assert.equal(c.debugger.state.state, 'idle');
+  assert.equal(c.debug_paused, false);
+  c.workspace.setWorkspace([['newGlobal', 'number', '3']]);
+  assert.equal(f.query('#workspace .row').getAttribute('variable'), 'newGlobal');
+});
+
 guiTest(tests, 'main', 'workspace search filters names, types and values and Escape restores rows', ['#workspace-search'], function(assert, f, c) {
   c.workspace.setWorkspace([['alpha', 'number', '42'], ['beta', 'string', 'sample']]);
   f.input('#workspace-search', '  ALPHA  ');
@@ -27,6 +43,85 @@ guiTest(tests, 'main', 'workspace search filters names, types and values and Esc
   f.key('#workspace-search', 'Escape');
   assert.equal(f.document.querySelectorAll('#workspace .row').length, 2);
   assert.equal(f.query('#workspace-search').value, '');
+});
+
+guiTest(tests, 'main', 'workspace snapshots reuse rows across edits, reordering and removal', [], function(assert, f, c) {
+  const first = [['alpha', 'number', 'Number'], ['beta', 'boolean', 'Boolean'], ['old', 'object', 'Object']];
+  c.workspace.setWorkspace(first);
+  const alpha = f.query('#workspace .row[variable="alpha"]');
+  const beta = f.query('#workspace .row[variable="beta"]');
+  const name = alpha.children[0].firstChild;
+  c.workspace.setWorkspace(first.map(row => row.slice()));
+  assert.equal(f.query('#workspace .row'), alpha);
+  c.workspace.setWorkspace([['beta', 'boolean', 'Boolean'], ['alpha', 'string', 'String'], ['newValue', 'number', 'Number']]);
+  const rows = [...f.document.querySelectorAll('#workspace .row')];
+  assert.deepEqual(rows.map(row => row.getAttribute('variable')), ['beta', 'alpha', 'newValue']);
+  assert.equal(rows[0], beta);
+  assert.equal(rows[1], alpha);
+  assert.equal(alpha.children[0].firstChild, name);
+  assert.equal(alpha.children[2].textContent, 'String');
+  f.input('#workspace-search', 'String');
+  assert.equal(f.query('#workspace .row'), alpha);
+  assert.equal(f.document.querySelectorAll('#workspace .row').length, 1);
+  f.key('#workspace-search', 'Escape');
+  assert.equal(f.query('#workspace .row[variable="alpha"]'), alpha);
+});
+
+guiTest(tests, 'main', 'workspace metadata updates do not read cells from unaffected rows', [], function(assert, f, c) {
+  const data = Array.from({ length: 200 }, (_, index) => ['sample' + index, 'number', 'Number']);
+  c.workspace.setWorkspace(data);
+  const table = f.query('#workspace .table');
+  const unchanged = table.firstElementChild;
+  const cells = unchanged.children;
+  let reads = 0;
+  Object.defineProperty(unchanged, 'children', {
+    configurable: true,
+    get() {
+      reads++;
+      return cells;
+    }
+  });
+  try {
+    const next = data.slice();
+    next[199] = ['sample199', 'string', 'String'];
+    c.workspace.setWorkspace(next);
+    assert.equal(table.lastElementChild.children[1].textContent, 'string');
+    assert.equal(table.lastElementChild.children[2].textContent, 'String');
+    assert.equal(reads, 0);
+  } finally {
+    delete unchanged.children;
+  }
+});
+
+guiTest(tests, 'main', 'workspace deletion only removes the obsolete row', [], function(assert, f, c) {
+  const data = Array.from({ length: 50 }, (_, index) => ['sample' + index, 'number', 'Number']);
+  c.workspace.setWorkspace(data);
+  const table = f.query('#workspace .table');
+  const first = table.firstElementChild;
+  const second = first.nextElementSibling;
+  const observer = new f.window.MutationObserver(() => {});
+  observer.observe(table, { childList: true });
+  try {
+    c.workspace.setWorkspace(data.slice(1));
+    const mutations = observer.takeRecords();
+    assert.equal(mutations.length, 1);
+    assert.equal(mutations[0].removedNodes[0], first);
+    assert.equal(mutations[0].addedNodes.length, 0);
+    assert.equal(table.firstElementChild, second);
+  } finally {
+    observer.disconnect();
+  }
+});
+
+guiTest(tests, 'main', 'workspace refresh keeps the context menu for a visible variable', [], function(assert, f, c) {
+  c.workspace.setWorkspace([['alpha', 'number', 'Number'], ['beta', 'number', 'Number']]);
+  f.mouse(f.query('#workspace .row[variable="beta"]'), 'contextmenu', 10, 10);
+  c.workspace.setWorkspace([['alpha', 'string', 'String'], ['beta', 'number', 'Number']]);
+  assert.equal(f.visible('#workspace-context-menu'), true);
+  assert.equal(c.workspace.context_variable, 'beta');
+  f.input('#workspace-search', 'alpha');
+  assert.equal(f.visible('#workspace-context-menu'), false);
+  assert.equal(c.workspace.context_variable, undefined);
 });
 
 guiTest(tests, 'main', 'workspace single click fills input and double click evaluates the variable', [], function(assert, f, c) {
@@ -67,19 +162,14 @@ guiTest(tests, 'main', 'command output renders remote object previews without JS
   assert.equal(toggle.textContent, '');
   assert.equal(f.window.getComputedStyle(toggle).width, '12px');
 });
-guiTest(tests, 'main', 'console live expressions and editor-style find controls update their views',
-  ['.jslab-live-expression-add', '.jslab-console-tools', '.console-filter'], async function(assert, f, c) {
+guiTest(tests, 'main', 'console editor-style find controls update their views',
+  ['.jslab-console-tools', '.console-filter'], async function(assert, f, c) {
     assert.equal(c.command_window.console_tools.hidden, true);
     f.click('#command-window-options .console-filter');
     assert.equal(c.command_window.console_tools.hidden, false);
     assert.equal(c.command_window.console_filter_input.placeholder, f.window.language.currentString(336));
     assert.equal(c.command_window.console_filter_input.placeholder.includes('<lang'), false);
     assert.equal(f.document.querySelectorAll('.jslab-console-tools select, .jslab-console-tools button').length, 0);
-    c.command_window.code_input.setValue('alpha');
-    f.click('.jslab-live-expression-add');
-    assert.equal(f.document.querySelectorAll('.jslab-live-expression').length, 1);
-    f.input('.jslab-live-expression input', 'beta');
-    assert.equal(c.command_window.live_expressions[0], 'beta');
     c.command_window.message('visible value');
     c.command_window.message('visible value again');
     f.input('.jslab-console-tools input', 'missing value');
@@ -109,8 +199,6 @@ guiTest(tests, 'main', 'console live expressions and editor-style find controls 
     f.click('#command-window-options .console-filter');
     f.document.body.dispatchEvent(new f.window.MouseEvent('mousedown', { bubbles: true }));
     assert.equal(c.command_window.console_tools.hidden, true);
-    f.click('.jslab-live-expression button');
-    assert.equal(f.document.querySelectorAll('.jslab-live-expression').length, 0);
     await f.tick();
   });
 guiTest(tests, 'main', 'console preview clears immediately and ignores a late result', [], async function(assert, f, c) {
@@ -139,6 +227,48 @@ guiTest(tests, 'main', 'console preview clears immediately and ignores a late re
     f.window.ipcRenderer.invoke = original;
   }
 });
+guiTest(tests, 'main', 'console preview keeps only the latest queued expression during a slow request', [], async function(assert, f, c) {
+  const command = c.command_window;
+  const requests = [];
+  const original = f.window.ipcRenderer.invoke;
+  f.window.ipcRenderer.invoke = function(channel, expression) {
+    if(channel !== 'get-console-preview') return original.apply(this, arguments);
+    return new Promise((resolve, reject) => requests.push({ expression, resolve, reject }));
+  };
+  try {
+    for(const expression of ['first', 'middle', 'last']) {
+      command.code_input.setValue(expression);
+      await new Promise(resolve => setTimeout(resolve, 180));
+    }
+    assert.deepEqual(requests.map(request => request.expression), ['first']);
+    requests[0].reject(Error('Unavailable old preview'));
+    await f.tick();
+    assert.deepEqual(requests.map(request => request.expression), ['first', 'last']);
+    requests[1].resolve({ success: true, value: { type: 'number', description: '42' } });
+    await f.tick();
+    assert.equal(command.console_preview.textContent, '42');
+
+    command.code_input.setValue('before reset');
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.equal(requests.length, 3);
+    c.onSandboxReset();
+    requests[2].resolve({ success: true, value: { type: 'number', description: '999' } });
+    await f.tick();
+    assert.equal(command.console_preview.textContent, '');
+
+    f.emit('MainWindow', 'code-evaluating');
+    command.code_input.setValue('typed while evaluating');
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.equal(requests.length, 3);
+    f.emit('MainWindow', 'code-evaluated');
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.equal(requests[3].expression, 'typed while evaluating');
+  } finally {
+    f.window.ipcRenderer.invoke = original;
+    for(const request of requests) request.resolve({ success: false });
+  }
+});
+
 guiTest(tests, 'main', 'welcome quick links match the README destinations and order', [], function(assert, f) {
   var links = Array.from(f.document.querySelectorAll('.welcome-message p:last-child a'));
   var expected = [
@@ -202,6 +332,45 @@ guiTest(tests, 'main', 'remote console values lazily expand page and evaluate ac
   await f.tick();
   assert.ok(f.query('#command-window-messages').textContent.includes('7'));
 });
+guiTest(tests, 'main', 'remote console previews coalesce repeated opens and ignore replies after clear', [], async function(assert, f, c) {
+  const command = c.command_window;
+  let finish, requests = 0;
+  f.window.ipcRenderer.invoke = channel => {
+    if(channel !== 'get-console-properties') return Promise.resolve({ success: false });
+    requests++;
+    return new Promise(resolve => { finish = resolve; });
+  };
+  command.clear();
+  command.highlightAnsMessage([{
+    __jslab_console_value__: true, type: 'object', object_id: 'retired-object', description: 'Retired object'
+  }, true]);
+  const selector = '#command-window-messages .jslab-console-toggle';
+  for(let i = 0; i < 9; i++) f.click(selector);
+  assert.equal(requests, 1);
+  command.clear();
+  command.message('Replacement row');
+  finish({ success: true, properties: [{ name: 'late', value: { type: 'number', description: '431' } }] });
+  await f.tick();
+  assert.ok(command.log[0].html.includes('Replacement row'));
+  assert.ok(!command.log[0].html.includes('431'));
+  assert.ok(!f.query('#command-window-messages').textContent.includes('431'));
+
+  command.highlightAnsMessage([{
+    __jslab_console_value__: true, type: 'object', object_id: 'retry-object', description: 'Retry object'
+  }, true]);
+  f.window.ipcRenderer.invoke = async () => { throw Error('Preview unavailable'); };
+  f.click(selector);
+  await f.tick();
+  assert.equal(f.query('.jslab-console-error').textContent, 'Preview unavailable');
+  f.window.ipcRenderer.invoke = async () => ({ success: true, properties: [
+    { name: 'recovered', value: { type: 'number', description: '42' } }
+  ] });
+  f.click(selector);
+  f.click(selector);
+  await f.tick();
+  assert.equal(f.query('.jslab-console-property-name').textContent, 'recovered');
+});
+
 guiTest(tests, 'main', 'Alt-click recursively expands remote console values without cycling', [], async function(assert, f, c) {
   f.window.ipcRenderer.invoke = async function(channel, request) {
     f.calls.push([channel, request]);
@@ -327,6 +496,43 @@ guiTest(tests, 'main', 'file browser refresh requests the current directory', ['
   f.calls.length = 0;
   f.click('#file-browser-options .refresh');
   assert.equal(sent(assert, f, 'SandboxWindow', 'set-current-path'), c.folder_navigation.current_path);
+});
+guiTest(tests, 'main', 'file browser ignores late directory listings and errors after navigation', [], function(assert, f, c) {
+  const browser = c.file_browser;
+  const fs = c.platform.fs;
+  const requests = [];
+  const readdir = fs.readdir;
+  const report = c.command_window.errorInternal;
+  const errors = [];
+  const file = name => ({ name, isDirectory: () => false });
+  fs.readdir = (_path, _options, complete) => requests.push(complete);
+  c.command_window.errorInternal = error => errors.push(error);
+  try {
+    browser.showFolderContent('/first', undefined, true);
+    browser.showFolderContent('/second', undefined, true);
+    browser.showFolderContent('/current', undefined, true);
+    requests[2](null, [file('current.txt')]);
+    requests[1](new Error('Old directory failed'));
+    requests[0](null, [file('old.txt')]);
+    const lists = browser.file_browser_cont.querySelectorAll(':scope > ul');
+    assert.equal(lists.length, 1);
+    assert.equal(lists[0].getAttribute('path'), '/current');
+    assert.deepEqual(errors, []);
+
+    browser.addFileBrowserItem('/current/folder', { isDirectory: () => true }, lists[0]);
+    const branch = lists[0].lastElementChild;
+    const expand = branch.querySelector('.expend');
+    expand.click();
+    expand.click();
+    requests[3](null, [file('collapsed.txt')]);
+    assert.equal(branch.querySelector('ul'), null);
+    expand.click();
+    requests[4](null, [file('expanded.txt')]);
+    assert.equal(branch.querySelector(':scope > ul > li > span').textContent, 'expanded.txt');
+  } finally {
+    fs.readdir = readdir;
+    c.command_window.errorInternal = report;
+  }
 });
 guiTest(tests, 'main', 'file and folder rows open, expand, collapse and navigate', [], function(assert, f, c) {
   var ul = f.document.createElement('ul');

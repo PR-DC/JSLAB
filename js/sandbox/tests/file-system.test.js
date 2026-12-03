@@ -13,6 +13,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER {
   /**
    * Runs with temp dir.
    * @param {*} fn Fn.
+   * @returns {*}
    */
   static withTempDir(fn) {
     var dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jslab-fs-test-'));
@@ -26,6 +27,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER {
   /**
    * Creates fs harness.
    * @param {*} [overrides] Overrides.
+   * @returns {Object}
    */
   static createFsHarness(overrides = {}) {
     var errors = [];
@@ -49,6 +51,8 @@ class PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER {
       pathJoin: function() {
         return path.join.apply(path, arguments);
       },
+      pathRelative: path.relative,
+      pathIsAbsolute: path.isAbsolute,
       checkDirectory: function(target_path) {
         return fs.existsSync(target_path) && fs.statSync(target_path).isDirectory();
       },
@@ -89,6 +93,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER {
     };
 
     var jsl = {
+      awaitResource: promise => Promise.resolve(promise),
       inter: {
         env: env,
         path: path_api,
@@ -97,9 +102,6 @@ class PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER {
             return 'LANG_' + id;
           }
         }
-      },
-      error: function(message) {
-        errors.push(message);
       }
     };
 
@@ -114,6 +116,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER {
     }
 
     var file_system = new PRDC_JSLAB_LIB_FILE_SYSTEM(jsl);
+    jsl.inter.format = new PRDC_JSLAB_LIB_FORMAT(jsl);
     return { file_system, jsl, env, errors };
   }
 }
@@ -123,6 +126,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { PRDC_JSLAB_LIB_FILE_SYSTEM } = require('../file-system');
+const { PRDC_JSLAB_LIB_FORMAT } = require('../format');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 var tests = new PRDC_JSLAB_TESTS();
 
@@ -179,23 +183,43 @@ tests.add('moveFile copies and removes source when paths differ', function(asser
   });
 }, { tags: ['unit', 'file-system'] });
 
-tests.add('filesInFolder filters by extension and returns joined paths', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER.createFsHarness({
+tests.add('A failed file copy leaves the source untouched and reports failure', function(assert) {
+  const { file_system, jsl } = PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER.createFsHarness({
     env: {
-      readDir: function() {
-        return ['a.txt', 'b.js', 'notes', 'c.js'];
-      },
-      pathJoin: function(folder, file) {
-        return folder + '/' + file;
-      }
+      copyFileSync: () => false,
+      rmSync: () => assert.fail('Removed the source after a failed copy')
     }
   });
+  assert.equal(file_system.copyFile('source', 'destination'), false);
+  assert.equal(file_system.moveFile('source', 'destination'), false);
+  jsl.inter.env.copyFileSync = () => undefined;
+  jsl.inter.env.rmSync = () => false;
+  assert.equal(file_system.moveFile('source', 'destination'), false);
+});
 
-  var js_files = harness.file_system.filesInFolder('root', 'js');
-  var all_files = harness.file_system.filesInFolder('root');
+tests.add('copyFile and moveFile report filesystem exceptions and return false', function(assert) {
+  const { file_system, errors } = PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER.createFsHarness({
+    env: {
+      copyFileSync() { throw Error('File is locked'); },
+      rmSync() { assert.fail('Removed the source after a copy error'); }
+    }
+  });
+  assert.equal(file_system.copyFile('source', 'destination'), false);
+  assert.equal(file_system.moveFile('source', 'destination'), false);
+  assert.deepEqual(errors, ['@copyFile: Error: File is locked', '@moveFile: Error: File is locked']);
+}, { tags: ['unit', 'file-system'] });
 
-  assert.deepEqual(js_files, ['root/b.js', 'root/c.js']);
-  assert.deepEqual(all_files, ['root/a.txt', 'root/b.js', 'root/c.js']);
+tests.add('filesInFolder filters by extension and skips directories with matching names', function(assert) {
+  const helper = PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER;
+  helper.withTempDir(folder => {
+    const { file_system } = helper.createFsHarness();
+    for(const name of ['a.txt', 'b.js', 'notes', 'c.js']) fs.writeFileSync(path.join(folder, name), '');
+    fs.mkdirSync(path.join(folder, 'archive.js'));
+    assert.deepEqual(file_system.filesInFolder(folder, 'js').sort(),
+      ['b.js', 'c.js'].map(name => path.join(folder, name)));
+    assert.deepEqual(file_system.filesInFolder(folder).sort(),
+      ['a.txt', 'b.js', 'c.js'].map(name => path.join(folder, name)));
+  });
 }, { tags: ['unit', 'file-system'] });
 
 tests.add('allFilesInFolder recursively flattens nested filenames', function(assert) {
@@ -210,6 +234,28 @@ tests.add('allFilesInFolder recursively flattens nested filenames', function(ass
     var files = harness.file_system.allFilesInFolder(src).slice().sort();
     assert.deepEqual(files, ['a.txt', 'b.txt', 'c.js']);
   });
+}, { tags: ['unit', 'file-system'] });
+
+tests.add('allFilesInFolder uses one typed listing per directory and preserves traversal order', function(assert) {
+  const root = path.resolve('listing-fixture');
+  const child = path.join(root, 'nested');
+  const names = Array.from({ length: 1000 }, (_, index) => 'sample' + index);
+  const reads = [];
+  const stats = [];
+  const { file_system } = PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER.createFsHarness({ env: {
+    readDir(folder, options) {
+      reads.push(folder);
+      const entries = folder === root ? ['first', 'nested', 'last'] : names;
+      return options?.withFileTypes ? entries.map(name => ({ name, isDirectory: () => name === 'nested' })) : entries;
+    },
+    checkDirectory(file) {
+      stats.push(file);
+      return file === child;
+    }
+  } });
+  assert.deepEqual(file_system.allFilesInFolder(root), ['first', ...names, 'last']);
+  assert.deepEqual(reads, [root, child]);
+  assert.equal(stats.length, 0);
 }, { tags: ['unit', 'file-system'] });
 
 tests.add('copyDir recursively copies nested directory structure', function(assert) {
@@ -227,6 +273,52 @@ tests.add('copyDir recursively copies nested directory structure', function(asse
     assert.equal(fs.readFileSync(path.join(dest, 'nested', 'child.txt'), 'utf8'), 'child');
   });
 }, { tags: ['unit', 'file-system'] });
+
+tests.add('Directory copy refuses descendants before creating them and preserves failure results', function(assert) {
+  const { file_system, jsl, errors } = PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER.createFsHarness({
+    env: {
+      checkDirectory: () => true,
+      makeDirectory: () => assert.fail('Created a directory inside its source'),
+      readDir: () => false
+    }
+  });
+  assert.equal(file_system.copyDir('source', path.join('source', 'nested')), false);
+  assert.ok(errors[0].includes('LANG_789'));
+  assert.equal(file_system.copyDir('source', 'other'), false);
+  assert.equal(file_system.allFilesInFolder('source'), false);
+  jsl.inter.env.checkDirectory = () => false;
+  assert.equal(file_system.copyDir('source', 'other'), false);
+  assert.ok(errors[1].includes('LANG_173'));
+});
+
+tests.add('Archive extraction does not copy over or remove the source archive', function(assert) {
+  let result = { status: 0 };
+  const { file_system, errors } = PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER.createFsHarness({
+    env: {
+      spawnSync(program, args) {
+        assert.equal(program, '7z');
+        assert.deepEqual(args, ['x', '-oarchive folder', '-y', '--', 'archive folder/source.7z']);
+        return result;
+      },
+      copyFileSync: () => assert.fail('Copied the original archive'),
+      rmSync: () => assert.fail('Removed the original archive')
+    }
+  });
+  assert.equal(file_system.copyDir7z('archive folder/source.7z', 'archive folder'), undefined);
+  result = { status: 1 };
+  assert.equal(file_system.copyDir7z('archive folder/source.7z', 'archive folder'), false);
+  assert.ok(errors[0].includes('LANG_790'));
+});
+
+tests.add('CSV reading distinguishes empty files from unreadable files', function(assert) {
+  const { file_system, jsl } = PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER.createFsHarness({
+    env: { readFileSync: () => '\n  \r\n' }
+  });
+  assert.deepEqual(file_system.readcsv('empty.csv'), []);
+  assert.deepEqual(file_system.readcsv('empty.csv', ',', true), []);
+  jsl.inter.env.readFileSync = () => false;
+  assert.equal(file_system.readcsv('missing.csv'), false);
+});
 
 tests.add('readcsv parses both header and non-header content', function(assert) {
   PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER.withTempDir(function(temp_dir) {
@@ -247,6 +339,16 @@ tests.add('readcsv parses both header and non-header content', function(assert) 
       ['Bob', '25']
     ]);
   });
+}, { tags: ['unit', 'file-system'] });
+
+tests.add('readcsv preserves quoted delimiters, doubled quotes and multiline fields', function(assert) {
+  const text = 'name,notes,score\r\nAna,"hills, trails\r\nsaid ""hello""",\r\n';
+  const { file_system } = PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER.createFsHarness({
+    env: { readFileSync: () => text }
+  });
+  const notes = 'hills, trails\r\nsaid "hello"';
+  assert.deepEqual(file_system.readcsv('fixture.csv'), [['name', 'notes', 'score'], ['Ana', notes, '']]);
+  assert.deepEqual(file_system.readcsv('fixture.csv', ',', true), [{ name: 'Ana', notes, score: '' }]);
 }, { tags: ['unit', 'file-system'] });
 
 tests.add('chooseFile returns empty array and reports when user cancels', function(assert) {
@@ -283,19 +385,23 @@ tests.add('chooseFile prefers synchronous dialog when both APIs are available', 
 }, { tags: ['unit', 'file-system'] });
 
 tests.add('chooseFile normalizes async Electron dialog results', async function(assert) {
+  let reads = 0;
   var harness = PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER.createFsHarness({
     env: {
       showOpenDialog: function() {
-        return Promise.resolve({
-          canceled: false,
-          filePaths: ['C:/tmp/a.log', 'C:/tmp/b.log']
-        });
+        return {
+          get then() {
+            if(++reads > 1) throw Error('then read twice');
+            return resolve => resolve({ canceled: false, filePaths: ['C:/tmp/a.log', 'C:/tmp/b.log'] });
+          }
+        };
       },
       showOpenDialogSync: undefined
     }
   });
 
   var out = await harness.file_system.chooseFile({ title: 'Pick a file' });
+  assert.equal(reads, 1);
   assert.deepEqual(out, ['C:/tmp/a.log', 'C:/tmp/b.log']);
 }, { tags: ['unit', 'file-system', 'async'] });
 
@@ -310,6 +416,56 @@ tests.add('chooseFolder merges directory property and returns selected path list
 
   var out = harness.file_system.chooseFolder({ title: 'Pick a folder' });
   assert.deepEqual(out, ['C:/tmp']);
+}, { tags: ['unit', 'file-system'] });
+
+tests.add('Async picker interruption does not publish a late selection', async function(assert) {
+  let resolve_picker, interrupt;
+  const cancellation = new Promise((resolve, reject) => { interrupt = reject; });
+  const picker = new Promise(resolve => { resolve_picker = resolve; });
+  const { file_system, jsl, errors } = PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER.createFsHarness({
+    env: { showOpenDialogSync: undefined, showOpenDialog: () => picker }
+  });
+  jsl.awaitResource = promise => Promise.race([promise, cancellation]);
+  const selection = file_system.chooseFile();
+  interrupt(Error('Execution interrupted'));
+  await assert.rejects(selection, /Execution interrupted/);
+  resolve_picker({ canceled: false, filePaths: ['late.csv'] });
+  await picker;
+  assert.deepEqual(errors, []);
+});
+
+tests.add('workspace clear retires open and save dialogs without publishing late results', async function(assert) {
+  let finish_open, finish_save;
+  const open = new Promise(resolve => { finish_open = resolve; });
+  const save = new Promise((_resolve, reject) => { finish_save = reject; });
+  let synchronous_fallbacks = 0;
+  const { file_system, jsl, errors } = PRDC_JSLAB_SANDBOX_TESTS_FILE_SYSTEM_TEST_HELPER.createFsHarness({
+    env: {
+      showOpenDialogSync: undefined,
+      showOpenDialog: () => open,
+      showSaveDialog: () => save,
+      showSaveDialogSync() { synchronous_fallbacks++; return 'fallback.csv'; }
+    }
+  });
+  const { PRDC_JSLAB_EXECUTION } = require('../jslab-execution');
+  jsl.inter.execution = new PRDC_JSLAB_EXECUTION(jsl);
+  const selecting = file_system.chooseFile();
+  const saving = file_system._chooseSaveTarget({});
+  jsl.inter.execution._abortResources();
+  try {
+    const combined = Promise.all([selecting, saving]);
+    const result = await Promise.race([combined, new Promise(setImmediate)]);
+    assert.deepEqual(result, [[], undefined]);
+  } finally {
+    finish_open({ canceled: false, filePaths: ['late.csv'] });
+    finish_save(Error('Picker closed'));
+    await Promise.allSettled([selecting, saving]);
+  }
+  assert.deepEqual(errors, []);
+  assert.equal(synchronous_fallbacks, 0);
+  jsl.inter.env.showSaveDialog = async () => false;
+  assert.equal(await file_system._chooseSaveTarget({}), 'fallback.csv');
+  assert.equal(synchronous_fallbacks, 1);
 }, { tags: ['unit', 'file-system'] });
 
 exports.MODULE_TESTS = tests;

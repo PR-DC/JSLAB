@@ -29,7 +29,7 @@ class PRDC_JSLAB_MCP_SERVER_HELPER {
     var file = z.string().min(1).describe('Absolute local file path.');
     var cwd = z.string().min(1).optional().describe('Absolute working directory. Persists in the shared workspace.');
     var tools = [
-      ['list_sessions', 'List live JSLAB sessions explicitly shared with --mcp.', {}, true],
+      ['list_sessions', 'List live desktop sessions with MCP sharing enabled.', {}, true],
       ['get_session_status', 'Get session identity, readiness, busy state and active execution ID.', {}, true],
       ['get_runtime_info', 'Read runtime versions, platform, working directory and configured JSLAB modules.',
         { wait_ms: wait }, true],

@@ -12,6 +12,7 @@ class PRDC_JSLAB_DEV_RUN_WEB_GUI_TESTS_HELPER {
 
   /**
    * Runs.
+   * @returns {Promise<void>}
    */
   static async run() {
     var build = cp.spawnSync(process.execPath, [path.join(__dirname, 'build-web.js'), '--gui-test-build'], { cwd: root, encoding: 'utf8', windowsHide: true });
@@ -84,6 +85,7 @@ class PRDC_JSLAB_DEV_RUN_WEB_GUI_TESTS_HELPER {
   /**
    * Releases script windows between scenarios and feature windows between suites.
    * @param {boolean} all Whether the next test belongs to another suite.
+   * @returns {Promise<void>}
    */
   static async closeScenarioWindows(all) {
     await gui_browser.waitFor(() => !jslab_web.main.evaluating && jslab_web.worker_debugger?.state !== 'running',

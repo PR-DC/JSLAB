@@ -6,6 +6,9 @@
  * @version 0.0.1
  */
 
+const { PRDC_JSLAB_PARALLEL } = require('./parallel');
+const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
+
 /**
  * Class for Real Coded Mixed Integer Genetic Algorithm - RCMIGA.
  */
@@ -30,6 +33,8 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
     this.constrained = problem.constrained;
     this.stoped = 0;
 
+    this.opts.UseVectorized = opts.UseVectorized ?? false;
+    this.opts.UseParallel = opts.UseParallel ?? false;
     this.checkInputs();
     if(this.bounded) {
       this.opts.lbm = this.inter.repCol(this.opts.lb, opts.PopulationSize);
@@ -41,8 +46,6 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
     this.opts.b_integer = opts.b_integer ?? 0.35;
     this.opts.p_real = opts.p_real ?? 10;
     this.opts.p_integer = opts.p_integer ?? 4;
-    this.opts.UseVectorized = opts.UseVectorized ?? false;
-    this.opts.UseParallel = opts.UseParallel ?? false;
     this.opts.Display = opts.Display ?? 'iter';
 
     // Inicijalizacija
@@ -59,27 +62,60 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Executes the optimization process.
+   * @param {*} parallel_context
+   * @param {*} parallel_setup_fun
+   * @returns {Promise<void>}
    */
   async run(parallel_context, parallel_setup_fun) {
-    if(this.opts.UseParallel) {
+    if(this._running) throw Error('This RCMIGA instance is already running.');
+    this._running = true;
+    try {
+      if(!this.opts.UseParallel || this.opts.UseVectorized) return await this._run();
       this.parallel_context = parallel_context;
       this.parallel_setup_fun = parallel_setup_fun;
-      this.inter.parallel.terminate();
+      const parallel = new PRDC_JSLAB_PARALLEL(this.jsl);
+      const unregister = this.jsl.addForCleanup(parallel, () => parallel.terminate());
+      try {
+        await this._run(parallel);
+      } finally {
+        unregister();
+        parallel.terminate();
+      }
+    } finally {
+      this._running = false;
     }
+  }
 
+  /**
+   * Advances generations until a stopping criterion is met.
+   * @param {PRDC_JSLAB_PARALLEL} [parallel] Worker pool owned by this run.
+   * @returns {Promise<void>}
+   */
+  async _run(parallel) {
+    const signal = this.inter.execution?.signal();
+    const NativePromise = this.jsl._Promise || Promise;
+    signal?.throwIfAborted();
+    this.state.Generation = 0;
+    this.state.StartTime = this.state.StallTime = this.inter.tic;
+    this.state.StallGenerations = 1;
+    this.stoped = 0;
+    this.l = this.lm = undefined;
     this.initState();
+    signal?.throwIfAborted();
     this.initPopulation();
-    await this.updateState();
+    await this.updateState(parallel);
+    signal?.throwIfAborted();
 
     this.flag = 'iter';
     this.outputFcn();
     this.createPlotFcn();
     this.plotFcn();
+    signal?.throwIfAborted();
 
     // Optimizacija
-    var nvars = this.problem.nvars;
-    var newPopulation = this.inter.zeros(nvars * this.opts.PopulationSize);
-    var stop = 0;
+    const nvars = this.problem.nvars;
+    let stop = this.stoppingCriteria();
+    const newPopulation = stop ? null : this.inter.zeros(nvars * this.opts.PopulationSize);
     while(!stop) {// Petlja za optimizaciju
       // Merenje vremena
       this.state.GenTime = this.inter.tic;
@@ -113,13 +149,17 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
       // Odredjivanje vrednosti funkcije prilagodjenosti i ogranicenja
       this.state.Generation = this.state.Generation + 1;
-      await this.updateState();
+      await this.updateState(parallel);
+      signal?.throwIfAborted();
 
       // Prikaz stanja
       stop = this.stoppingCriteria(); // Kriterijumi zaustavljanja
       this.outputFcn();
       this.plotFcn();
-      await this.inter.waitMSeconds(5);
+      signal?.throwIfAborted();
+      await PRDC_JSLAB_EXECUTION.waitForOperation(this.inter.waitMSeconds(5), signal, NativePromise);
+      signal?.throwIfAborted();
+      if(!stop && this.stoped) stop = 7;
     }
 
     this.solution.generations = this.state.Generation;
@@ -130,7 +170,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
     }
     this.solution.x = this.inter.getSub(this.state.Population,
       this.inter.index(this.inter.range(0, nvars - 1), I, nvars));
-    this.solution.fval = this.problem.fitnessfcn(this.solution.x);
+    this.solution.fval = this._fitness_values[I];
     this.solution.StoppingCriteria = stop;
 
     this.flag = 'done';
@@ -139,6 +179,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Validates the input parameters and options.
+   * @returns {void}
    */
   checkInputs() {
     if(typeof this.problem.nonlconfcn === 'function') {
@@ -154,9 +195,12 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
       if(typeof this.opts.InitalUnboundedRange === 'undefined') {
         this.opts.InitalUnboundedRange = this.inter.createFilledArray(this.problem.nvars, [0, 1]);
       }
-    } else if(this.problem.lb && this.problem.lb.length != this.problem.nvars ||
-    this.problem.ub && this.problem.ub.length != this.problem.nvars) {
-      throw new Error(this.lang.string(272));
+    } else {
+      for(const bounds of [this.opts.lb, this.opts.ub]) {
+        if(!(Array.isArray(bounds) || ArrayBuffer.isView(bounds)) || bounds.length !== this.problem.nvars) {
+          throw new Error(this.lang.string(272));
+        }
+      }
     }
 
     if(this.opts.UseVectorized) {
@@ -174,6 +218,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Creates the initial population.
+   * @returns {*}
    */
   creationFcn() {
     return this.creationMixedUniform();
@@ -181,6 +226,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Selects individuals from the population.
+   * @returns {*}
    */
   selectionFcn() {
     return this.binaryTournamentSelection();
@@ -188,6 +234,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Performs crossover between selected parents.
+   * @returns {*}
    */
   crossoverFcn() {
     return this.laplaceMixedCrossover();
@@ -195,6 +242,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Mutates individuals in the population.
+   * @returns {*}
    */
   mutationFcn() {
     return this.powerMixedMutation();
@@ -202,6 +250,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Initializes the plotting function.
+   * @returns {void}
    */
   createPlotFcn() {
 
@@ -209,6 +258,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Updates the graphical plot with current optimization status.
+   * @returns {void}
    */
   plotFcn() {
     this.displayPlot();
@@ -216,6 +266,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Renders the optimization plot.
+   * @returns {void}
    */
   displayPlot() {
 
@@ -223,6 +274,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Handles button events to stop the optimization process.
+   * @returns {void}
    */
   buttonCallback() {
     this.stoped = 1;
@@ -230,6 +282,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Manages the output display based on configuration.
+   * @returns {void}
    */
   outputFcn() {
     if(['iter', 'final'].includes(this.opts.Display)) {
@@ -239,6 +292,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Displays the current state of optimization.
+   * @returns {void}
    */
   displayOutput() {
     if(this.opts.Display === 'iter') {
@@ -294,6 +348,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Creates the initial population with mixed uniform distribution.
+   * @returns {*}
    */
   creationMixedUniform() {
     var lb = this.opts.lb;
@@ -317,6 +372,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Performs binary tournament selection of parents.
+   * @returns {*}
    */
   binaryTournamentSelection() {
     var parents = this.inter.zeros(this.state.nParents);
@@ -334,6 +390,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Executes Laplace mixed crossover to generate offspring.
+   * @returns {*}
    */
   laplaceMixedCrossover() {
     var N = this.problem.IntCon.length;
@@ -367,6 +424,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Applies power mixed mutation to selected individuals.
+   * @returns {*}
    */
   powerMixedMutation() {
     var N = this.problem.IntCon.length;
@@ -383,8 +441,9 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
     var r = this.inter.arrayRand(this.inter.zeros(nvars), this.inter.ones(nvars), nvars, nMutants, this.rand);
     var s = this.inter.elementWise((a, b) => Math.pow(a, b), s1, p);
 
+    var selected = this.inter.getSub(this.state.parents, sParents);
     var parents = this.inter.getSub(this.state.Population,
-      this.inter.getSub(sParents, this.inter.index(this.inter.range(0, nvars - 1), sParents, nvars)));
+      this.inter.index(this.inter.range(0, nvars - 1), selected, nvars));
     var mutants;
 
     if(!this.bounded) {
@@ -392,7 +451,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
     } else {
       var ubm = this.inter.repCol(this.opts.ub, nMutants);
       var lbm = this.inter.repCol(this.opts.lb, nMutants);
-      var t = this.inter.elementWise((a, b, c) => (a - b) / (c - a), parents, this.opts.lb, this.opts.ub);
+      var t = this.inter.elementWise((a, b, c) => (a - b) / (c - a), parents, lbm, ubm);
       mutants = this.inter.elementWise((a, b, c) => a + b * (a - c), parents, s, lbm);
 
       var I = this.inter.indexOfAll(this.inter.elementWise((a, b) => a < b, t, r), true);
@@ -405,6 +464,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Applies Gaussian mutation to selected individuals.
+   * @returns {void}
    */
   gaussianMutation() {
 
@@ -412,6 +472,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Ensures integer constraints are met for specific variables.
+   * @returns {void}
    */
   integerRestriction() {
     var N = this.problem.IntCon.length;
@@ -432,6 +493,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Checks and enforces variable bounds within the population.
+   * @returns {void}
    */
   checkBounds() {
     this.state.Population = this.inter.elementWise((a, b, c) => this.inter.min([this.inter.max([a, b]), c]),
@@ -489,6 +551,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Initializes the population for the optimization process.
+   * @returns {void}
    */
   initPopulation() {
     this.state.Population = this.creationFcn();
@@ -500,6 +563,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Initializes the internal state of the algorithm.
+   * @returns {void}
    */
   initState() {
     // Merenje vremena
@@ -556,11 +620,16 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Updates the current state of the algorithm based on evaluations.
+   * @param {PRDC_JSLAB_PARALLEL} [parallel] Worker pool for the evaluations.
+   * @returns {Promise<void>}
    */
-  async updateState() {
-    await this.evalFitnessFcn();
+  async updateState(parallel) {
+    const signal = this.inter.execution?.signal();
+    await this.evalFitnessFcn(parallel);
+    signal?.throwIfAborted();
     if(this.constrained) {
-      await this.evalConstraintsFcn();
+      await this.evalConstraintsFcn(parallel);
+      signal?.throwIfAborted();
       this.updatePenalty();
     }
     this.state.Time[this.state.Generation] = this.inter.toc(this.state.GenTime);
@@ -578,6 +647,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Updates penalty values based on constraint violations.
+   * @returns {void}
    */
   updatePenalty() {
     if(this.inter.any(this.state.ConSumVal.map((a) => a == 0))) {
@@ -608,10 +678,15 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Evaluates the fitness function for the current population.
+   * @param {PRDC_JSLAB_PARALLEL} [parallel] Worker pool for the evaluation.
+   * @returns {Promise<void>}
    */
-  async evalFitnessFcn() {
+  async evalFitnessFcn(parallel = this.inter.parallel) {
+    const signal = this.inter.execution?.signal();
     var obj = this;
     var nvars = this.problem.nvars;
+    const elite = this.state.ReproductionCount.elite > 0 && this.state.Generation > 0 ?
+      this.inter.getSub(this._fitness_values, this.selection.current_elite) : [];
 
     var p;
     var n;
@@ -622,7 +697,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
       val = this.problem.fitnessfcn(p);
     } else {
       if(this.opts.UseParallel) {
-        val = await this.inter.parallel.parfor(0, n - 1, 1, this.inter.parallel.getProcessorsNum(),
+        val = await parallel.parfor(0, n - 1, 1, parallel.getProcessorsNum(),
           this.parallel_context, this.parallel_setup_fun, `function(i) {
             var fun = ${obj.problem.fitnessfcn.toString()};
             return fun(getSub(${JSON.stringify(p)}, index(range(0, ${nvars} - 1), i, ${nvars})));
@@ -630,22 +705,25 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
       } else {
         val = this.inter.zeros(n);
         for(var i = 0; i < n; i++) {
+          signal?.throwIfAborted();
           val[i] = this.problem.fitnessfcn(this.inter.getSub(p, this.inter.index(this.inter.range(0, nvars - 1), i, nvars)));
         }
       }
     }
 
-    if(this.state.ReproductionCount.elite > 0 && this.state.Generation > 0) {
-      this.state.FunVal = [...this.inter.getSub(this.state.FunVal, this.selection.current_elite), ...val];
-    } else {
-      this.state.FunVal = val;
-    }
+    signal?.throwIfAborted();
+    // Constraint penalties affect selection, while the solution reports the evaluated fitness.
+    this._fitness_values = [...elite, ...val];
+    this.state.FunVal = this.constrained ? this._fitness_values.slice() : this._fitness_values;
   }
 
   /**
    * Evaluates constraint functions for the current population.
+   * @param {PRDC_JSLAB_PARALLEL} [parallel] Worker pool for the evaluation.
+   * @returns {Promise<void>}
    */
-  async evalConstraintsFcn() {
+  async evalConstraintsFcn(parallel = this.inter.parallel) {
+    const signal = this.inter.execution?.signal();
     var obj = this;
     var nvars = this.problem.nvars;
 
@@ -659,7 +737,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
       val = obj.problem.nonlconfcn(p);
     } else {
       if(this.opts.UseParallel) {
-        val = await this.inter.parallel.parfor(0, n - 1, 1, this.inter.parallel.getProcessorsNum(),
+        val = await parallel.parfor(0, n - 1, 1, parallel.getProcessorsNum(),
           this.parallel_context, this.parallel_setup_fun, `function(i) {
             var fun = ${obj.problem.nonlconfcn.toString()};
             return fun(getSub(${JSON.stringify(p)}, index(range(0, ${nvars} - 1), i, ${nvars})));
@@ -669,12 +747,14 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
         m = this.state.ConSize[0];
         val = this.inter.zeros(m * n);
         for(var i = 0; i < n; i++) {
+          signal?.throwIfAborted();
           this.inter.setSub(val, this.inter.index(this.inter.range(0, m - 1), i, m),
             this.problem.nonlconfcn(this.inter.getSub(p,
               this.inter.index(this.inter.range(0, nvars - 1), i, nvars))));
         }
       }
     }
+    signal?.throwIfAborted();
     if(this.state.ReproductionCount.elite > 0 && this.state.Generation > 0) {
       this.state.ConVal = this.inter.concatCol(m, this.inter.getSub(this.state.ConVal,
         this.inter.index(this.inter.range(0, m - 1), this.selection.current_elite, m)), val);
@@ -687,6 +767,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Normalizes constraint values to maintain consistent scaling.
+   * @returns {void}
    */
   normConstraintsFcn() {
     var ConNormVal = this.state.ConVal;
@@ -705,10 +786,9 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
     this.state.Generation > 0 &&
     this.state.Feasible[this.state.Generation - 1]) {
 
-      // Use first values of the first generation for normalization of
-      // constraints until there is a feasible solution
-      var l = this.inter.elementWise((a) => Math.sqrt(a),
-        this.inter.sumRow(this.inter.elementWise((a) => Math.pow(a, 2), ConNormVal), m, n));
+      // Each individual supplies one column. Group the values by constraint before taking norms.
+      var by_constraint = this.inter.transpose(ConNormVal, n, m);
+      var l = this.inter.normRow(by_constraint, m, n);
       var I = this.inter.indexOfAll(l, 0);
       this.inter.setSub(l, I, this.inter.ones(I.length));
       if(this.inter.isEmpty(this.l)) {
@@ -725,6 +805,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
     this.inter.setSub(ConNormVal, sInf, this.inter.getSub(this.lm, sInf));
     this.state.ConNormVal = this.inter.divideEl(ConNormVal, this.lm);
   }
+
   /**
    * Selects the population requiring fresh fitness or constraint evaluations.
    * @returns {Object} Population values and number of individuals.
@@ -746,6 +827,7 @@ class PRDC_JSLAB_OPTIM_RCMIGA {
 
   /**
    * Displays final feasibility and stopping criteria in either display mode.
+   * @returns {void}
    */
   _displayFinalStatus() {
     var str = '\n' + this.lang.currentString(304);

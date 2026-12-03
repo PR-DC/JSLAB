@@ -6,11 +6,13 @@
  */
 
 const { PRDC_JSLAB_UI_ANIMATION } = require('../windows/ui');
+const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
 
 const animation_timers = {
   setInterval: globalThis.setInterval.bind(globalThis),
   clearInterval: globalThis.clearInterval.bind(globalThis),
-  setTimeout: globalThis.setTimeout.bind(globalThis)
+  setTimeout: globalThis.setTimeout.bind(globalThis),
+  clearTimeout: globalThis.clearTimeout.bind(globalThis)
 };
 
 /**
@@ -21,16 +23,17 @@ class PRDC_JSLAB_LIB_GUI {
   /**
    * Initializes the gui submodule.
    * @param {Object} jsl Reference to the main JSLAB object.
-   * @param {Object} [timers] Captured platform interval functions.
+   * @param {Object} [timers] Captured platform timer functions.
    */
   constructor(jsl, timers = animation_timers) {
     this.jsl = jsl;
     this._timers = timers;
     this._animation_timers = new Set();
+    this._temporary_classes = new WeakMap();
   }
 
   /**
-   * Adds reusable animation controls to an existing figure and renders its first sample.
+   * Adds reusable animation controls once the figure and its current plot are ready.
    * @param {number} fid Figure identifier returned by plot().fid or figure().
    * @param {Object} options Playback configuration.
    * @param {Array<number>} options.time Ordered sample timestamps in seconds.
@@ -47,18 +50,48 @@ class PRDC_JSLAB_LIB_GUI {
    * @param {number|string} [options.width] Control width in pixels or CSS units.
    * @param {string} [options.unit='s'] Unit shown by the default timestamp formatter.
    * @param {Function} [options.onError] Callback for frame rendering errors.
-   * @returns {Promise<Object>} Controller with play(), pause(), seek(index), setSpeed(speed), setLoop(loop) and dispose().
+   * @returns {Promise<Object|false>} Playback controller or false if the figure closed during setup.
    */
   async animationControls(fid, options = {}) {
     var figure = this.jsl.inter.figures.getFigure(fid);
     if(!figure) {
       throw new Error('Animation controls require an existing figure.');
     }
-    await this.jsl.awaitResource(figure.ready);
+    const plot = figure.plot;
+    const isCurrent = () => this.jsl.inter.figures.getFigure(fid) === figure &&
+      figure.plot === plot && !plot?._removed;
+    try {
+      await this.jsl.awaitResource(figure.ready);
+      if(!isCurrent()) return false;
+      if(plot) await this.jsl.awaitResource(plot.ready);
+    } catch(error) {
+      if(!isCurrent()) return false;
+      throw error;
+    }
+    if(!isCurrent()) return false;
     if(figure._animation_controls) {
       figure._animation_controls.dispose();
     }
+    const { jsl } = this;
+    const { onFrame } = options;
     var controls = new PRDC_JSLAB_UI_ANIMATION(figure.dom, Object.assign({}, options, {
+      nativePromise: jsl._Promise,
+      onFrame: typeof onFrame === 'function' ? function(index, time, controller) {
+        const generation = jsl.inter.execution?.generation;
+        const epoch = controller._render_epoch;
+        const sample = () => {
+          if(jsl.ready && !jsl.no_stats && generation === jsl.inter.execution?.generation &&
+              epoch === controller._render_epoch && isCurrent()) {
+            jsl._scheduleActivityWorkspaceRefresh();
+          }
+        };
+        try {
+          const result = onFrame.call(this, index, time, controller);
+          return PRDC_JSLAB_EXECUTION.callbackCompletion(result, jsl._Promise || Promise)?.finally(sample);
+        } finally {
+          sample();
+        }
+      } : onFrame,
       language: this.jsl.inter.lang,
       createTimer: this._createAnimationTimer.bind(this),
       listen: this.jsl.inter.env._bindUIEvent?.bind(this.jsl.inter.env),
@@ -71,74 +104,55 @@ class PRDC_JSLAB_LIB_GUI {
 
   /**
    * Creates an interval owned by JSLAB interruption and figure cleanup.
+   * @param {Function} callback
+   * @param {*} delay
+   * @param {*} on_cleanup
+   * @returns {*}
    */
   _createAnimationTimer(callback, delay, on_cleanup) {
-    var obj = this;
-    var owner = {};
-    var interval = null;
-    var registered = false;
-    var unregister = function() {
-      if(!registered) {
-        return;
-      }
-      registered = false;
-      var index = obj.jsl.cleanup_registry.findIndex(function(entry) {
-        return entry.obj === owner;
-      });
-      if(index >= 0) {
-        obj.jsl.cleanup_registry.splice(index, 1);
-      }
-    };
-    var stop = function(from_cleanup = false) {
-      if(interval !== null) {
-        obj._timers.clearInterval(interval);
-      }
-      interval = null;
-      obj._animation_timers.delete(control);
-      if(from_cleanup && typeof on_cleanup == 'function') {
-        on_cleanup();
-      }
-      if(!from_cleanup) {
-        unregister();
+    let run;
+    const stop = (current, notify) => {
+      if(!current || current !== run) return;
+      run = undefined;
+      this._animation_timers.delete(control);
+      try {
+        this._timers.clearInterval(current.interval);
+      } finally {
+        current.unregister?.();
+        if(notify && typeof on_cleanup === 'function') on_cleanup();
       }
     };
     const control = {
-      start: function() {
-        if(interval !== null) {
-          return false;
-        }
-        var execution = obj.jsl.inter && obj.jsl.inter.execution;
-        var guarded_callback = execution && typeof execution.wrap == 'function' ?
-          execution.wrap(callback) : callback;
-        interval = obj._timers.setInterval(guarded_callback, delay);
-        registered = true;
-        obj._animation_timers.add(control);
-        obj.jsl.addForCleanup(owner, function() {
-          registered = false;
-          stop(true);
-        });
+      start: () => {
+        if(run) return false;
+        const current = {};
+        const guarded_callback = this.jsl.inter?.execution?.wrap?.(callback) ?? callback;
+        current.interval = this._timers.setInterval(function(...args) {
+          if(run === current) return guarded_callback.apply(this, args);
+        }, delay);
+        run = current;
+        this._animation_timers.add(control);
+        current.unregister = this.jsl.addForCleanup(current, () => stop(current, true));
         return true;
       },
-      stop: stop,
-      stopAndNotify: function() {
-        stop();
-        if(typeof on_cleanup == 'function') {
-          on_cleanup();
-        }
-      },
-      isRunning: function() {
-        return interval !== null;
-      }
+      stop: () => stop(run, false),
+      stopAndNotify: () => stop(run, true),
+      isRunning: () => run !== undefined
     };
     return control;
   }
 
   /**
    * Pauses active animation controls during interruption without closing their figures.
+   * @returns {void}
    */
   _stopAnimations() {
     for(const timer of Array.from(this._animation_timers)) {
-      timer.stopAndNotify();
+      try {
+        timer.stopAndNotify();
+      } catch(error) {
+        void this._reportCallbackError(error);
+      }
     }
   }
 
@@ -181,10 +195,11 @@ class PRDC_JSLAB_LIB_GUI {
    * Attaches `input` and `change` listeners to a slider and forwards events to a callback.
    * @param {string|HTMLElement} el The slider element or a selector for delegated listening.
    * @param {Function} fun The function to invoke each time the slider emits `input` or `change`.
+   * @returns {void}
    */
   onSliderInput(el, fun) {
     var handler = function(e) {
-      fun.call(this, e);
+      return fun.call(this, e);
     };
 
     if(typeof el === 'string') {
@@ -193,8 +208,8 @@ class PRDC_JSLAB_LIB_GUI {
       this._delegate(doc, 'change', el, () => true, handler);
     } else {
       var n = el;
-      n.addEventListener('input', handler);
-      n.addEventListener('change', handler);
+      this._listenInput(n, 'input', handler);
+      this._listenInput(n, 'change', handler);
     }
   }
 
@@ -203,19 +218,24 @@ class PRDC_JSLAB_LIB_GUI {
    * @param {string|HTMLElement} el Target element or CSS selector for delegation.
    * @param {Function} fun Callback executed with `this` bound to the element that triggered the event.
    * @param {Function} [validator] Optional predicate that must return `true` for the callback to fire.
+   * @returns {void}
    */
   onInput(el, fun, validator) {
+    const gui = this;
+    const handler = function(e) {
+      if(typeof validator !== 'function' || validator.call(gui, this, e)) return fun.call(this, e);
+    };
     if(typeof el === 'string') {
       var doc = this._resolveDoc(el);
-      this._delegate(doc, 'focusout', el, () => true, fun, true);
-      this._delegate(doc, 'keyup', el, e => e.keyCode === this._ENTER, fun);
+      this._delegate(doc, 'focusout', el, () => true, handler, true);
+      this._delegate(doc, 'keyup', el, e => e.key === 'Enter', handler);
     } else {
       var nodes = this._resolveEls(el);
       nodes.forEach(n => {
-        n.addEventListener('blur', e => fun.call(n, e));
-        n.addEventListener('keyup', e => {
-          if(e.keyCode === this._ENTER) {
-            fun.call(n, e);
+        this._listenInput(n, 'blur', e => handler.call(n, e));
+        this._listenInput(n, 'keyup', e => {
+          if(e.key === 'Enter') {
+            return handler.call(n, e);
           }
         });
       });
@@ -227,6 +247,7 @@ class PRDC_JSLAB_LIB_GUI {
    * @param {string|HTMLElement} el Target element or selector for delegated listening.
    * @param {Function} fun Callback executed when the value truly changes.
    * @param {Function} [validator] Optional predicate to approve or reject the change.
+   * @returns {void}
    */
   onInputChange(el, fun, validator) {
     this._bindInputChange(el, fun, validator, true);
@@ -237,6 +258,7 @@ class PRDC_JSLAB_LIB_GUI {
    * @param {string|HTMLElement} el Target element or selector for delegated listening.
    * @param {Function} fun Callback executed when the value changes during active editing.
    * @param {Function} [validator] Optional predicate to approve or reject the change.
+   * @returns {void}
    */
   onActiveInputChange(el, fun, validator) {
     this._bindInputChange(el, fun, validator, false);
@@ -246,6 +268,7 @@ class PRDC_JSLAB_LIB_GUI {
    * Programmatically sets an input’s value and records it as the baseline for change tracking.
    * @param {string|HTMLElement} el_or_sel The input element or selector identifying it.
    * @param {string|number} val The value to assign and remember as the “set” value.
+   * @returns {void}
    */
   setInputValue(el_or_sel, val) {
     var n = this._resolveEl(el_or_sel);
@@ -261,6 +284,7 @@ class PRDC_JSLAB_LIB_GUI {
    * Updates an input’s value only if it is different from the current content, and records it.
    * @param {string|HTMLElement} el_or_sel The input element or selector identifying it.
    * @param {string|number} val The new value to write and store as the baseline.
+   * @returns {void}
    */
   updateInputValue(el_or_sel, val) {
     var n = this._resolveEl(el_or_sel);
@@ -277,6 +301,7 @@ class PRDC_JSLAB_LIB_GUI {
   /**
    * Restores an input to the value previously stored with `setInputValue`.
    * @param {string|HTMLElement} el_or_sel The input element or selector identifying it.
+   * @returns {void}
    */
   resetInputValue(el_or_sel) {
     var n = this._resolveEl(el_or_sel);
@@ -292,6 +317,7 @@ class PRDC_JSLAB_LIB_GUI {
   /**
    * Adds or removes the `changed` CSS class based on whether the current value differs from the stored baseline.
    * @param {string|HTMLElement} el_or_sel The input element or selector identifying it.
+   * @returns {void}
    */
   showInputChanged(el_or_sel) {
     var n = this._resolveEl(el_or_sel);
@@ -326,10 +352,11 @@ class PRDC_JSLAB_LIB_GUI {
    * Sets an input’s value and temporarily applies a `warning` class for visual feedback.
    * @param {string|HTMLElement} el_or_sel The input element or selector identifying it.
    * @param {string|number} val The value to assign before flashing the warning.
+   * @returns {void}
    */
   setInputWithWarning(el_or_sel, val) {
     var n = this._resolveEl(el_or_sel);
-    if(!n) {
+    if(!n || this._getWindowLifetime(n.ownerDocument?.defaultView).closed) {
       return;
     }
     n.value = val;
@@ -337,18 +364,56 @@ class PRDC_JSLAB_LIB_GUI {
   }
 
   /**
-   * Adds a CSS class to an element for a specified duration, then removes it.
+   * Applies a CSS class temporarily, restarting its timer on repeat calls.
    * @param {HTMLElement} node The element to which the class will be applied.
    * @param {string} cls The CSS class name to toggle.
    * @param {number} ms The number of milliseconds to keep the class before removal.
+   * @returns {void}
    */
   addClassMs(node, cls, ms) {
+    const { target, event, closed } = this._getWindowLifetime(node.ownerDocument?.defaultView);
+    if(closed) return;
+    let classes = this._temporary_classes.get(node);
+    if(!classes) {
+      classes = new Map();
+      this._temporary_classes.set(node, classes);
+    }
+    classes.get(cls)?.retire(false);
     node.classList.add(cls);
-    setTimeout(() => node.classList.remove(cls), ms);
+    const current = {};
+    const onClose = () => current.retire(false, true);
+    current.retire = (remove_class, closed = false) => {
+      if(classes.get(cls) !== current) return;
+      classes.delete(cls);
+      current.unregister?.();
+      if(current.timer !== undefined) this._timers.clearTimeout(current.timer);
+      if(!closed) target?.removeEventListener(event, onClose);
+      if(remove_class) node.classList.remove(cls);
+    };
+    classes.set(cls, current);
+    const expire = () => current.retire(true);
+    try {
+      current.timer = this._timers.setTimeout(expire, ms);
+    } catch(error) {
+      expire();
+      throw error;
+    }
+    current.unregister = this.jsl.addForCleanup?.(current, expire);
+    target?.addEventListener(event, onClose, { once: true });
   }
 
   /**
-   * Observes an element’s size changes and reports each new `contentRect` to a callback.
+   * Selects the close event for managed and ordinary DOM windows.
+   * @param {Window} [view] Window owning the DOM element.
+   * @returns {Object} Event target, event name and whether the window has closed.
+   */
+  _getWindowLifetime(view) {
+    const signal = view?.getWindow?.()?._closedSignal?.();
+    return { target: signal || view, event: signal ? 'abort' : 'unload', closed: signal?.aborted || view?.closed };
+  }
+
+  /**
+   * Reports element size changes, retaining the latest while an async callback runs.
    * @param {string|HTMLElement} el_or_sel The element or selector to observe.
    * @param {Function} cb Callback that receives the `ResizeObserverEntry.contentRect` whenever the element resizes.
    * @returns {ResizeObserver|undefined} The observer instance, or `undefined` if the element is not found.
@@ -358,7 +423,84 @@ class PRDC_JSLAB_LIB_GUI {
     if(!el) {
       return;
     }
-    var ro = new this.jsl.inter.ResizeObserver(ent => cb(ent[0].contentRect));
+    const view = el.ownerDocument?.defaultView;
+    if(this._getWindowLifetime(view).closed) return;
+    const { execution } = this.jsl.inter;
+    const ResizeObserver = view?.ResizeObserver ?? this.jsl.inter.ResizeObserver;
+    let run;
+    const notify = (current, size) => {
+      if(!current.isCurrent()) return;
+      if(current.delivering) {
+        current.pending_size = size;
+        return;
+      }
+      current.delivering = true;
+      const finish = () => {
+        current.delivering = false;
+        const next = current.pending_size;
+        current.pending_size = undefined;
+        if(next !== undefined) notify(current, next);
+      };
+      const completion = this._invokeWorkspaceCallback(() => current.notify(size), current.isCurrent);
+      if(completion) void completion.then(finish, finish);
+      else finish();
+    };
+    const ro = new ResizeObserver(entries => {
+      const current = run;
+      if(!current || !entries.length) return;
+      notify(current, entries[0].contentRect);
+    });
+    const observe = ro.observe.bind(ro);
+    const unobserve = ro.unobserve?.bind(ro);
+    const disconnect = ro.disconnect.bind(ro);
+    const stop = (current, closed = false) => {
+      if(!current || current !== run) return;
+      run = undefined;
+      current.pending_size = undefined;
+      current.targets.clear();
+      current.unregister();
+      try {
+        disconnect();
+      } catch(error) {
+        if(!closed) throw error;
+      } finally {
+        if(!closed) current.lifetime?.removeEventListener(current.event, current.onClose);
+      }
+    };
+    ro.observe = (target, options) => {
+      const target_view = target.ownerDocument?.defaultView;
+      const lifetime = this._getWindowLifetime(target_view);
+      if(lifetime.closed) return;
+      const generation = execution?.generation;
+      if(run && run.generation !== generation) stop(run);
+      const result = observe(target, options);
+      if(!run) {
+        const current = run = {
+          generation,
+          targets: new Set(),
+          lifetime: lifetime.target,
+          event: lifetime.event,
+          notify: execution?.wrap?.(cb) ?? cb
+        };
+        current.stop = () => stop(current);
+        current.onClose = () => stop(current, true);
+        current.isCurrent = () => run === current && generation === execution?.generation;
+        current.unregister = this.jsl.addForCleanup(ro, current.stop);
+        if(lifetime.target?.aborted || target_view?.closed) current.onClose();
+        else current.lifetime?.addEventListener(current.event, current.onClose, { once: true });
+      }
+      run?.targets.add(target);
+      return result;
+    };
+    if(unobserve) {
+      ro.unobserve = target => {
+        unobserve(target);
+        if(run?.targets.delete(target) && !run.targets.size) stop(run);
+      };
+    }
+    ro.disconnect = () => {
+      if(run) stop(run);
+    };
     ro.observe(el);
     return ro;
   }
@@ -390,6 +532,7 @@ class PRDC_JSLAB_LIB_GUI {
    * @returns {HTMLElement|null} The matched element or `null` if none found.
    */
   _resolveEl(el_or_sel) {
+    if(typeof el_or_sel === 'string' && el_or_sel) return document.querySelector(el_or_sel);
     return this._resolveEls(el_or_sel)[0] ?? null;
   }
 
@@ -428,18 +571,108 @@ class PRDC_JSLAB_LIB_GUI {
    * @param {Function} filter Predicate that further filters qualifying events.
    * @param {Function} handler Function executed with `this` bound to the event target.
    * @param {boolean} [useCapture=false] Whether to attach the listener in the capture phase.
+   * @returns {void}
    */
   _delegate(doc, type, selector, filter, handler, useCapture = false) {
-    doc.addEventListener(
+    this._listenInput(doc,
       type,
       e => {
         const t = e.target;
         if(t && t.matches(selector) && filter(e)) {
-          handler.call(t, e);
+          return handler.call(t, e);
         }
       },
       useCapture
     );
+  }
+
+  /**
+   * Registers an input listener for the current workspace and window.
+   * @param {EventTarget} target Element or event delegation root.
+   * @param {string} type Event name.
+   * @param {Function} handler Input event handler.
+   * @param {boolean} [capture=false] Whether to listen in the capture phase.
+   * @returns {void}
+   */
+  _listenInput(target, type, handler, capture = false) {
+    const { env, execution } = this.jsl.inter;
+    const generation = execution?.generation;
+    const view = (target.ownerDocument || target).defaultView;
+    const { target: lifetime, event, closed } = this._getWindowLifetime(view);
+    if(closed) return;
+    const guarded = execution?.wrap?.(handler) ?? handler;
+    let active = true;
+    const isCurrent = () => active && generation === execution?.generation;
+    const alreadyObserved = PRDC_JSLAB_EXECUTION.createCallbackPromiseObserver(this.jsl);
+    const gui = this;
+    const listener = function(e) {
+      gui._invokeWorkspaceCallback(() => guarded.call(this, e), isCurrent, alreadyObserved);
+    };
+    const remove = env?._bindUIEvent?.(target, type, listener, capture);
+    if(!remove) target.addEventListener(type, listener, capture);
+    let unregister;
+    const release = (closed = false) => {
+      if(!active) return;
+      active = false;
+      unregister?.();
+      try {
+        if(remove) remove();
+        else target.removeEventListener(type, listener, capture);
+      } catch(error) {
+        if(!closed) throw error;
+      } finally {
+        if(!closed) lifetime?.removeEventListener(event, onClose);
+      }
+    };
+    const onClose = () => release(true);
+    if(!isCurrent() || (event === 'abort' ? lifetime.aborted : view?.closed)) {
+      onClose();
+      return;
+    }
+    unregister = this.jsl.addForCleanup?.(listener, release);
+    lifetime?.addEventListener(event, onClose, { once: true });
+  }
+
+  /**
+   * Samples workspace changes made by live input or resize callbacks.
+   * @param {Function} invoke Calls the event handler with its receiver and arguments.
+   * @param {Function} isCurrent Checks that the window and workspace still own the callback.
+   * @param {Function} [alreadyObserved] Tracks promises already observed by this listener.
+   * @returns {Promise<void>|undefined} Completion for an asynchronous callback.
+   */
+  _invokeWorkspaceCallback(invoke, isCurrent, alreadyObserved) {
+    if(!isCurrent()) return;
+    const { jsl } = this;
+    const sample = () => {
+      if(isCurrent() && jsl.ready && !jsl.no_stats) jsl._scheduleActivityWorkspaceRefresh();
+    };
+    const report = error => {
+      if(isCurrent()) return this._reportCallbackError(error);
+    };
+    try {
+      const result = invoke();
+      return PRDC_JSLAB_EXECUTION.callbackCompletion(result, jsl._Promise || Promise, alreadyObserved)?.then(sample, error => {
+        sample();
+        return report(error);
+      });
+    } catch(error) {
+      void report(error);
+    } finally {
+      sample();
+    }
+  }
+
+  /**
+   * Reports an asynchronous GUI callback failure without leaving an unhandled rejection.
+   * @param {*} error Callback failure.
+   * @returns {Promise<void>} Completion of error reporting.
+   */
+  async _reportCallbackError(error) {
+    try {
+      await this.jsl.inter.eval?.reportAsyncError(error);
+    } catch(report_error) {
+      this.jsl._console?.error(report_error);
+    }
   }
 
   /**
@@ -448,28 +681,28 @@ class PRDC_JSLAB_LIB_GUI {
    * @param {Function} fun Change handler.
    * @param {Function} validator Optional validation callback.
    * @param {boolean} change_events Whether native change events participate.
+   * @returns {void}
    */
   _bindInputChange(el, fun, validator, change_events) {
-    var initLastVal = n =>
-      n.setAttribute('last-val', this.jsl.inter.format.escapeHTML(this._readVal(n)));
-
-    var hasChanged = n =>
-      this.jsl.inter.format.escapeHTML(this._readVal(n)) !== n.getAttribute('last-val');
+    const readValue = n => String(this._readVal(n));
+    const initLastVal = n => n.setAttribute('last-val', readValue(n));
 
     var maybeFire = (n, e) => {
-      if(!hasChanged(n)) {
+      const previous = n.getAttribute('last-val');
+      if(readValue(n) === previous) {
         return;
       }
 
       if(typeof validator === 'function' && !validator.call(this, n, e)) {
-        n.value = n.getAttribute('last-val');
+        const property = n.matches?.('[contenteditable]') ? 'textContent' : 'value';
+        n[property] = previous ?? '';
         n.focus();
         this.addClassMs(n, 'error', 400);
         return;
       }
 
       initLastVal(n);
-      fun.call(n, e);
+      return fun.call(n, e);
     };
 
     this._resolveEls(el).forEach(initLastVal);
@@ -478,16 +711,16 @@ class PRDC_JSLAB_LIB_GUI {
       var always = () => true;
       var doc = this._resolveDoc(el);
       this._delegate(doc, 'focusout', el, always, e => maybeFire(e.target, e), true);
-      this._delegate(doc, 'keyup', el, e => e.keyCode === this._ENTER, e => maybeFire(e.target, e));
+      this._delegate(doc, 'keyup', el, e => e.key === 'Enter', e => maybeFire(e.target, e));
       if(change_events) {
         this._delegate(doc, 'change', el, always, e => maybeFire(e.target, e));
       }
     } else {
       var n = el;
-      (change_events ? ['blur', 'change'] : ['blur']).forEach(t => n.addEventListener(t, e => maybeFire(n, e)));
-      n.addEventListener('keyup', e => {
-        if(e.keyCode === this._ENTER) {
-          maybeFire(n, e);
+      (change_events ? ['blur', 'change'] : ['blur']).forEach(t => this._listenInput(n, t, e => maybeFire(n, e)));
+      this._listenInput(n, 'keyup', e => {
+        if(e.key === 'Enter') {
+          return maybeFire(n, e);
         }
       });
     }

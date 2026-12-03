@@ -19,7 +19,8 @@ if(process.versions.electron) {
   fs.mkdirSync(documents, { recursive: true });
   app.setPath('documents', documents);
   app.on('web-contents-created', (_event, contents) => {
-    contents.on('console-message', (_event, _level, message, line, source) => console.error('[test renderer] ' + source + ':' + line + ' ' + message));
+    contents.on('console-message', ({ message, lineNumber, sourceId }) =>
+      console.error('[test renderer] ' + sourceId + ':' + lineNumber + ' ' + message));
     contents.debugger.on('message', (_event, method, params, session_id) => {
       if(method === 'Runtime.exceptionThrown') {
         console.error('[test exception] ' + JSON.stringify(params.exceptionDetails));
@@ -44,8 +45,10 @@ if(process.versions.electron) {
   require('../backend-electron/main-process').PRDC_JSLAB_ELECTRON_MAIN_PROCESS.start();
 } else {
   const { spawn } = require('child_process');
-  const { Client } = require('@modelcontextprotocol/js/client/index.js');
-  const { StdioClientTransport } = require('@modelcontextprotocol/js/client/stdio.js');
+  const { once } = require('node:events');
+  const os = require('node:os');
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
   const { PRDC_JSLAB_BRIDGE_CLIENT } = require('../mcp/bridge-client');
   const { PRDC_JSLAB_TESTER } = require('../other-shared/tester');
   (async () => {
@@ -111,39 +114,45 @@ if(process.versions.electron) {
         console.error(diagnostics);
       }
     } finally {
+      const running = () => child.pid && child.exitCode === null && child.signalCode === null;
       // Stop the complete owned tree while its parent still exists. Electron's
       // immediate app.exit can otherwise leave Windows children holding files.
-      if(process.platform === 'win32' && child.exitCode === null) {
+      if(running() && process.platform === 'win32') {
         await new Promise(resolve => require('child_process').execFile('taskkill',
           ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => resolve()));
-      } else {
+      } else if(running()) {
         try {
           await bridge.call('close_cli_session');
         } catch(error) {}
       }
-      if(child.exitCode === null) {
+      if(running()) {
+        child.stdin.on('error', () => {});
         child.stdin.end();
-        await new Promise(resolve => {
-          const timer = setTimeout(() => {
+        try {
+          await once(child, 'exit', { signal: AbortSignal.timeout(5000) });
+        } catch(error) {
+          if(running()) {
             child.kill();
-            resolve();
-          }, 5000);
-          child.once('exit', () => {
-            clearTimeout(timer);
-            resolve();
-          });
-        });
+            await once(child, 'exit', { signal: AbortSignal.timeout(5000) });
+          }
+        }
       }
       // Release the owned runtime before closing the adapter, so outstanding
       // bridge reads cannot keep compiler library transport shutdown waiting on Electron.
-      if(connected) {
-        await client.close();
+      try {
+        if(connected) await client.close();
+      } finally {
+        const target = path.resolve(profile);
+        if(path.dirname(target) !== temp_root || !path.basename(target).startsWith('jslab-debugger-tests-')) {
+          throw new Error('Unexpected debugger test directory.');
+        }
+        const removals = [fs.promises.rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })];
+        if(child.pid) {
+          const descriptor = path.join(os.tmpdir(), 'jslab-mcp-' + child.pid + '.json');
+          removals.push(fs.promises.rm(descriptor, { force: true }));
+        }
+        await Promise.all(removals);
       }
-      const target = path.resolve(profile);
-      if(path.dirname(target) !== temp_root || !path.basename(target).startsWith('jslab-debugger-tests-')) {
-        throw new Error('Unexpected debugger test directory.');
-      }
-      await fs.promises.rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
     }
   })().catch(error => {
     console.error(error);

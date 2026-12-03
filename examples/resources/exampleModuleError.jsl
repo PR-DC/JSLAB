@@ -6,12 +6,25 @@
  * @version 0.0.1
  */
  
+/**
+ * Demonstrates errors that originate inside a loaded module.
+ */
 class EXAMPLE_MODULE {
+
+  /**
+   * Stores the two example values.
+   * @param {*} a First value.
+   * @param {*} b Second value.
+   */
   constructor(a, b) {
     this.a = a;
     this.b = b;
   }
   
+  /**
+   * Triggers a reference error for the stack trace example.
+   * @returns {void}
+   */
   methodWithError() {
     fsdafsd;
   }

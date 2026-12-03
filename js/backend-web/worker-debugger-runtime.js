@@ -5,11 +5,13 @@
  * info@pr-dc.com
  */
 const { TraceMap, originalPositionFor } = require('@jridgewell/trace-mapping');
+const { PRDC_JSLAB_WEB_DEBUG_INSTRUMENT } = require('./debug-instrument');
 
 /**
  * Keeps the worker stack alive while the browser UI inspects its current scope.
  */
 class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
+
   /**
    * Initializes the web worker debugger instance.
    * @param {Object} jsl Runtime.
@@ -26,6 +28,7 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
     this.step = null;
     this.revision = 0;
     this.metadata = new Map();
+    this._source_maps = new WeakMap();
     this.live = new Map();
     this.programs = new Map();
     this.sequence = 0;
@@ -37,6 +40,10 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Preserves source for isolated execution without copying generated debugger closures.
+   * @param {*} fn
+   * @param {*} source
+   * @param {string} [inferred_name]
+   * @returns {*}
    */
   rememberFunction(fn, source, inferred_name = '') {
     this.function_sources.set(fn, source);
@@ -48,16 +55,26 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Returns the original function body before automatic debugger instrumentation.
+   * @param {*} fn
+   * @returns {*}
    */
   originalFunctionSource(fn) {
+    if(!this.function_sources.has(fn)) {
+      const source = PRDC_JSLAB_WEB_DEBUG_INSTRUMENT.originalMethodSource(
+        Function.prototype.toString.call(fn), this.jsl.inter.env.babel_parser);
+      this.function_sources.set(fn, source);
+    }
     return this.function_sources.get(fn);
   }
 
   /**
    * Initializes a new top-level execution without retaining dead scope closures.
+   * @param {Object} [settings]
+   * @returns {void}
    */
   begin(settings = {}) {
     this.live.clear();
+    this.metadata.clear();
     this.programs.clear();
     this.handles.clear();
     this.last_exception = null;
@@ -69,6 +86,8 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Applies debugger settings without rewriting or restarting user code.
+   * @param {*} settings
+   * @returns {void}
    */
   configure(settings) {
     this.breakpoints = new Map((settings.breakpoints || []).map(point => typeof point === 'string' ?
@@ -78,6 +97,7 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Requests a source-level pause without entering browser DevTools.
+   * @returns {void}
    */
   pause() {
     Atomics.store(this.control, 0, 1);
@@ -85,6 +105,7 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Requests interruption through the raw shared control buffer.
+   * @returns {void}
    */
   interrupt() {
     Atomics.store(this.control, 0, 4);
@@ -92,6 +113,7 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Clears a completed background interruption's control command.
+   * @returns {void}
    */
   resetControl() {
     Atomics.store(this.control, 0, 0);
@@ -99,6 +121,9 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Retains a live lexical function scope without changing its call convention.
+   * @param {*} serialized
+   * @param {*} evaluate
+   * @returns {*}
    */
   enter(serialized, evaluate) {
     const id = ++this.sequence;
@@ -108,6 +133,7 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Captures scheduling ancestry as read-only locations, without retaining user values.
+   * @returns {*}
    */
   captureAsync() {
     const frames = this._frames(new Error().stack).slice(0, 64).map(frame => ({ ...frame, inspectable: false }));
@@ -119,6 +145,11 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Executes a scheduled callback without passing mutable history through internal proxies.
+   * @param {*} history
+   * @param {Function} callback
+   * @param {*} receiver
+   * @param {*} args
+   * @returns {*}
    */
   withAsync(history, callback, receiver, args) {
     const previous = this.async_parent;
@@ -132,6 +163,8 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Releases a function scope on return, rejection, or generator completion.
+   * @param {*} id
+   * @returns {void}
    */
   leave(id) {
     this.live.delete(id);
@@ -139,6 +172,11 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Pauses an explicit throw before user catch/finally clauses unwind it.
+   * @param {*} value
+   * @param {*} serialized
+   * @param {*} evaluate
+   * @param {*} id
+   * @returns {*}
    */
   raise(value, serialized, evaluate, id) {
     const location = this._metadata(serialized);
@@ -148,6 +186,8 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * A user catch handler only stops when caught-error debugging is enabled.
+   * @param {*} value
+   * @returns {void}
    */
   caught(value) {
     if(this.pause_on_exceptions === 'all') {
@@ -157,6 +197,10 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Pauses implicit function failures before their lexical scopes disappear.
+   * @param {*} value
+   * @param {*} id
+   * @param {*} point
+   * @returns {void}
    */
   exception(value, id, point) {
     if(!this.enabled || this.pause_on_exceptions === 'none') {
@@ -185,6 +229,10 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Called automatically by rewritten JavaScript, including otherwise empty loops.
+   * @param {*} serialized
+   * @param {*} evaluate
+   * @param {*} id
+   * @returns {*}
    */
   checkpoint(serialized, evaluate, id) {
     if(!this.enabled) {
@@ -244,6 +292,7 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
   /**
    * Handles stop.
    * @private
+   * @returns {void}
    */
   _stop() {
     this.jsl.inter.execution.cancel(this.jsl.inter.execution.current?.id || null);
@@ -253,6 +302,8 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
   /**
    * Handles metadata.
    * @private
+   * @param {*} serialized
+   * @returns {*}
    */
   _metadata(serialized) {
     if(!this.metadata.has(serialized)) {
@@ -263,6 +314,11 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Keeps all inspectable frame closures alive while Atomics suspends execution.
+   * @param {*} record
+   * @param {*} frames
+   * @param {*} reason
+   * @param {*} exception
+   * @returns {*}
    */
   _pause(record, frames, reason, exception) {
     this.step = null;
@@ -320,7 +376,7 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
         }
         Atomics.store(this.control, 0, 2);
         const selected = frames[this.selected_frame]?.binding || record;
-        this._send({ type: 'debug-result', id: request.id, result,
+        this._send({ type: 'debug-result', id: request.id, result, frame_index: this.selected_frame,
           variables: this._variables(selected.location.names, selected.evaluate) });
       }
       Atomics.wait(this.control, 0, 2);
@@ -330,6 +386,9 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
   /**
    * Handles evaluate.
    * @private
+   * @param {*} binding
+   * @param {*} expression
+   * @returns {Object}
    */
   _evaluate(binding, expression) {
     const value = binding.evaluate(expression);
@@ -338,6 +397,8 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Returns bounded own descriptors; reading a getter requires an explicit expression.
+   * @param {*} id
+   * @returns {Object}
    */
   properties(id) {
     if(!this.handles.has(id)) {
@@ -359,6 +420,8 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
   /**
    * Handles value.
    * @private
+   * @param {*} value
+   * @returns {Object}
    */
   _value(value) {
     const preview = this._preview(value);
@@ -372,6 +435,9 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
 
   /**
    * Matches actual synchronous/async stack frames to their retained scope closures.
+   * @param {*} stack
+   * @param {*} record
+   * @returns {*}
    */
   _boundFrames(stack, record) {
     const frames = this._frames(stack);
@@ -421,6 +487,7 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
   /**
    * Handles read.
    * @private
+   * @returns {*}
    */
   _read() {
     return JSON.parse(new TextDecoder().decode(this.payload.slice(0, Atomics.load(this.control, 1))));
@@ -429,6 +496,8 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
   /**
    * Handles preview.
    * @private
+   * @param {*} value
+   * @returns {*}
    */
   _preview(value) {
     if(value === null) {
@@ -452,6 +521,9 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
   /**
    * Handles variables.
    * @private
+   * @param {*} names
+   * @param {*} evaluate
+   * @returns {*}
    */
   _variables(names, evaluate) {
     return names.slice(0, 1000).map(name => {
@@ -466,6 +538,8 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
   /**
    * Handles frames.
    * @private
+   * @param {*} stack
+   * @returns {*}
    */
   _frames(stack) {
     const frames = [];
@@ -475,13 +549,19 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
       if(!source) {
         continue;
       }
-      const mapped = originalPositionFor(new TraceMap(source.map), { line: frame.line, column: frame.column - 1 });
+      let map = this._source_maps.get(source);
+      if(!map) {
+        map = new TraceMap(source.map);
+        this._source_maps.set(source, map);
+      }
+      const mapped = originalPositionFor(map, { line: frame.line, column: frame.column - 1 });
       frames.push({ name: frame.function_name, path: source.path, line: mapped.line || frame.line,
         internal: !mapped.line,
         column: mapped.column == null ? frame.column : mapped.column + 1 });
     }
     return frames;
   }
+
   /**
    * Applies supported function edits to future calls in the worker workspace.
    * @param {string} code Updated source.
@@ -515,7 +595,7 @@ class PRDC_JSLAB_WEB_DEBUGGER_RUNTIME {
     const enabled = debugger_runtime.enabled;
     try {
       this.jsl.current_script = path;
-      const rewritten = this.jsl.inter.eval.rewriteCode(characters.join(''));
+      const rewritten = this.jsl.inter.eval.rewriteCode(characters.join(''), !dry_run);
       if(dry_run) {
         return { applied: false, status: 'Validated', functions: edits };
       }

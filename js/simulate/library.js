@@ -24,6 +24,7 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
 
   /**
    * Connects controls for block library browsing and imports.
+   * @returns {void}
    */
   _bindLibraryEvents() {
 
@@ -75,6 +76,7 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
   /**
    * Opens the block browser and retains an optional diagram insertion position.
    * @param {Object} [point] Model coordinates chosen from the diagram context menu.
+   * @returns {void}
    */
   showBlockLibrary(point) {
     if(this.busy) {
@@ -92,6 +94,7 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
 
   /**
    * Renders the package hierarchy independently of the available block cards.
+   * @returns {void}
    */
   renderLibraryCategories() {
     var obj = this;
@@ -214,6 +217,7 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
   /**
    * Displays the full category path with links to each ancestor.
    * @param {boolean} searching Whether the cards show global search results.
+   * @returns {void}
    */
   renderLibraryPath(searching) {
     var obj = this;
@@ -254,6 +258,8 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
 
   /**
    * Load compiler graphics once per type.
+   * @param {*} type
+   * @returns {*}
    */
   loadComponentGraphics(type) {
     var obj = this;
@@ -279,6 +285,8 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
 
   /**
    * Return a readable label without exposing solver namespaces.
+   * @param {*} id
+   * @returns {*}
    */
   simulateString(id) {
     return translatedLibraryText(id, language.lang) || language.currentString(id);
@@ -286,6 +294,9 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
 
   /**
    * Returns the translated type name while preserving imported library names.
+   * @param {*} type
+   * @param {boolean} [standard_context]
+   * @returns {*}
    */
   simulateTypeLabel(type, standard_context = false) {
     return translatedTypeLabel(type, language.lang, standard_context);
@@ -293,6 +304,9 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
 
   /**
    * Translate pinned standard-library descriptions while preserving external text.
+   * @param {*} type
+   * @param {*} source
+   * @returns {*}
    */
   simulateClassDescription(type, source) {
     return translatedClassDescription(type, source, language.lang);
@@ -300,6 +314,8 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
 
   /**
    * Displays the current library folder or filtered block search results.
+   * @param {number} [limit]
+   * @returns {void}
    */
   renderBlockLibrary(limit = 150) {
     var obj = this;
@@ -410,6 +426,7 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
 
   /**
    * Refresh imported class metadata without translating it or querying on each keystroke.
+   * @returns {*}
    */
   loadImportedLibraryIndex() {
     var obj = this;
@@ -439,6 +456,7 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
 
   /**
    * Invalidates imported class metadata after the project libraries change.
+   * @returns {void}
    */
   resetImportedLibraryIndex() {
     var obj = this;
@@ -459,6 +477,8 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
 
   /**
    * Browse compiler-owned packages without restricting the available block types.
+   * @param {*} parent
+   * @returns {Promise<void>}
    */
   async browseLibrary(parent) {
     var obj = this;
@@ -505,6 +525,9 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
 
   /**
    * Import sources and resources together and retain them in the portable project.
+   * @param {*} selected_files
+   * @param {*} folder
+   * @returns {Promise<*>}
    */
   async importProjectLibrary(selected_files, folder) {
     var obj = this;
@@ -561,6 +584,7 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
    * Imports the selected source entry while keeping every accompanying resource.
    * @param {Object[]} files Portable source and resource records.
    * @param {string} entry Relative source filename chosen by the user.
+   * @returns {Promise<void>}
    */
   async importLibraryFiles(files, entry) {
     var obj = this;
@@ -595,6 +619,7 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
 
   /**
    * Releases unconfirmed source files when the entry picker is canceled or closed.
+   * @returns {void}
    */
   clearLibraryImport() {
     var obj = this;
@@ -607,6 +632,7 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
 
   /**
    * Closes the library overlay and discards any unconfirmed import selection.
+   * @returns {void}
    */
   hideBlockLibrary() {
     this.library_revision++;
@@ -674,6 +700,8 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
 
   /**
    * Inserts the selected library block with its connector and placement metadata.
+   * @param {*} item
+   * @returns {void}
    */
   addLibraryBlock(item) {
     var obj = this;

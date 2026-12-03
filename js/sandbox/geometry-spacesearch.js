@@ -6,10 +6,14 @@
  * @version 0.0.1
  */
 
+const { PRDC_JSLAB_PARALLEL } = require('./parallel');
+const { PRDC_JSLAB_WORKER_FUNCTION } = require('./jslab-worker-function');
+
 /**
  * Class for N-dimensional Space Search.
  */
 class PRDC_JSLAB_GEOMETRY_SPACE_SEARCH {
+
   /**
    * Creates a new space search helper.
    * @param {Object} jsl - Reference to main JSLAB object.
@@ -22,6 +26,7 @@ class PRDC_JSLAB_GEOMETRY_SPACE_SEARCH {
    * Displays the size of elements based on bounds and subdivisions.
    * @param {Array} bounds - Array of [min, max] for each dimension.
    * @param {Array} subdivisionPerDepth - Subdivision factors per depth and dimension.
+   * @returns {void}
    */
   dispElementSize(bounds, subdivisionPerDepth) {
     var numDimensions = bounds.length;
@@ -47,18 +52,25 @@ class PRDC_JSLAB_GEOMETRY_SPACE_SEARCH {
    * Splits the search space into smaller intervals for parallel processing.
    * @param {Array.<Array.<number>>} x_lim - The limits of the search space, where each sub-array represents [start, end] for a dimension.
    * @param {Array.<Array.<number>>} k - The parameters to optimize.
-   * @param {number} N_proc - The number of processors to divide the work among.
+   * @param {number} N_proc - Maximum number of partitions. Each receives an equal number of complete cells.
    * @returns {Array.<Array.<number>>} An array containing the split search spaces and the adjusted parameters.
    */
   splitSearchSpace(x_lim, k, N_proc) {
     const [start, end] = x_lim[0];
-    const interval = (end - start) / N_proc;
+    const cells = k[0][0];
+    if(!Number.isSafeInteger(N_proc) || N_proc < 1 || !Number.isSafeInteger(cells) || cells < 1) {
+      throw new RangeError('Space search requires positive integer processor and cell counts.');
+    }
+    const limit = Math.min(cells, N_proc);
+    let partitions = limit;
+    while(cells % partitions !== 0) partitions--;
+    const interval = (end - start) / partitions;
 
-    var k_out = [...k];
-    k_out[0][0] = k_out[0][0] / N_proc;
+    const k_out = k.map(level => level.slice());
+    k_out[0][0] = cells / partitions;
 
-    return [Array.from({ length: N_proc }, (_, i) => [
-      [start + i * interval, start + (i + 1) * interval],
+    return [Array.from({ length: partitions }, (_, i) => [
+      [start + i * interval, i + 1 === partitions ? end : start + (i + 1) * interval],
       ...x_lim.slice(1)
     ]), k_out];
   }
@@ -73,24 +85,30 @@ class PRDC_JSLAB_GEOMETRY_SPACE_SEARCH {
    * @returns {Promise<Array.<Array.<number>>>} A promise that resolves to arrays of input and output results from the parallel execution.
    */
   async runParallel(x_lim, k, context, setup, fun) {
-    var N_proc = this.jsl.inter.parallel.getProcessorsNum();
-
-    var funStr = fun.toString();
-    var funBody = funStr.slice(funStr.indexOf("{") + 1, funStr.lastIndexOf("}"));
-    var funArgs = funStr.slice(funStr.indexOf("(") + 1, funStr.indexOf(")"));
-
-    var [x_lim_parallel, k_parallel] = this.splitSearchSpace(x_lim, k, N_proc);
-
-    var res = await this.jsl.inter.parallel.parfor(0, N_proc - 1, 1, N_proc,
-      Object.assign(context, {x_lim_parallel, k_parallel,
-        funArgs, funBody}), setup, function(i) {
-        var new_fun = new Function(funArgs, funBody);
-        return this.jsl.context.crawler.run(
-          x_lim_parallel[i], k_parallel, new_fun);
-      });
-    var Nin = res.map(pair => pair[0]).flat();
-    var Nout = res.map(pair => pair[1]).flat();
-    return [Nin, Nout];
+    const execution = this.jsl.inter.execution;
+    const generation = execution.generation;
+    const condition_source = PRDC_JSLAB_WORKER_FUNCTION.serialize(this.jsl, fun);
+    const workers = this.jsl.inter.parallel.getProcessorsNum();
+    const [x_lim_parallel, k_parallel] = this.splitSearchSpace(x_lim, k, workers);
+    const partitions = x_lim_parallel.length;
+    const worker_context = { ...context, x_lim_parallel, k_parallel, condition_source };
+    if(generation !== execution.generation) {
+      throw Object.assign(new Error('Execution interrupted.'), { name: 'JslabInterrupted' });
+    }
+    const parallel = new PRDC_JSLAB_PARALLEL(this.jsl);
+    const unregister = this.jsl.addForCleanup(parallel, () => parallel.terminate());
+    try {
+      const results = await parallel.parfor(0, partitions - 1, 1, partitions,
+        worker_context, setup, function(i) {
+          const condition = new Function('return (' + condition_source + '\n)')();
+          const search = this.jsl.context.crawler ?? spaceSearch();
+          return search.run(x_lim_parallel[i], k_parallel, condition);
+        });
+      return [results.flatMap(pair => pair[0]), results.flatMap(pair => pair[1])];
+    } finally {
+      unregister();
+      parallel.terminate();
+    }
   }
 
   /**
@@ -241,8 +259,8 @@ class PRDC_JSLAB_GEOMETRY_SPACE_SEARCH {
             subdivisionPerDepth,
             conditionFunction
           );
-          Nin = Nin.concat(Nin_sub);
-          Nout = Nout.concat(Nout_sub);
+          for(const point of Nin_sub) Nin.push(point);
+          for(const point of Nout_sub) Nout.push(point);
         }
       }
     }

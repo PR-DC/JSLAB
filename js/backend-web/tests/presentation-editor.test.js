@@ -30,19 +30,62 @@ webTest(tests, 'shared presentation commands create update and preview browser w
   GUI.eq(JSON.parse(read('res/internal/config.json')).presentation_mode, 'online');
   const previous = new Set(GUI.app.window_manager.windows.keys());
   try {
-    await evaluate('await openPresentation(' + JSON.stringify(root) + '); true;');
-    const preview = [...GUI.app.window_manager.windows.values()].find(win => !previous.has(win.id));
-    GUI.ok(preview, 'managed presentation preview');
-    await GUI.wait(() => preview.iframe.contentDocument.querySelector('iframe'), 'embedded presentation');
-    GUI.ok(preview.iframe.contentDocument.querySelector('iframe').srcdoc.includes('__JSLAB_PRESENTATION_RESOURCE_MAP__'));
+    for(const api of [GUI.app.sandbox_api, GUI.app.ui_sandbox_api]) {
+      await api.evaluate('await openPresentation(' + JSON.stringify(root) + '); true;');
+      const preview = [...GUI.app.window_manager.windows.values()].find(win => !previous.has(win.id));
+      GUI.ok(preview, 'managed presentation preview');
+      await GUI.wait(() => preview.iframe.contentDocument.querySelector('iframe'), 'embedded presentation');
+      const source = preview.iframe.contentDocument.querySelector('iframe').srcdoc;
+      const resource_map = /__JSLAB_PRESENTATION_RESOURCE_MAP__ = (\{[^\n]+\});/.exec(source);
+      GUI.ok(resource_map, 'embedded resource map');
+      const url = JSON.parse(resource_map[1])['main.js'];
+      GUI.eq(await (await fetch(url)).text(), '// preserved presentation source');
+      GUI.eq(GUI.app.window_manager.close(preview.id), true);
+      const revoked = await fetch(url).then(() => false, () => true);
+      GUI.eq(revoked, true, 'closed preview releases its resource URLs');
+    }
   } finally {
     for(const id of GUI.app.window_manager.windows.keys()) {
       if(!previous.has(id)) {
         GUI.app.window_manager.close(id);
       }
     }
+    GUI.app.fs.removeSync(root);
+    await GUI.app.fs.flushWrites();
   }
   return true;
+});
+
+webTest(tests, 'failed browser presentation preview closes its window and releases its assets', async function() {
+  const root = '/workspace/failing-presentation-preview';
+  const api = GUI.app.ui_sandbox_api;
+  const build = api.buildPresentationDocument;
+  const windows = GUI.app.window_manager;
+  const previous = [...windows.windows.keys()];
+  let asset_url;
+  try {
+    const created = await api.evaluate('await createPresentation(' + JSON.stringify(root) + ', {}, false);');
+    GUI.eq(created.value, true);
+    api.buildPresentationDocument = (project, signal) => {
+      const source = build(project, signal);
+      const resources = /__JSLAB_PRESENTATION_RESOURCE_MAP__ = (\{[^\n]+\});/.exec(source);
+      asset_url = JSON.parse(resources[1])['main.js'];
+      throw Error('Preview initialization failed after allocating its assets.');
+    };
+    const opening = await api.evaluate('await openPresentation(' + JSON.stringify(root) +
+      ').then(() => false, error => error.message);');
+    GUI.eq(opening.value, 'Preview initialization failed after allocating its assets.');
+    GUI.ok(asset_url, 'failed preview allocated an asset URL');
+    GUI.eq([...windows.windows.keys()].filter(id => !previous.includes(id)).length, 0, 'failed preview closed its window');
+    GUI.eq(await fetch(asset_url).then(() => false, () => true), true, 'failed preview released its asset');
+  } finally {
+    api.buildPresentationDocument = build;
+    for(const id of windows.windows.keys()) {
+      if(!previous.includes(id)) windows.close(id);
+    }
+    GUI.app.fs.removeSync(root);
+    await GUI.app.fs.flushWrites();
+  }
 });
 
 webTest(tests, 'web presentation source tabs and notes update the correct document', async function() {

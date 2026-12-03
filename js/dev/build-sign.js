@@ -13,6 +13,7 @@ class PRDC_JSLAB_DEV_BUILD_SIGN_HELPER {
 
   /**
    * Returns missing sign env.
+   * @returns {*}
    */
   static getMissingSignEnv() {
     return required_sign_env.filter(function(e) {
@@ -30,6 +31,7 @@ class PRDC_JSLAB_DEV_BUILD_SIGN_HELPER {
    * @param {Object} data - An object containing parameters for the signing process.
    * @param {string} data.path - The path to the file that needs to be signed.
    * @param {string} data.hash - The hash algorithm to use for signing (e.g., 'sha256').
+   * @returns {void}
    */
   static default(data) {
     var missing_sign_env = PRDC_JSLAB_DEV_BUILD_SIGN_HELPER.getMissingSignEnv();

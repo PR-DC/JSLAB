@@ -5,6 +5,7 @@
  * info@pr-dc.com
  */
 
+const { PRDC_JSLAB_ELECTRON_RENDERER_STARTUP } = require('../js/backend-electron/renderer-startup.js');
 const { PRDC_JSLAB_ENV } = require('../js/sandbox/jslab-env-electron');
 
 /**
@@ -15,6 +16,7 @@ class PRDC_JSLAB_ELECTRON_INIT_SANDBOX {
   /**
    * Handles queue startup message.
    * @param {*} args Args.
+   * @returns {void}
    */
   static queueStartupMessage(...args) {
     startup_messages.push(args);
@@ -23,6 +25,7 @@ class PRDC_JSLAB_ELECTRON_INIT_SANDBOX {
   /**
    * Logs tester errors through sandbox-aware console.
    * @param {*} err
+   * @returns {void}
    */
   static logSandboxTestError(err) {
     if(jsl && jsl._console && typeof jsl._console.error === 'function') {
@@ -36,6 +39,7 @@ class PRDC_JSLAB_ELECTRON_INIT_SANDBOX {
    * Sends test-suite completion to main process.
    * @param {Object|null} summary
    * @param {*} err
+   * @returns {void}
    */
   static reportSandboxTestResult(summary, err) {
     try {
@@ -51,9 +55,11 @@ class PRDC_JSLAB_ELECTRON_INIT_SANDBOX {
 
   /**
    * Constructs the runtime after compiled backends are ready.
+   * @returns {void}
    */
   static startSandbox() {
     jsl = new PRDC_JSLAB_LIB(sandbox_app_path, sandbox_packed, PRDC_JSLAB_ENV);
+    PRDC_JSLAB_ELECTRON_RENDERER_STARTUP.filterElectronWarnings(jsl.context.console, jsl._console);
     ipcRenderer.removeListener('SandboxWindow', PRDC_JSLAB_ELECTRON_INIT_SANDBOX.queueStartupMessage);
     startup_messages.forEach(function(args) {
       ipcRenderer.emit('SandboxWindow', ...args);
@@ -84,7 +90,6 @@ class PRDC_JSLAB_ELECTRON_INIT_SANDBOX {
 // Modules
 // --------------------
 const { ipcRenderer } = require('electron');
-const helper = require("../js/backend-electron/renderer-startup.js");
 require("../js/other-shared/init-config.js");
 const { PRDC_JSLAB_LANGUAGE } = require("../js/other-shared/language");
 const { PRDC_JSLAB_ELECTRON_STORAGE } = require("../js/backend-electron/storage");
@@ -112,7 +117,7 @@ Promise.resolve().then(function() {
   return initializeWasm(
     require(sandbox_app_path + '/build/wasm/native/native_module.js'),
     require(sandbox_app_path + '/build/wasm/native/alpha_shape_3d.js'));
-}).then(PRDC_JSLAB_ELECTRON_INIT_SANDBOX.startSandbox).catch(function(err) {
+}).then(PRDC_JSLAB_ENV.initializeSourceMaps).then(PRDC_JSLAB_ELECTRON_INIT_SANDBOX.startSandbox).catch(function(err) {
   ipcRenderer.removeListener('SandboxWindow', PRDC_JSLAB_ELECTRON_INIT_SANDBOX.queueStartupMessage);
   PRDC_JSLAB_ELECTRON_INIT_SANDBOX.logSandboxTestError(err);
   ipcRenderer.send('JSLAB_SANDBOX_FAILED', String(err && err.stack || err));

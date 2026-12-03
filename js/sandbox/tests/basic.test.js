@@ -13,6 +13,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER {
   /**
    * Creates basic diary harness.
    * @param {*} [current_path] Current path.
+   * @returns {Object}
    */
   static createBasicDiaryHarness(current_path = path.join('C:', 'work', 'jslab')) {
     var diary_calls = [];
@@ -60,6 +61,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER {
 
   /**
    * Creates basic beep harness.
+   * @returns {Object}
    */
   static createBasicBeepHarness() {
     var state = { beep_calls: 0 };
@@ -84,6 +86,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER {
   /**
    * Creates basic run harness.
    * @param {Object} [options] Options.
+   * @returns {Object}
    */
   static createBasicRunHarness(options = {}) {
     var run_calls = [];
@@ -120,6 +123,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER {
   /**
    * Creates basic install module harness.
    * @param {*} [system_output] System output.
+   * @returns {Object}
    */
   static createBasicInstallModuleHarness(system_output = 'install ok') {
     var errors = [];
@@ -141,6 +145,8 @@ class PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER {
           }
         },
         env: {
+          pathResolve: file => path.resolve(file),
+          checkDirectory: () => false,
           showOpenDialogSync: function() {
             return undefined;
           },
@@ -180,6 +186,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER {
 
   /**
    * Creates basic completions harness.
+   * @returns {Object}
    */
   static createBasicCompletionsHarness() {
     var jsl = {
@@ -192,6 +199,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER {
 
   /**
    * Creates basic matlab path harness.
+   * @returns {Object}
    */
   static createBasicMatlabPathHarness() {
     var save_path_calls = [];
@@ -258,37 +266,6 @@ class PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER {
         });
       },
       inter: {
-        fs: {
-          lstatSync: function(path_in) {
-            var file_key = normalizeFsPath(path_in);
-            var dir_key = normalizeDirPath(path_in);
-            if(files.has(file_key)) {
-              return {
-                size: 128,
-                mtime: new Date('2026-02-22T00:00:00Z'),
-                isDirectory: function() {
-                  return false;
-                },
-                isFile: function() {
-                  return true;
-                }
-              };
-            }
-            if(directories.has(dir_key)) {
-              return {
-                size: 0,
-                mtime: new Date('2026-02-22T00:00:00Z'),
-                isDirectory: function() {
-                  return true;
-                },
-                isFile: function() {
-                  return false;
-                }
-              };
-            }
-            return undefined;
-          }
-        },
         docs: {
           helpToJSON: function(name) {
             if(Object.prototype.hasOwnProperty.call(docs_map, name)) {
@@ -301,6 +278,13 @@ class PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER {
           }
         },
         env: {
+          _lstatPath: function(path_in) {
+            const is_directory = directories.has(normalizeDirPath(path_in));
+            if(is_directory || files.has(normalizeFsPath(path_in))) {
+              return { size: is_directory ? 0 : 128, mtime: new Date('2026-02-22T00:00:00Z'),
+                isDirectory: () => is_directory };
+            }
+          },
           readFileSync: function() {
             return '{}';
           },
@@ -412,6 +396,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER {
   /**
    * Normalizes path command output.
    * @param {*} out Out.
+   * @returns {*}
    */
   static normalizePathCommandOutput(out) {
     if(Array.isArray(out)) {
@@ -445,6 +430,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER {
   /**
    * Handles extract who names.
    * @param {*} out Out.
+   * @returns {*}
    */
   static extractWhoNames(out) {
     if(Array.isArray(out)) {
@@ -471,9 +457,154 @@ class PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER {
 
 const path = require('path');
 const { PRDC_JSLAB_LIB_BASIC } = require('../basic');
+const { PRDC_JSLAB_LIB } = require('../jslab');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 var tests = new PRDC_JSLAB_TESTS();
 
+
+tests.add('queryObjects limits property inspection and preserves breadth-first results', function(assert) {
+
+  /**
+   * Identifies objects to find in the workspace fixture.
+   */
+  class PRDC_JSLAB_SANDBOX_TESTS_QUERY_OBJECT {}
+
+  const first = new PRDC_JSLAB_SANDBOX_TESTS_QUERY_OBJECT();
+  const second = new PRDC_JSLAB_SANDBOX_TESTS_QUERY_OBJECT();
+  const data = Array(15000).fill(0);
+  data[0] = first;
+  data[2] = second;
+  data[3] = first;
+  data[14999] = new PRDC_JSLAB_SANDBOX_TESTS_QUERY_OBJECT();
+  let getter_calls = 0;
+  Object.defineProperty(data, '1', { get() { getter_calls++; return second; } });
+  let descriptor_reads = 0;
+  const wide = new Proxy(data, {
+    getOwnPropertyDescriptor(target, key) {
+      descriptor_reads++;
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    }
+  });
+  const { basic, jsl } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  jsl.context.wide = wide;
+  jsl.context.self = jsl.context;
+  assert.deepEqual(basic.queryObjects(PRDC_JSLAB_SANDBOX_TESTS_QUERY_OBJECT), [first, second]);
+  assert.equal(getter_calls, 0);
+  assert.ok(descriptor_reads <= 10000, `Read ${descriptor_reads} property descriptors.`);
+}, { tags: ['unit', 'basic'] });
+
+tests.add('update checks retire their HTTP requests and suppress messages on workspace cleanup', async function(assert) {
+  const { basic, jsl, error_calls } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  const messages = [];
+  let controller = new AbortController();
+  jsl.inter.execution = { signal: () => controller.signal };
+  jsl.inter.networking = { isOnline: () => true };
+  jsl.inter.lang = { string: id => String(id) };
+  jsl.inter.env.version = '1.0.0';
+  jsl.inter.env.disp = message => messages.push(message);
+  const original_fetch = globalThis.fetch;
+  try {
+    let complete;
+    globalThis.fetch = (_url, { signal }) => {
+      assert.equal(signal, controller.signal);
+      return new Promise(resolve => { complete = resolve; });
+    };
+    const first = basic.checkForUpdate();
+    controller.abort();
+    complete({ ok: true, json: () => { throw Error('Canceled response body was read'); } });
+    assert.equal(await first, false);
+
+    controller = new AbortController();
+    let start_fallback;
+    const fallback_started = new Promise(resolve => { start_fallback = resolve; });
+    globalThis.fetch = async (url, { signal }) => {
+      assert.equal(signal, controller.signal);
+      if(url.endsWith('/releases/latest')) return { status: 404 };
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        start_fallback();
+      });
+    };
+    const fallback = basic.checkForUpdate();
+    await fallback_started;
+    controller.abort();
+    assert.equal(await fallback, false);
+    assert.deepEqual(messages, []);
+    assert.deepEqual(error_calls, []);
+
+    controller = new AbortController();
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ tag_name: 'v1.1.0' }) });
+    assert.equal(await basic.checkForUpdate(), true);
+    assert.equal(messages.length, 1);
+  } finally {
+    globalThis.fetch = original_fetch;
+  }
+}, { tags: ['unit', 'basic'], timeout_ms: 2000 });
+
+tests.add('clearing the workspace retires a pending load before it can restore old variables', async function(assert) {
+  const { basic, jsl, error_calls } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  let lifetime = new AbortController();
+  jsl.inter.execution = { signal: () => lifetime.signal };
+  jsl.pathResolve = file => file;
+  let finish;
+  const serializer = basic._workspace_serializer;
+  jsl.inter.env.readFileSync = () => JSON.stringify(serializer.serializeWorkspace({ previous: 1 }));
+  serializer.deserializeWorkspace = (_payload, options) => {
+    assert.equal(options.signal, lifetime.signal);
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const loading = basic.load('workspace.json');
+  lifetime.abort();
+  const tick = require('node:timers/promises').setImmediate;
+  assert.equal(await Promise.race([loading, tick('still loading')]), false);
+  lifetime = new AbortController();
+  jsl.inter.env.readFileSync = () => JSON.stringify({ current: 2 });
+  assert.equal(await basic.load('workspace.json'), true);
+  finish({ workspace: { previous: 1 }, warnings: [] });
+  await tick();
+  assert.equal(jsl.context.current, 2);
+  assert.equal(Object.hasOwn(jsl.context, 'previous'), false);
+  assert.deepEqual(error_calls, []);
+}, { tags: ['unit', 'basic'] });
+
+tests.add('saving named workspace variables tolerates a variable named hasOwnProperty', async function(assert) {
+  const { basic, jsl, error_calls } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  Object.assign(jsl.context, { hasOwnProperty: 7, reading: 42, skipped: 9 });
+  let saved;
+  jsl.pathResolve = file => file;
+  jsl.inter.env.pathDirName = path.dirname;
+  jsl.inter.env.writeFileSync = (_file, contents) => { saved = contents; };
+  jsl.inter.env.readFileSync = () => saved;
+  basic.save('workspace.json', 'reading', 'hasOwnProperty', 'missing');
+  const restored = {};
+  assert.equal(await basic.load(restored, 'workspace.json'), true);
+  assert.deepEqual(restored, { reading: 42, hasOwnProperty: 7 });
+  assert.deepEqual(error_calls, []);
+}, { tags: ['unit', 'basic'] });
+
+tests.add('workspace save and load preserve a variable literally named __proto__', async function(assert) {
+  const { basic, jsl, error_calls } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  const data = { reading: 42 };
+  Object.defineProperty(jsl.context, '__proto__', { value: data, enumerable: true, configurable: true });
+  let saved;
+  jsl.pathResolve = file => file;
+  jsl.inter.format = { isTypedArray: () => false };
+  jsl.inter.env.pathDirName = path.dirname;
+  jsl.inter.env.writeFileSync = (_file, contents) => { saved = contents; };
+  jsl.inter.env.readFileSync = () => saved;
+
+  basic.save('workspace.json', '__proto__');
+  assert.equal(Object.hasOwn(JSON.parse(saved).root, '__proto__'), true);
+  for(const contents of [saved, JSON.stringify({ ['__proto__']: data })]) {
+    saved = contents;
+    const restored = {};
+    assert.equal(await basic.load(restored, 'workspace.json'), true);
+    assert.equal(Object.hasOwn(restored, '__proto__'), true);
+    assert.equal(Object.getPrototypeOf(restored), Object.prototype);
+    assert.deepEqual(restored.__proto__, data);
+  }
+  assert.deepEqual(error_calls, []);
+});
 
 tests.add('command getters retain their runtime when global jsl is replaced', function(assert) {
   var harness = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
@@ -553,6 +684,73 @@ tests.add('simulate command opens and controls Simulate without producing ans', 
   assert.equal(harness.jsl.ignore_output, true);
 }, { tags: ['unit', 'basic', 'simulate', 'modelica'] });
 
+tests.add('late Simulate results cannot suppress output in a newer command or workspace', async function(assert) {
+  const { jsl, basic } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  const controller = new AbortController();
+  const execution = jsl.inter.execution = { signal: () => controller.signal, current: {} };
+  let finish;
+  jsl.inter.env.simulate = () => new Promise(resolve => { finish = resolve; });
+  jsl.no_ans = false;
+  jsl.ignore_output = false;
+  const background = basic.simulate();
+  execution.current = {};
+  const result = { success: true };
+  finish(result);
+  assert.equal(await background, result);
+  assert.equal(jsl.no_ans, false);
+  assert.equal(jsl.ignore_output, false);
+
+  const pending = basic.simulate();
+  controller.abort();
+  try {
+    assert.equal(await Promise.race([pending, new Promise(resolve => setImmediate(() => resolve('pending')))]), false);
+  } finally {
+    finish({ success: true });
+    await pending;
+  }
+  assert.equal(jsl.no_ans, false);
+  assert.equal(jsl.ignore_output, false);
+}, { tags: ['unit', 'basic', 'simulate'] });
+
+tests.add('late clipboard writes cannot suppress output in a newer command or workspace', async function(assert) {
+  const { jsl, basic } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  const workspace = new AbortController();
+  const execution = jsl.inter.execution = { signal: () => workspace.signal, current: {} };
+  let finish, reject_write;
+  jsl.inter.env.copyText = text => {
+    assert.equal(text, 'copied');
+    return new Promise((resolve, reject) => { finish = resolve; reject_write = reject; });
+  };
+  jsl.no_ans = false;
+  jsl.ignore_output = false;
+  const old_command = basic.copy('copied');
+  execution.current = {};
+  finish();
+  await old_command;
+  assert.equal(jsl.no_ans, false);
+  assert.equal(jsl.ignore_output, false);
+
+  const active = basic.copy('copied');
+  finish();
+  await active;
+  assert.equal(jsl.no_ans, true);
+  assert.equal(jsl.ignore_output, true);
+  jsl.no_ans = false;
+  jsl.ignore_output = false;
+  const pending = basic.copy('copied');
+  workspace.abort();
+  try {
+    const { setImmediate: nextTurn } = require('node:timers/promises');
+    assert.equal(await Promise.race([pending, nextTurn('pending')]), undefined);
+    assert.equal(jsl.no_ans, false);
+    assert.equal(jsl.ignore_output, false);
+  } finally {
+    const observed = pending.catch(() => {});
+    reject_write(Error('Late clipboard failure'));
+    await observed;
+  }
+}, { tags: ['unit', 'basic'] });
+
 tests.add('terminal command returns an independently controllable window handle', function(assert) {
   var harness = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
   var calls = [];
@@ -579,6 +777,132 @@ tests.add('terminal command returns an independently controllable window handle'
   assert.equal(terminal_window.close(), true);
   assert.equal(harness.jsl.no_ans, true);
   assert.equal(harness.jsl.ignore_output, true);
+}, { tags: ['unit', 'basic', 'terminal'] });
+
+tests.add('Terminal handle returns false when the host rejects a queued command', function(assert) {
+  const { basic, jsl } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  jsl.inter.env.terminal = action => action === 'create' ? { id: 7 } : false;
+  const terminal = basic.terminal();
+  assert.equal(terminal.write('input'), false);
+  assert.equal(terminal.writeln('input'), false);
+  assert.equal(terminal.clear(), false);
+  assert.equal(terminal.focus(), false);
+  assert.equal(terminal.restart(), false);
+}, { tags: ['unit', 'basic', 'terminal'] });
+
+tests.add('Terminal waits release listeners on interruption and settle when their window closes', async function(assert) {
+  const { PRDC_JSLAB_LIB_NON_BLOCKING } = require('../non-blocking');
+  const { jsl, basic } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  const registered = new Map();
+  const listeners = { data: new Set(), exit: new Set(), state: new Set() };
+  let open = true;
+  Object.assign(jsl, {
+    _Promise: Promise,
+    addForCleanup(object, fn) {
+      registered.set(object, fn);
+      return () => registered.delete(object);
+    }
+  });
+  Object.assign(jsl.context, { setTimeout, clearTimeout });
+  Object.assign(jsl.inter, { Promise, setTimeout, clearTimeout, non_blocking: new PRDC_JSLAB_LIB_NON_BLOCKING(jsl) });
+  Object.assign(jsl.inter.env, {
+    terminal(action) {
+      if(action === 'create') return { id: 7, name: 'Terminal' };
+      if(action === 'status') return { open, running: open };
+      if(action === 'read') return '';
+      if(action === 'is-open') return open;
+      if(action === 'close') {
+        open = false;
+        return true;
+      }
+      return false;
+    },
+    terminalOn(_id, type, callback) {
+      listeners[type].add(callback);
+      return callback;
+    },
+    terminalOff(_id, type, callback) {
+      listeners[type].delete(callback);
+    }
+  });
+  const terminal = basic.terminal();
+  const pending = terminal.waitFor('output', 300);
+  jsl.inter.non_blocking._cancelWaits();
+  await assert.rejects(pending, /Wait cancelled/);
+  assert.equal(listeners.data.size + listeners.exit.size + listeners.state.size, 0);
+  assert.equal(registered.size, 0);
+
+  const env = jsl.inter.env;
+  const add = env.terminalOn;
+  const remove = env.terminalOff;
+  env.terminalOn = (id, type, callback) => {
+    if(type === 'state') throw Error('Terminal listener setup failed');
+    return add(id, type, callback);
+  };
+  await assert.rejects(() => terminal.waitFor('unreachable'), /Terminal listener setup failed/);
+  assert.equal(listeners.exit.size, 0);
+  assert.equal(registered.size, 0);
+
+  env.terminalOn = () => false;
+  await assert.rejects(terminal.waitFor('unreachable', 40), /Terminal window closed/);
+  assert.equal((await terminal.waitForExit(40)).closed, true);
+  assert.equal(registered.size, 0);
+
+  env.terminalOn = (id, type, callback) => {
+    const subscribed = add(id, type, callback);
+    if(type === 'data') subscribed('immediate');
+    return subscribed;
+  };
+  assert.equal(await terminal.waitFor('immediate'), 'immediate');
+  assert.equal(listeners.data.size + listeners.exit.size + listeners.state.size, 0);
+  assert.equal(registered.size, 0);
+
+  env.terminalOn = add;
+  env.terminalOff = (id, type, callback) => {
+    remove(id, type, callback);
+    if(type === 'exit') throw Error('Terminal listener release failed');
+  };
+  const release_failure = terminal.waitFor('release');
+  for(const callback of listeners.data) callback('release');
+  await assert.rejects(release_failure, /Terminal listener release failed/);
+  assert.equal(listeners.data.size + listeners.exit.size + listeners.state.size, 0);
+  assert.equal(registered.size, 0);
+  env.terminalOff = remove;
+
+  const output = terminal.waitFor('text');
+  for(const callback of listeners.data) callback('text');
+  assert.equal(await output, 'text');
+
+  const marker = '[terminal ready]';
+  const chunk = 'x'.repeat(1024);
+  const matching = terminal.waitFor(marker);
+  const includes = String.prototype.includes;
+  let largest_search = 0;
+  try {
+    String.prototype.includes = function(value, ...args) {
+      if(value === marker) largest_search = Math.max(largest_search, this.length);
+      return includes.call(this, value, ...args);
+    };
+    for(let index = 0; index < 64; index++) {
+      for(const callback of listeners.data) callback(chunk);
+    }
+    for(const text of ['[terminal ', 'rea', 'dy]\n']) {
+      for(const callback of listeners.data) callback(text);
+    }
+  } finally {
+    String.prototype.includes = includes;
+  }
+  assert.equal(await matching, chunk.repeat(64) + marker + '\n');
+  assert.ok(largest_search <= chunk.length + marker.length - 1, 'Scanned ' + largest_search + ' characters');
+
+  const exit = terminal.waitForExit(300);
+  const abandoned = terminal.waitFor('missing', 300);
+  const rejected = assert.rejects(abandoned, /Terminal window closed/);
+  assert.equal(terminal.close(), true);
+  assert.equal((await exit).closed, true);
+  await rejected;
+  assert.equal(listeners.data.size + listeners.exit.size + listeners.state.size, 0);
+  assert.equal(registered.size, 0);
 }, { tags: ['unit', 'basic', 'terminal'] });
 
 tests.add('diary accepts explicit on/off tokens', function(assert) {
@@ -652,13 +976,56 @@ tests.add('run leaves nested script executions without top-level finish attentio
   assert.equal(harness.jsl.pending_top_level_script_finish, false);
 }, { tags: ['unit', 'basic'] });
 
+tests.add('workspace clear stops browser example commands waiting for files', async function(assert) {
+  const { basic, jsl } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicRunHarness();
+  const workspace = new AbortController();
+  let current = workspace;
+  jsl.inter.execution = { signal: () => current.signal };
+  const env = jsl.inter.env;
+  const effects = [];
+  let prepare;
+  const folder = '/workspace/examples';
+  env.prepareExamples = () => new Promise(resolve => { prepare = resolve; });
+  env.pathIsAbsolute = () => false;
+  env.pathJoin = (...parts) => parts.join('/');
+  env.cd = value => effects.push(['directory', value]);
+  basic.edit = value => effects.push(['editor', value]);
+  const opened = basic.openExample('plot2D.jsl');
+  const finish_open = prepare;
+  const navigated = basic.openExamplesFolder();
+  const finish_navigation = prepare;
+  const afterTurn = require('node:timers/promises').setImmediate;
+  try {
+    workspace.abort();
+    assert.deepEqual(await Promise.race([Promise.all([opened, navigated]), afterTurn('pending')]), [undefined, undefined]);
+  } finally {
+    finish_open(folder);
+    finish_navigation(folder);
+    await Promise.allSettled([opened, navigated]);
+  }
+  assert.deepEqual(effects, []);
 
-tests.add('installModule in basic runs npm install and can show output', function(assert) {
+  current = new AbortController();
+  env.prepareExamples = async () => folder;
+  assert.equal(await basic.goToExamplesFolder(), folder);
+  await basic.openExample('plot2D.jsl');
+  assert.deepEqual(effects, [['directory', folder], ['editor', folder + '/plot2D.jsl']]);
+}, { tags: ['unit', 'basic'] });
+
+
+tests.add('installModule runs npm install in a workspace-relative module directory', function(assert) {
   var harness = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicInstallModuleHarness('install done');
+  const directory = path.resolve('workspace-fixture', 'module');
+  const { env } = harness.basic.jsl.inter;
+  env._resolveFsPath = file => path.resolve('workspace-fixture', file);
+  env.checkDirectory = candidate => candidate === directory;
+  env.showOpenDialogSync = () => assert.fail('An explicit module directory must not open a picker');
+  harness.basic.jsl.pathResolve = () => false;
 
-  harness.basic.installModule('C:\\work\\module', true);
+  harness.basic.installModule('module', true);
 
   assert.equal(harness.system_calls.length, 1);
+  assert.equal(harness.system_calls[0].options.cwd, directory + '\\');
   assert.ok(harness.system_calls[0].command.includes('npm-cli.js'));
   assert.ok(harness.system_calls[0].command.includes(' install '));
   assert.deepEqual(harness.disp_calls, ['install done']);
@@ -755,6 +1122,42 @@ tests.add('console completion and eager preview do not invoke accessors', functi
   assert.equal(getter_calls, 0);
 }, { tags: ['unit', 'basic', 'console'] });
 
+tests.add('console suggestions and previews tolerate revoked workspace proxies', function(assert) {
+  const harness = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicCompletionsHarness();
+  const revoked = Proxy.revocable({}, {});
+  const retired_function = Proxy.revocable(() => {}, {});
+  harness.jsl.context.retired = revoked.proxy;
+  harness.jsl.context.retiredFunction = retired_function.proxy;
+  harness.jsl.context.local = Object.assign(Object.create(revoked.proxy), { own: 1 });
+  harness.jsl.inter = {
+    env: { babel_parser: require('@babel/parser') },
+    format: { _consoleValue: value => String(value) }
+  };
+  revoked.revoke();
+  retired_function.revoke();
+
+  assert.deepEqual(harness.basic.getCompletions({ expression: 'retired', input: 'retired.' }).items, []);
+  assert.deepEqual(harness.basic.getCompletions({ expression: 'local', input: 'local.' }).items, ['own']);
+  assert.deepEqual(harness.basic.getCompletions({ start: 'retired', input: 'retired.get(' }).items,
+    ['retired', 'retiredFunction']);
+  assert.equal(harness.basic._getConsolePreview('retired').success, false);
+  assert.equal(harness.basic._getConsolePreview('retired.member').success, false);
+  assert.equal(harness.basic.getCompletions({ input: 'retiredFunction(' }).argument_hint, null);
+}, { tags: ['unit', 'basic', 'console'] });
+
+tests.add('console member completion and preview stop at a repeated prototype', function(assert) {
+  const vm = require('node:vm');
+  const harness = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicCompletionsHarness();
+  const value = new Proxy({ own: 1 }, { getPrototypeOf: () => value });
+  harness.jsl.context.value = value;
+  harness.jsl.inter = { env: { babel_parser: require('@babel/parser') } };
+  const { basic } = harness;
+  assert.deepEqual(vm.runInNewContext('basic.getCompletions({ expression: "value" }).items',
+    { basic }, { timeout: 100 }), ['own']);
+  assert.equal(vm.runInNewContext('basic._getConsolePreview("value.missing").success',
+    { basic }, { timeout: 100 }), false);
+}, { tags: ['unit', 'basic', 'console'] });
+
 tests.add('console eager preview safely evaluates primitive expressions', function(assert) {
   var harness = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicCompletionsHarness();
   var getter_calls = 0;
@@ -778,6 +1181,23 @@ tests.add('console eager preview safely evaluates primitive expressions', functi
   assert.equal(harness.basic._getConsolePreview('true ? 4 : dangerous').value.value, 4);
   assert.equal(harness.basic._getConsolePreview('dangerous + 1').success, false);
   assert.equal(getter_calls, 0);
+}, { tags: ['unit', 'basic', 'console'] });
+
+tests.add('console Map completion limits the key preview without invoking a user key method', function(assert) {
+  const harness = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicCompletionsHarness();
+  const map = new Map(Array.from({ length: 1200 }, (_, index) => ['key' + index, index]));
+  let custom_calls = 0;
+  map.keys = () => {
+    custom_calls++;
+    return Map.prototype.keys.call(map);
+  };
+  harness.jsl.context.entries = map;
+  harness.jsl.inter = { env: { babel_parser: require('@babel/parser') } };
+
+  const result = harness.basic.getCompletions({ input: 'entries.get(' });
+  assert.equal(custom_calls, 0);
+  assert.equal(result.items.length, 1000);
+  assert.equal(result.items.at(-1), '"key999"');
 }, { tags: ['unit', 'basic', 'console'] });
 
 tests.add('console history completions are ordered and deduplicated', function(assert) {
@@ -894,6 +1314,16 @@ tests.add('who supports wildcard filters', function(assert) {
   assert.equal(names.includes('beta'), false);
 }, { tags: ['unit', 'basic'] });
 
+tests.add('workspace wildcard searches finish when repeated fragments nearly match a name', function(assert) {
+  const vm = require('node:vm');
+  const { basic, setWorkspaceProperties } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicMatlabPathHarness();
+  const name = 'a'.repeat(60);
+  setWorkspaceProperties([name, name + 'b']);
+  const pattern = '*a'.repeat(12) + 'b';
+  const matches = vm.runInNewContext('basic.who(pattern)', { basic, pattern }, { timeout: 100 });
+  assert.deepEqual(matches, [name + 'b']);
+}, { tags: ['unit', 'basic'] });
+
 tests.add('whos exposes workspace rows with type details', function(assert) {
   var harness = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicMatlabPathHarness();
 
@@ -934,6 +1364,27 @@ tests.add('whos supports wildcard filters', function(assert) {
   assert.equal(out.length, 2);
   assert.equal(out[0][0], 'alpha');
   assert.equal(out[1][0], 'gamma1');
+}, { tags: ['unit', 'basic'] });
+
+tests.add('workspace name filters work with more names than one JavaScript call can accept', function(assert) {
+  const harness = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicMatlabPathHarness();
+  const names = Array.from({ length: 150000 }, (_, index) => 'variable' + index);
+  harness.setWorkspaceProperties(['other', names.at(-1), names[0]]);
+  assert.deepEqual(harness.basic.who(names), [names.at(-1), names[0]]);
+}, { tags: ['unit', 'basic'] });
+
+tests.add('who and whos compile each wildcard once and keep literal filters exact', function(assert) {
+  const harness = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicMatlabPathHarness();
+  const names = ['literal.name', 'literalXname', 'alpha1', 'alpha10', 'other'];
+  harness.setWorkspaceProperties(names);
+  harness.setWorkspaceRows(names.map(name => [name, 'number', 'Number']));
+  const compile = harness.basic._wildcardMatcher.bind(harness.basic);
+  const patterns = [];
+  harness.basic._wildcardMatcher = pattern => { patterns.push(pattern); return compile(pattern); };
+  const filters = ['alpha?', 'alpha?', 'literal.name'];
+  assert.deepEqual(harness.basic.who(filters), ['literal.name', 'alpha1']);
+  assert.deepEqual(harness.basic.whos(filters).map(row => row[0]), ['literal.name', 'alpha1']);
+  assert.deepEqual(patterns, ['alpha?', 'alpha?']);
 }, { tags: ['unit', 'basic'] });
 
 tests.add('which supports -all option and returns all matches from search paths', function(assert) {
@@ -1002,6 +1453,27 @@ tests.add('dir and ls list directory contents and wildcard matches', function(as
   assert.equal(dir_out[0].isdir, false);
 }, { tags: ['unit', 'basic'] });
 
+if(globalThis.jsl && process.versions.electron) {
+  tests.add('desktop dir reports metadata for workspace files under a wildcard', function(assert) {
+    const fs = require('node:fs');
+    const { tmpdir } = require('node:os');
+    const root = fs.mkdtempSync(path.join(tmpdir(), 'jslab-dir-fixture-'));
+    const file = path.join(root, 'readings.csv');
+    try {
+      fs.writeFileSync(file, '1,2\n');
+      const [item] = jsl.inter.basic.dir(path.join(root, '*.csv'));
+      assert.equal(item?.name, 'readings.csv');
+      assert.equal(item.folder, root);
+      assert.equal(item.bytes, 4);
+      assert.equal(item.isdir, false);
+      assert.equal(item.date.getTime(), fs.lstatSync(file).mtime.getTime());
+    } finally {
+      fs.rmSync(file, { force: true });
+      fs.rmdirSync(root);
+    }
+  }, { tags: ['integration', 'basic'] });
+}
+
 tests.add('exist returns MATLAB-like codes and supports typed checks', function(assert) {
   var harness = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicMatlabPathHarness();
   var folder = path.join(harness.jsl.current_path, 'data');
@@ -1055,5 +1527,210 @@ tests.add('dbstop dbclear and dbstatus validate and forward every configuration 
   assert.throws(() => basic.dbclear('file', 0));
   assert.equal(Object.getOwnPropertyDescriptor(jsl.context, 'keyboard').get instanceof Function, true);
 }, { tags: ['unit', 'basic', 'debugger'] });
+
+tests.add('explicit workspace refresh publishes current sandbox data', function(assert) {
+  const { basic, jsl } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  const snapshots = [];
+  jsl.inter.env.setWorkspace = () => snapshots.push(jsl.context.recent);
+  jsl.inter.env.updateWorkspace = () => { throw Error('Workspace redraw used cached data'); };
+  jsl.context.recent = 1;
+  basic.updateWorkspace();
+  assert.deepEqual(snapshots, [1]);
+  assert.equal(jsl.no_ans, true);
+  assert.equal(jsl.ignore_output, true);
+}, { tags: ['unit', 'sandbox', 'workspace'] });
+
+tests.add('saved function monitors stop logging after interruption or unmonitoring', function(assert) {
+  const { basic, jsl } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  const execution = jsl.inter.execution = { generation: 0 };
+  const reports = [];
+  jsl.inter.env.disp = (message, args) => reports.push([message, args]);
+  const original = jsl.context.compute = function compute(value) { return this.offset + value; };
+  jsl.context.alias = original;
+  const old = basic.monitor(original);
+  assert.equal(old.call({ offset: 1 }, 2), 3);
+  assert.equal(reports.length, 1);
+
+  execution.generation++;
+  assert.equal(old.call({ offset: 2 }, 3), 5);
+  assert.equal(reports.length, 1);
+
+  Object.defineProperty(jsl.context, 'alias', {
+    configurable: true, get() { throw Error('Do not read a replacement getter'); }
+  });
+  const current = basic.monitor(jsl.context.compute);
+  assert.ok(current !== old);
+  assert.equal(jsl.context.compute, current);
+  assert.equal(current.call({ offset: 4 }, 3), 7);
+  assert.equal(reports.length, 2);
+  assert.equal(basic.unmonitor(current), true);
+  assert.equal(jsl.context.compute, original);
+  assert.equal(current.call({ offset: 5 }, 3), 8);
+  assert.equal(reports.length, 2);
+}, { tags: ['unit', 'basic'] });
+
+tests.add('function monitoring preserves constructor behavior and can change modes in place', function(assert) {
+  const { basic, jsl } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  const messages = [];
+  jsl.inter.env.disp = message => messages.push(message);
+  const Reading = jsl.context.Reading = function Reading(value) {
+    this.value = value;
+  };
+  Reading.unit = () => 'V';
+  Reading.prototype.sample = function() { return this.value; };
+  const wrapped = basic.monitor(Reading);
+  const instance = new wrapped(3);
+  assert.ok(instance instanceof Reading);
+  assert.equal(instance.sample(), 3);
+  assert.equal(wrapped.unit(), 'V');
+  assert.equal(messages.length, 1);
+  assert.equal(basic.debugFunction(Reading), wrapped);
+  assert.equal(basic._monitored_functions.get(wrapped).break_on_call, true);
+  assert.equal(basic.monitor(wrapped), wrapped);
+  assert.equal(basic._monitored_functions.get(wrapped).break_on_call, false);
+  basic.unmonitor(wrapped);
+  assert.equal(jsl.context.Reading, Reading);
+});
+
+tests.add('event monitors retire at workspace cleanup without removing other listeners', async function(assert) {
+  const { basic, jsl } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  const execution = jsl.inter.execution = { generation: 0 };
+  jsl.cleanup_registry = [];
+  jsl.addForCleanup = PRDC_JSLAB_LIB.prototype.addForCleanup;
+  const reports = [];
+  jsl.inter.env.disp = event => reports.push(event.type);
+  const target = new EventTarget();
+  let external_calls = 0;
+  target.addEventListener('click', () => { external_calls++; });
+
+  basic.monitorEvents(target, ['click', 'input']);
+  basic.monitorEvents(target, 'click');
+  assert.equal(jsl.cleanup_registry.length, 1);
+  const old_click = basic.getEventListeners(target).click[0].listener;
+  const old_cleanup = jsl.cleanup_registry[0].fun;
+  basic.unmonitorEvents(target, 'input');
+  target.dispatchEvent(new Event('input'));
+  target.dispatchEvent(new Event('click'));
+  assert.deepEqual(reports, ['click']);
+
+  execution.generation++;
+  target.dispatchEvent(new Event('click'));
+  assert.deepEqual(reports, ['click']);
+  await PRDC_JSLAB_LIB.prototype.doCleanup.call(jsl);
+  assert.deepEqual(basic.getEventListeners(target), {});
+
+  basic.monitorEvents(target, 'click');
+  old_cleanup();
+  old_click(new Event('click'));
+  target.dispatchEvent(new Event('click'));
+  assert.deepEqual(reports, ['click', 'click']);
+  assert.equal(external_calls, 3);
+  basic.unmonitorEvents(target);
+  assert.equal(jsl.cleanup_registry.length, 0);
+}, { tags: ['unit', 'basic'] });
+
+tests.add('unmonitorEvents stops logging the selected event groups', function(assert) {
+  const { basic, jsl } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  jsl.cleanup_registry = [];
+  jsl.addForCleanup = PRDC_JSLAB_LIB.prototype.addForCleanup;
+  const reports = [];
+  jsl.inter.env.disp = event => reports.push(event.type);
+  const target = new EventTarget();
+  let moves = 0;
+  target.addEventListener('mousemove', () => { moves++; });
+
+  basic.monitorEvents(target, ['mouse', 'key', 'resize']);
+  target.dispatchEvent(new Event('mousemove'));
+  basic.unmonitorEvents(target, 'mouse');
+  target.dispatchEvent(new Event('mousemove'));
+  target.dispatchEvent(new Event('keydown'));
+  basic.unmonitorEvents(target, ['key', 'resize']);
+  target.dispatchEvent(new Event('keydown'));
+  target.dispatchEvent(new Event('resize'));
+  assert.deepEqual(reports, ['mousemove', 'keydown']);
+  assert.equal(moves, 2);
+  assert.deepEqual(basic.getEventListeners(target), {});
+  assert.equal(jsl.cleanup_registry.length, 0);
+}, { tags: ['unit', 'basic'] });
+
+tests.add('a failed event listener removal retires the whole monitor and still detaches other handlers', async function(assert) {
+  const { basic, jsl } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  jsl.cleanup_registry = [];
+  jsl.addForCleanup = PRDC_JSLAB_LIB.prototype.addForCleanup;
+  const reports = [];
+  jsl.inter.env.disp = event => reports.push(event.type);
+  const removed = [];
+  let listeners;
+  const target = {
+    addEventListener(type) {
+      if(type === 'disabled') throw Error('Listener registration failed');
+    },
+    removeEventListener(type) {
+      removed.push(type);
+      if(type === 'click') {
+        listeners.input[0].listener(new Event('input'));
+        throw Error('Listener release failed');
+      }
+    }
+  };
+  assert.throws(() => basic.monitorEvents(target, 'disabled'), /Listener registration failed/);
+  assert.equal(jsl.cleanup_registry.length, 0);
+  basic.monitorEvents(target, ['click', 'input']);
+  listeners = basic.getEventListeners(target);
+  await assert.rejects(PRDC_JSLAB_LIB.prototype.doCleanup.call(jsl), /Listener release failed/);
+  assert.deepEqual(removed, ['click', 'input']);
+  assert.deepEqual(basic.getEventListeners(target), {});
+  listeners.click[0].listener(new Event('click'));
+  listeners.input[0].listener(new Event('input'));
+  assert.deepEqual(reports, []);
+  basic.monitorEvents(target, 'input');
+  assert.equal(jsl.cleanup_registry.length, 1);
+  basic.unmonitorEvents(target);
+  assert.equal(jsl.cleanup_registry.length, 0);
+}, { tags: ['unit', 'basic'] });
+
+tests.add('event monitor releases a native listener registered after workspace cleanup', async function(assert) {
+  const { basic, jsl } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  jsl.cleanup_registry = [];
+  jsl.addForCleanup = PRDC_JSLAB_LIB.prototype.addForCleanup;
+  const registrations = new Set(), attempted = [];
+  let retired;
+  const target = {
+    addEventListener(type, callback) {
+      attempted.push(type);
+      retired = PRDC_JSLAB_LIB.prototype.doCleanup.call(jsl);
+      registrations.add(callback);
+    },
+    removeEventListener(_type, callback) { registrations.delete(callback); }
+  };
+  basic.monitorEvents(target, ['click', 'input']);
+  await retired;
+  assert.deepEqual(attempted, ['click']);
+  assert.equal(registrations.size, 0);
+  assert.equal(jsl.cleanup_registry.length, 0);
+  assert.deepEqual(basic.getEventListeners(target), {});
+}, { tags: ['unit', 'basic'] });
+
+tests.add('collected event targets release monitor cleanup registrations', async function(assert) {
+  if(typeof globalThis.gc !== 'function') return;
+  const { basic, jsl } = PRDC_JSLAB_SANDBOX_TESTS_BASIC_TEST_HELPER.createBasicDiaryHarness();
+  jsl.cleanup_registry = [];
+  jsl.addForCleanup = PRDC_JSLAB_LIB.prototype.addForCleanup;
+  const retained = new EventTarget();
+  basic.monitorEvents(retained, 'input');
+  try {
+    for(let index = 0; index < 200; index++) basic.monitorEvents(new EventTarget(), 'input');
+    assert.equal(jsl.cleanup_registry.length, 201);
+    for(let attempt = 0; attempt < 40 && jsl.cleanup_registry.length > 1; attempt++) {
+      await new Promise(setImmediate);
+      globalThis.gc();
+    }
+    assert.equal(jsl.cleanup_registry.length, 1);
+    assert.equal(basic.getEventListeners(retained).input.length, 1);
+  } finally {
+    basic.unmonitorEvents(retained);
+  }
+  assert.equal(jsl.cleanup_registry.length, 0);
+}, { tags: ['unit', 'basic'] });
 
 exports.MODULE_TESTS = tests;

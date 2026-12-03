@@ -549,7 +549,7 @@ In BibTeX format:
 
 In order to download necessary tools, clone the repository, and install dependencies via npm, you need network access.
 
-- **Node.js:** Ensure that Node.js is installed on your system. You can download it from the official website: [https://nodejs.org/](https://nodejs.org/)
+- **Node.js:** Building JSLAB from source requires [Node.js 22.12 or later](https://nodejs.org/).
 - **npm:** npm is typically installed alongside Node.js.
 - **Optional native extensions:** node-gyp is included for compiling user extensions. If you use this feature, install its operating-system prerequisites from: [https://github.com/nodejs/node-gyp](https://github.com/nodejs/node-gyp)
 - **Git:** Suggested for cloning the repository. Download it from the official website: [https://git-scm.com/](https://git-scm.com/)

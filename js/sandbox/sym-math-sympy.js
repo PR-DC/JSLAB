@@ -5,6 +5,8 @@
  * info@pr-dc.com
  */
 
+const { PRDC_JSLAB_SYMBOLIC_MATH_RUNTIME } = require('./sym-math-runtime');
+
 /**
  * Class for JSLAB symbolic submodule.
  */
@@ -19,10 +21,9 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
     this.jsl = jsl;
 
     this.loaded = false;
-    this._loading = null;
+    this._runtime = new PRDC_JSLAB_SYMBOLIC_MATH_RUNTIME(jsl, () => this._load());
 
     this._var_counter = 0;
-    this._symbols = [];
   }
 
   /**
@@ -30,25 +31,35 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
    * @returns {Promise<void>} A promise that resolves when the libraries are loaded.
    */
   async load() {
-    if(!this.loaded && !this._loading) {
-      this._loading = this._load().finally(() => {
-        this._loading = null;
-      });
-    }
-    await this._loading;
+    if(this.loaded) return;
+    await this._runtime.load(pyodide => {
+      if(this.loaded) return;
+      this._resetGlobals(pyodide);
+      this.pyodide = pyodide;
+      this.loaded = true;
+    });
   }
 
   /**
    * Initializes the Python runtime and its symbolic packages.
+   * @returns {Promise<Object>} Initialized Python runtime.
    */
   async _load() {
-    this.pyodide = await this.jsl.inter.loadPyodide({
+    const pyodide = await this.jsl.inter.loadPyodide({
       indexURL: this.jsl.app_path + '/lib/sympy-0.26.2/'
     });
-    await this.pyodide.loadPackage(['sympy', 'numpy'], { messageCallback: () => {} });
-    this.pyodide.runPython('globals().clear()');
-    this.pyodide.runPython('from sympy import *\nimport numpy as np');
-    this.loaded = true;
+    await pyodide.loadPackage(['sympy', 'numpy'], { messageCallback: () => {} });
+    return pyodide;
+  }
+
+  /**
+   * Clears Python globals and restores the standard symbolic imports.
+   * @param {Object} pyodide Initialized Python runtime.
+   * @returns {void}
+   */
+  _resetGlobals(pyodide) {
+    pyodide.runPython('globals().clear()');
+    pyodide.runPython('from sympy import *\nimport numpy as np');
   }
 
   /**
@@ -70,9 +81,7 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
     if(typeof name == 'undefined') {
       name = this._nextVar();
     }
-    var symbol = new PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL(this.jsl, name, value);
-    this._symbols.push(symbol);
-    return symbol;
+    return new PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL(this.jsl, name, value, this._runtime.lifetime.signal);
   }
 
   /**
@@ -81,16 +90,14 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
    * @returns {string} The name of the symbolic variable.
    */
   getSymbolName(symbol) {
-    if(typeof symbol == 'object' && symbol.constructor.name === 'PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL') {
-      return symbol.name;
-    } else {
-      return symbol;
-    }
+    return symbol instanceof PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL ?
+      symbol._nameForLifetime(this._runtime.lifetime.signal) : symbol;
   }
 
   /**
    * Checks if the symbolic libraries are loaded. Throws an error if not.
    * @throws {Error} If the symbolic libraries are not loaded.
+   * @returns {void}
    */
   checkLoaded() {
     if(!this.loaded) {
@@ -171,20 +178,7 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
    * @returns {PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL} The resulting symbolic expression after multiplication.
    */
   mul(...args) {
-    var obj = this;
-    this.checkLoaded();
-
-    var expr = args
-      .map(function(item) {
-        return obj.getSymbolName(item);
-      }).join(' * ');
-
-    var symbol = this._newSymbol();
-    symbol.setValue(this.eval(`
-      ${symbol.name} = ${expr}
-      ${symbol.name}
-    `));
-    return symbol;
+    return this._arithmetic('*', args);
   }
 
   /**
@@ -193,20 +187,7 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
    * @returns {PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL} The resulting symbolic expression after division.
    */
   div(...args) {
-    var obj = this;
-    this.checkLoaded();
-
-    var expr = args
-      .map(function(item) {
-        return obj.getSymbolName(item);
-      }).join(' / ');
-
-    var symbol = this._newSymbol();
-    symbol.setValue(this.eval(`
-      ${symbol.name} = ${expr}
-      ${symbol.name}
-    `));
-    return symbol;
+    return this._arithmetic('/', args);
   }
 
   /**
@@ -215,20 +196,7 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
    * @returns {PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL} The resulting symbolic expression after addition.
    */
   plus(...args) {
-    var obj = this;
-    this.checkLoaded();
-
-    var expr = args
-      .map(function(item) {
-        return obj.getSymbolName(item);
-      }).join(' + ');
-
-    var symbol = this._newSymbol();
-    symbol.setValue(this.eval(`
-      ${symbol.name} = ${expr}
-      ${symbol.name}
-    `));
-    return symbol;
+    return this._arithmetic('+', args);
   }
 
   /**
@@ -237,20 +205,7 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
    * @returns {PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL} The resulting symbolic expression after subtraction.
    */
   minus(...args) {
-    var obj = this;
-    this.checkLoaded();
-
-    var expr = args
-      .map(function(item) {
-        return obj.getSymbolName(item);
-      }).join(' - ');
-
-    var symbol = this._newSymbol();
-    symbol.setValue(this.eval(`
-      ${symbol.name} = ${expr}
-      ${symbol.name}
-    `));
-    return symbol;
+    return this._arithmetic('-', args);
   }
 
   /**
@@ -260,14 +215,21 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
    * @returns {PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL} The resulting symbolic expression after exponentiation.
    */
   pow(expr, n) {
+    return this._arithmetic('**', [expr, n]);
+  }
+
+  /**
+   * Evaluates an operator with each supplied expression grouped as one operand.
+   * @param {string} operator Python arithmetic operator.
+   * @param {Array<PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL|string|number>} operands Input expressions.
+   * @returns {PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL} Result owned by this symbolic workspace.
+   */
+  _arithmetic(operator, operands) {
     this.checkLoaded();
-
-    expr = this.getSymbolName(expr);
-    n = this.getSymbolName(n);
-
-    var symbol = this._newSymbol();
+    const expr = operands.map(value => '(' + this.getSymbolName(value) + ')').join(' ' + operator + ' ');
+    const symbol = this._newSymbol();
     symbol.setValue(this.eval(`
-      ${symbol.name} = ${expr}**${n}
+      ${symbol.name} = ${expr}
       ${symbol.name}
     `));
     return symbol;
@@ -285,7 +247,7 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
 
     var symbol = this._newSymbol();
     symbol.setValue(this.eval(`
-      ${symbol.name} = ${expr}.T
+      ${symbol.name} = (${expr}).T
       ${symbol.name}
     `));
     return symbol;
@@ -303,7 +265,7 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
 
     var symbol = this._newSymbol();
     symbol.setValue(this.eval(`
-      ${symbol.name} = ${expr}.inv()
+      ${symbol.name} = (${expr}).inv()
       ${symbol.name}
     `));
     return symbol;
@@ -321,7 +283,7 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
 
     var symbol = this._newSymbol();
     symbol.setValue(this.eval(`
-      ${symbol.name} = ${expr}.det()
+      ${symbol.name} = (${expr}).det()
       ${symbol.name}
     `));
     return symbol;
@@ -394,19 +356,19 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
     if(Array.isArray(val)) {
       val = JSON.stringify(val);
       symbol.setValue(this.eval(`
-        ${symbol.name} = [${expr}.subs(${x}, val).evalf() for val in ${val}]
+        ${symbol.name} = [(${expr}).subs(${x}, val).evalf() for val in ${val}]
         ${symbol.name}
       `));
     } else {
       val = this.getSymbolName(val);
       if(this.jsl.inter.isNumber(val)) {
         symbol.setValue(this.eval(`
-          ${symbol.name} = ${expr}.subs(${x}, ${val}).evalf()
+          ${symbol.name} = (${expr}).subs(${x}, ${val}).evalf()
           ${symbol.name}
         `));
       } else {
         symbol.setValue(this.eval(`
-          ${symbol.name} = ${expr}.subs(${x}, ${val})
+          ${symbol.name} = (${expr}).subs(${x}, ${val})
           ${symbol.name}
         `));
       }
@@ -435,6 +397,7 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
   /**
    * Displays the LaTeX representation of a symbolic expression.
    * @param {PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL|string} expr - The expression to display in LaTeX format.
+   * @returns {void}
    */
   showLatex(expr) {
     expr = this.getSymbolName(expr);
@@ -444,6 +407,7 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
   /**
    * Displays the LaTeX string of a symbolic expression.
    * @param {PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL|string} expr - The expression to convert to a LaTeX string.
+   * @returns {void}
    */
   dispLatex(expr) {
     expr = this.getSymbolName(expr);
@@ -452,16 +416,15 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMPY {
 
   /**
    * Clears all symbolic variables and resets the symbolic math environment.
+   * @returns {void}
    */
   clear() {
+    this._runtime.clear();
     if(this.loaded) {
-      this.pyodide.runPython('globals().clear()');
-      this.pyodide.runPython(`
-        from sympy import *
-        import numpy as np
-      `);
+      this.loaded = false;
       this._var_counter = 0;
-      this._symbols = [];
+      this._resetGlobals(this.pyodide);
+      this.loaded = true;
     }
   }
 }
@@ -473,6 +436,7 @@ exports.PRDC_JSLAB_SYMBOLIC_MATH_SYMPY = PRDC_JSLAB_SYMBOLIC_MATH_SYMPY;
  */
 class PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL {
   #jsl;
+  #lifetime;
 
   /**
    * Constructs a symbolic math symbol with a name and initial value.
@@ -480,16 +444,29 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL {
    * @param {Object} jsl - Reference to the main JSLAB object.
    * @param {string} name - The name of the symbolic variable.
    * @param {*} value - The initial value of the symbolic variable.
+   * @param {AbortSignal} lifetime Symbolic session that owns the variable name.
    */
-  constructor(jsl, name, value) {
+  constructor(jsl, name, value, lifetime) {
     this.#jsl = jsl;
+    this.#lifetime = lifetime;
     this.name = name;
     this.value = value;
   }
 
   /**
+   * Returns the engine name only in the session that created the handle.
+   * @param {AbortSignal} lifetime Session evaluating the expression.
+   * @returns {string} Current engine variable name.
+   */
+  _nameForLifetime(lifetime) {
+    if(this.#lifetime !== lifetime) throw new Error(this.#jsl.inter.lang.string(792));
+    return this.name;
+  }
+
+  /**
    * Sets the value of the symbolic variable.
    * @param {*} value - The new value to assign to the symbolic variable.
+   * @returns {void}
    */
   setValue(value) {
     this.value = value;
@@ -498,6 +475,8 @@ class PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL {
 
   /**
    * Decodes symbolic engine output, retaining nested lists and symbolic entries.
+   * @param {*} result
+   * @returns {*}
    */
   static _parse(result) {
     result = result.trim().replace(/^matrix(?=\[)/, '');

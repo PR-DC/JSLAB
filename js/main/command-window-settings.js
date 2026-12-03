@@ -129,6 +129,7 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_SETTINGS.prototype, {
    * Saves the current log of the command window to a file.
    */
   saveLog() {
+    if(this.win._closing) return;
     const { fs, host } = this.win.platform;
     let options = {
       title: language.currentString(150),
@@ -142,7 +143,7 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_SETTINGS.prototype, {
 
     var obj = this;
     host.invoke('dialog', 'showSaveDialog', options).then(function(result) {
-      if(!result.canceled) {
+      if(!obj.win._closing && !result.canceled) {
         var data = '';
         obj.log.forEach(function(x) {
           data += x.class + ': ';
@@ -153,13 +154,13 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_SETTINGS.prototype, {
         });
 
         fs.writeFile(result.filePath, data, function(err) {
-          if(err) {
+          if(err && !obj.win._closing) {
             obj.errorInternal(err);
           }
         });
       }
     }).catch(function(err) {
-      obj.errorInternal(err);
+      if(!obj.win._closing) obj.errorInternal(err);
     });
   }
 });

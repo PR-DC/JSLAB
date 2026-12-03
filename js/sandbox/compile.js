@@ -34,15 +34,14 @@ class PRDC_JSLAB_LIB_COMPILE {
    * @return {Array} An array containing the result of the compilation and targets.
    */
   compileNapi(path, show_output = false) {
+    const { env } = this.jsl.inter;
+    if(env.getCapabilities?.()?.child_process === false) {
+      return env.reportUnavailable('Child process execution');
+    }
     var result = false;
-    var obj = this;
     path = this.jsl.inter.file_system._resolveModuleDirectory(path, '@compileNapi');
     if(path === false) {
       return false;
-    }
-
-    if(this.jsl.inter.env.rmSync(path + 'build/Release/', false) === false) {
-      this.jsl.inter.env.error('@compileNapi: ' + this.jsl.inter.lang.string(171));
     }
 
     var binding_file_path = path + 'binding.gyp';
@@ -54,21 +53,32 @@ class PRDC_JSLAB_LIB_COMPILE {
         this.jsl.inter.env.error('@compileNapi: ' + this.jsl.inter.lang.string(120) + '.');
         return false;
       }
-      binding_file_data.targets.forEach(function(target) {
+      const entries = binding_file_data?.targets;
+      if(!Array.isArray(entries) || entries.some(target => typeof target?.target_name !== 'string' || !target.target_name.trim())) {
+        this.jsl.inter.env.error('@compileNapi: ' + this.jsl.inter.lang.string(120) + '.');
+        return [result, undefined];
+      }
+      entries.forEach(function(target) {
         targets.push(path + 'build/Release/' + target.target_name + '.node');
       });
       if(targets.length > 0) {
+        if(this.jsl.inter.env.rmSync(path + 'build/Release/', false) === false) {
+          this.jsl.inter.env.error('@compileNapi: ' + this.jsl.inter.lang.string(171));
+          return [result, undefined];
+        }
         var exe = this.jsl.inter.env.exe_path;
         var node_gyp_path = this.jsl.app_path + '/node_modules/node-gyp/bin/node-gyp.js';
         var npm_path = this.jsl.inter.env.pathJoin(this.jsl.app_path, 'node_modules', 'npm', 'bin', 'npm-cli.js');
-        var msg = this.jsl.inter.basic.system('set ELECTRON_RUN_AS_NODE=1 & "' + exe + '" "' + npm_path + '" cache clean --force & "' + exe + '" "' + npm_path + '" install --build-from-source=false & "' + exe + '" "' + node_gyp_path + '" rebuild --target=' + process.version + ' 2>&1', {cwd: path, shell: false});
+        var msg = this.jsl.inter.system.system('set ELECTRON_RUN_AS_NODE=1 & "' + exe + '" "' + npm_path + '" cache clean --force & "' + exe + '" "' + npm_path + '" install --build-from-source=false & "' + exe + '" "' + node_gyp_path + '" rebuild --target=' + process.version + ' 2>&1', {cwd: path, shell: false});
+        if(msg === false) return [result, undefined];
+        const summary = msg.trimEnd();
 
-        if(msg.endsWith('gyp info ok \n')) {
+        if(summary.endsWith('gyp info ok')) {
           if(show_output) {
             this.jsl.inter.env.disp(msg.replaceAll('\n', '<br>'));
           }
           result = true;
-        } else if(!msg.endsWith('gyp ERR! not ok \n')) {
+        } else if(!summary.endsWith('gyp ERR! not ok')) {
           this.jsl.inter.env.error('@compileNapi: ' + this.jsl.inter.lang.string(121) + '. ' + msg.replaceAll('\n', '<br>'));
         } else {
           this.jsl.inter.env.error('@compileNapi: ' + this.jsl.inter.lang.string(170) + '. ' + msg.replaceAll('\n', '<br>'));
@@ -80,11 +90,11 @@ class PRDC_JSLAB_LIB_COMPILE {
           return [result, undefined];
         }
       } else {
-        this.jsl.inter.env.error('@compileNapi: ' + this.jsl.inter.lang.string(122) + '. ' + msg.replaceAll('\n', '<br>'));
+        this.jsl.inter.env.error('@compileNapi: ' + this.jsl.inter.lang.string(122) + '.');
         return [result, undefined];
       }
     } else {
-      this.jsl.inter.env.error('@compileNapi: ' + this.jsl.inter.lang.string(123) + '. ' + msg.replaceAll('\n', '<br>'));
+      this.jsl.inter.env.error('@compileNapi: ' + this.jsl.inter.lang.string(123) + '.');
       return [result, undefined];
     }
   }
@@ -98,10 +108,10 @@ class PRDC_JSLAB_LIB_COMPILE {
    */
   compileWasm(path, show_output = false) {
     var result = false;
-    if(typeof path == 'string') {
-      path = this.jsl.pathResolve(path);
-    }
-    if(!path) {
+    if(typeof path === 'string' && path.length) {
+      path = this.jsl.inter.file_system._resolveWorkspaceDirectory(path) || this.jsl.pathResolve(path);
+      if(!path) return [result, undefined];
+    } else if(!path) {
       var options = {
         title: this.jsl.inter.lang.currentString(141),
         buttonLabel: this.jsl.inter.lang.currentString(142),
@@ -114,7 +124,7 @@ class PRDC_JSLAB_LIB_COMPILE {
         ]
       };
       path = this.jsl.inter.env.showOpenDialogSync(options);
-      if(path === undefined || path.length === 0) {
+      if(!Array.isArray(path) || !path.length) {
         this.jsl.inter.env.error('@compileWasm: ' + this.jsl.inter.lang.string(256));
         return [result, undefined];
       }
@@ -129,25 +139,27 @@ class PRDC_JSLAB_LIB_COMPILE {
     }
 
     var ext = this.jsl.inter.env.pathExtName(path).toLowerCase();
-    var rust_candidate = false;
     var rust_dir = false;
     if(is_file && ext === '.rs') {
       var parent_dir = this.jsl.inter.env.pathDirName(path);
-      var candidate = this.jsl.inter.env.pathJoin(parent_dir, 'Cargo.toml');
-      if(this.jsl.inter.env.checkFile(candidate)) {
-        rust_candidate = true;
-        rust_dir = parent_dir;
+      while(true) {
+        var candidate = this.jsl.inter.env.pathJoin(parent_dir, 'Cargo.toml');
+        if(this.jsl.inter.env.checkFile(candidate)) {
+          rust_dir = parent_dir;
+          break;
+        }
+        var ancestor = this.jsl.inter.env.pathDirName(parent_dir);
+        if(ancestor === parent_dir) break;
+        parent_dir = ancestor;
       }
-    }
-    if(!rust_candidate && is_dir) {
+    } else if(is_dir) {
       var candidate = this.jsl.inter.env.pathJoin(path, 'Cargo.toml');
       if(this.jsl.inter.env.checkFile(candidate)) {
-        rust_candidate = true;
         rust_dir = path;
       }
     }
 
-    if(rust_candidate) {
+    if(rust_dir) {
       var pkg_dir = this.jsl.inter.env.pathJoin(rust_dir, 'pkg');
       var spawn_result = this.jsl.inter.env.spawnSync('wasm-pack', ['build', '--release', '--target', 'web', '--out-dir', 'pkg'], {cwd: rust_dir});
       if(!this._checkCompilerResult(spawn_result, show_output, '@compileWasm (Rust)', this.jsl.inter.lang.string(261) + ' ')) {
@@ -219,6 +231,10 @@ class PRDC_JSLAB_LIB_COMPILE {
     var args = [].concat(sources, ['-O3', '-s', 'WASM=1', '-o', wasm_path]);
     var spawn_result = this.jsl.inter.env.spawnSync('emcc', args, {cwd: workdir});
     if(!this._checkCompilerResult(spawn_result, show_output, '@compileWasm')) {
+      return [result, undefined];
+    }
+    if(!this.jsl.inter.env.checkFile(wasm_path)) {
+      this.jsl.inter.env.error('@compileWasm: ' + this.jsl.inter.lang.string(265));
       return [result, undefined];
     }
     return [true, wasm_path];

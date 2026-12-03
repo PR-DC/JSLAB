@@ -80,6 +80,7 @@ class PRDC_JSLAB_SERIAL_TERMINAL {
       scroll_container: this.messages,
       get_timestamp: () => this.getTimestamp(),
       is_autoscroll: () => this.autoscroll,
+      defer_autoscroll: true,
       get_max_messages: () => this.N_messages_max,
       render_chunk_size: render_chunk_size,
       render_scroll_threshold: render_scroll_threshold,
@@ -163,6 +164,8 @@ class PRDC_JSLAB_SERIAL_TERMINAL {
 
   /**
    * Sets options.
+   * @param {Object} opts Options for the operation.
+   * @returns {void}
    */
   setOptions(opts) {
     if(opts.hasOwnProperty('show_timestamp')) {
@@ -184,6 +187,7 @@ class PRDC_JSLAB_SERIAL_TERMINAL {
 
   /**
    * Auto resizes input
+   * @returns {void}
    */
   autoResizeInput() {
     this.message_input.style.height = 'auto';
@@ -192,6 +196,7 @@ class PRDC_JSLAB_SERIAL_TERMINAL {
 
   /**
    * Clears all messages from the command window.
+   * @returns {void}
    */
   clear() {
     this.message_buffer.clearController(this);
@@ -199,6 +204,8 @@ class PRDC_JSLAB_SERIAL_TERMINAL {
 
   /**
    * Scrolls the command window to the bottom.
+   * @param {boolean} [show_latest]
+   * @returns {void}
    */
   scrollToBottom(show_latest = false) {
     this.message_buffer.scrollToBottom(show_latest);
@@ -206,6 +213,7 @@ class PRDC_JSLAB_SERIAL_TERMINAL {
 
   /**
    * Returns a formatted timestamp string.
+   * @returns {*}
    */
   getTimestamp() {
     const date = new Date();
@@ -221,6 +229,8 @@ class PRDC_JSLAB_SERIAL_TERMINAL {
 
   /**
    * Toggles the visibility of timestamps in the command window.
+   * @param {*} show_timestamp
+   * @returns {void}
    */
   setTimestamp(show_timestamp) {
     this.show_timestamp = show_timestamp;
@@ -242,6 +252,8 @@ class PRDC_JSLAB_SERIAL_TERMINAL {
 
   /**
    * Toggles the autoscroll feature.
+   * @param {*} autoscroll
+   * @returns {void}
    */
   setAutoscroll(autoscroll) {
     this.autoscroll = autoscroll;
@@ -261,6 +273,8 @@ class PRDC_JSLAB_SERIAL_TERMINAL {
 
   /**
    * Sets the maximum number of messages to display.
+   * @param {*} N_messages_max
+   * @returns {void}
    */
   setNMessagesMax(N_messages_max) {
     if(!N_messages_max) {
@@ -280,6 +294,8 @@ class PRDC_JSLAB_SERIAL_TERMINAL {
 
   /**
    * Toggles whether timestamps are written to the log file.
+   * @param {*} write_timestamps
+   * @returns {void}
    */
   setWriteTimestamps(write_timestamps) {
     this.write_timestamps = write_timestamps;
@@ -316,27 +332,27 @@ class PRDC_JSLAB_SERIAL_TERMINAL {
   }
 
   /**
-   * Gets the current log of the command window to a file.
+   * Returns the saved serial log with display-only row splits joined.
+   * @returns {string} Log text with optional timestamps.
    */
   getLog() {
-    var obj = this;
     var data = '';
-    this.log.forEach(function(x) {
-      if(x.class) {
-        data += x.class + ' ';
+    this.log.forEach((entry, index) => {
+      if(!entry.continues_previous) {
+        if(index) data += '\r\n';
+        if(entry.class) data += entry.class + ' ';
+        if(this.write_timestamps) data += '[' + entry.timestamp + '] ';
       }
-      if(obj.write_timestamps) {
-        data += '[' + x.timestamp + '] ';
-      }
-      data += x.data + '\r\n';
+      data += entry.data;
     });
-    return data;
+    return this.log.length ? data + '\r\n' : data;
   }
 
   /**
    * Opens a specified dialog (e.g., settings or log).
    * For simplicity, fade animations are replaced by immediate show/hide.
    * @param {HTMLElement} dialog - The dialog element to show.
+   * @returns {void}
    */
   openDialog(dialog) {
     if(window.getComputedStyle(dialog).display === 'none') {
@@ -351,6 +367,7 @@ class PRDC_JSLAB_SERIAL_TERMINAL {
   /**
    * Closes a specified dialog.
    * @param {HTMLElement} dialog - The dialog element to hide.
+   * @returns {void}
    */
   closeDialog(dialog) {
     dialog.style.display = 'none';

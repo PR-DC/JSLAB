@@ -5,6 +5,12 @@
  * info@pr-dc.com
  */
 
+const table_runtime_properties = new Set(['jsl', '_jsl']);
+const builtin_runtime_properties = new Map([
+  ['PRDC_JSLAB_TABLE', table_runtime_properties],
+  ['PRDC_JSLAB_TIMETABLE', table_runtime_properties]
+]);
+
 /**
  * Serializer for workspace/object save-load with reference preservation.
  */
@@ -50,7 +56,7 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
    */
   serializeWorkspace(workspace, options = {}) {
     var ctx = this._createSerializeContext(options);
-    var root = {};
+    var root = Object.create(null);
     if(workspace && typeof workspace === 'object') {
       Object.keys(workspace).forEach((key) => {
         root[key] = this._encodeValue(workspace[key], ctx);
@@ -91,7 +97,12 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
     var keys = Object.keys(root);
     for(var i = 0; i < keys.length; i++) {
       var key = keys[i];
-      workspace[key] = await this._decodeValue(root[key], ctx);
+      const value = await this._decodeValue(root[key], ctx);
+      if(key === '__proto__') {
+        Object.defineProperty(workspace, key, { value, writable: true, enumerable: true, configurable: true });
+      } else {
+        workspace[key] = value;
+      }
     }
     return { workspace: workspace, warnings: ctx.warnings };
   }
@@ -143,7 +154,8 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
    * @returns {Promise<boolean>}
    */
   async loadClass(class_name, class_path, options = {}) {
-    if(typeof class_name !== 'string' || !class_name.length) {
+    const signal = options?.signal;
+    if(signal?.aborted || typeof class_name !== 'string' || !class_name.length) {
       return false;
     }
 
@@ -171,6 +183,7 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
         } else if(exp && exp.default && typeof exp.default === 'function') {
           ctor = exp.default;
         }
+        if(signal?.aborted) return false;
         if(typeof ctor === 'function') {
           this.jsl.context[class_name] = ctor;
           this.jsl.registerClassDefinition(class_name, ctor, resolved_path);
@@ -179,17 +192,18 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
       } catch{}
     }
 
-    if(!loaded) {
+    if(!loaded && !signal?.aborted) {
       try {
         await this.jsl.inter.eval.runScript(resolved_path, undefined, true);
+        if(signal?.aborted) return false;
         loaded = typeof this.jsl.context[class_name] === 'function';
       } catch{}
     }
 
-    if(loaded) {
+    if(loaded && !signal?.aborted) {
       this.jsl.registerClassDefinition(class_name, this.jsl.context[class_name], resolved_path);
     }
-    return loaded;
+    return !signal?.aborted && loaded;
   }
 
   /**
@@ -222,6 +236,7 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
       warnings: [],
       warning_set: new Set(),
       save_dir: this._getSaveDir(options),
+      signal: options?.signal,
       class_load_cache: {}
     };
   }
@@ -245,6 +260,7 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
    * Adds a warning once.
    * @param {Object} ctx - Serialization context.
    * @param {string} message - Warning text.
+   * @returns {void}
    */
   _warnOnce(ctx, message) {
     if(!message) {
@@ -275,6 +291,9 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
       }
       if(value === -Infinity) {
         return { $type: 'Number', value: '-Infinity' };
+      }
+      if(Object.is(value, -0)) {
+        return { $type: 'Number', value: '-0' };
       }
       return value;
     }
@@ -329,7 +348,7 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
       var t = value.getTime();
       return {
         kind: 'Date',
-        value: isFinite(t) ? t : NaN
+        value: Number.isFinite(t) ? t : 'NaN'
       };
     }
 
@@ -370,14 +389,14 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
       return {
         kind: 'TypedArray',
         ctor: value.constructor ? value.constructor.name : 'Uint8Array',
-        values: this._encodeValue(Array.from(value), ctx)
+        values: this._encodeBinaryValues(value, ctx)
       };
     }
 
     if(value instanceof ArrayBuffer) {
       return {
         kind: 'ArrayBuffer',
-        values: this._encodeValue(Array.from(new Uint8Array(value)), ctx)
+        values: this._encodeBinaryValues(new Uint8Array(value), ctx)
       };
     }
 
@@ -399,7 +418,7 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
           kind: 'BuiltinClass',
           class_name: class_name,
           state: this._encodeValue(builtin_state, ctx),
-          properties: this._encodeProperties(value, ctx)
+          properties: this._encodeProperties(value, ctx, builtin_runtime_properties.get(class_name))
         };
       }
     }
@@ -423,12 +442,29 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
   }
 
   /**
+   * Encodes binary samples directly into the array node expected by the workspace format.
+   * @param {TypedArray} view Values owned by a typed array or ArrayBuffer.
+   * @param {Object} ctx Serialize context.
+   * @returns {Object} Reference to the encoded array node.
+   */
+  _encodeBinaryValues(view, ctx) {
+    const node_id = ctx.next_id++;
+    const items = new Array(view.length);
+    for(let index = 0; index < items.length; index++) {
+      items[index] = this._encodeValue(view[index], ctx);
+    }
+    ctx.nodes[node_id] = { kind: 'Array', items };
+    return { $ref: node_id };
+  }
+
+  /**
    * Encodes own data properties.
    * @param {Object} value - Object to encode.
    * @param {Object} ctx - Serialize context.
+   * @param {Set<string>} [skip] Runtime properties restored by the owning constructor.
    * @returns {Object}
    */
-  _encodeProperties(value, ctx) {
+  _encodeProperties(value, ctx, skip) {
     var properties = {};
     var descriptors;
     try {
@@ -445,6 +481,7 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
         this._warnOnce(ctx, 'Skipped symbol property while saving workspace.');
         continue;
       }
+      if(skip?.has(key)) continue;
       var descriptor = descriptors[key];
       if(!descriptor) {
         continue;
@@ -570,6 +607,7 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
       return {
         variable_names: Array.isArray(value.VariableNames) ? value.VariableNames.slice() : [],
         row_names: Array.isArray(value.RowNames) ? value.RowNames.slice() : [],
+        row_count: value._height,
         columns: table_columns
       };
     }
@@ -601,6 +639,7 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
    * @returns {Promise<*>}
    */
   async _decodeValue(encoded, ctx) {
+    ctx.signal?.throwIfAborted();
     if(encoded && typeof encoded === 'object') {
       if(Object.prototype.hasOwnProperty.call(encoded, '$ref')) {
         return await this._decodeRef(encoded.$ref, ctx);
@@ -704,7 +743,7 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
       case 'Array':
         return [];
       case 'Date':
-        return new Date(node.value);
+        return new Date(node.value ?? NaN);
       case 'RegExp':
         return new RegExp(node.source || '', node.flags || '');
       case 'Map':
@@ -762,13 +801,17 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
    * @param {*} target - Target object.
    * @param {Object} node - Serialized node.
    * @param {Object} ctx - Deserialize context.
+   * @returns {Promise<void>}
    */
   async _fillNodeTarget(target, node, ctx) {
     switch(node.kind) {
       case 'Array': {
         var items = node.items || [];
         for(var i = 0; i < items.length; i++) {
-          target[i] = await this._decodeValue(items[i], ctx);
+          const item = items[i];
+          ctx.signal?.throwIfAborted();
+          target[i] = item === null || (typeof item !== 'object' && typeof item !== 'function')
+            ? item : await this._decodeValue(item, ctx);
         }
         break;
       }
@@ -818,9 +861,11 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
     }
 
     if(node.properties && typeof node.properties === 'object') {
+      const skip = node.kind === 'BuiltinClass' ? builtin_runtime_properties.get(node.class_name) : undefined;
       var prop_keys = Object.keys(node.properties);
       for(var p = 0; p < prop_keys.length; p++) {
         var prop_key = prop_keys[p];
+        if(skip?.has(prop_key)) continue;
         if(prop_key === '__proto__' || prop_key === 'prototype') {
           this._warnOnce(ctx, 'Skipped unsafe property while loading workspace: ' + prop_key + '.');
           continue;
@@ -852,7 +897,8 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
       if(class_path) {
         var cache_key = class_name + '|' + class_path;
         if(!Object.prototype.hasOwnProperty.call(ctx.class_load_cache, cache_key)) {
-          ctx.class_load_cache[cache_key] = await this.loadClass(class_name, class_path, { save_dir: ctx.save_dir });
+          ctx.class_load_cache[cache_key] = await this.loadClass(class_name, class_path, { save_dir: ctx.save_dir, signal: ctx.signal });
+          ctx.signal?.throwIfAborted();
         }
         ctor = this.jsl.context[class_name];
       }
@@ -979,7 +1025,8 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
         if(Array.isArray(state.row_names) && state.row_names.length) {
           table_options.RowNames = state.row_names;
         }
-        return new this.jsl.context.PRDC_JSLAB_TABLE(this.jsl, state.columns || {}, table_options);
+        return new this.jsl.context.PRDC_JSLAB_TABLE(this.jsl, state.columns || {}, table_options,
+          state.row_count ?? table_options.RowNames?.length);
       }
       return false;
     }

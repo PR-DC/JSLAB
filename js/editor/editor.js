@@ -222,6 +222,7 @@ class PRDC_JSLAB_EDITOR {
    * Opens editor context menu at cursor position.
    * @param {number} left Cursor X in viewport.
    * @param {number} top Cursor Y in viewport.
+   * @returns {void}
    */
   openContextMenu(left, top) {
     if(this.context_menu) {
@@ -231,6 +232,7 @@ class PRDC_JSLAB_EDITOR {
 
   /**
    * Hides editor context menu.
+   * @returns {void}
    */
   hideContextMenu() {
     if(this.context_menu) {
@@ -241,6 +243,7 @@ class PRDC_JSLAB_EDITOR {
   /**
    * Toggles the fullscreen state of the editor window, or sets it explicitly if a parameter is provided.
    * @param {boolean} [fullscreen] Optional. If specified, sets the fullscreen state to the provided value. If omitted, toggles the current state.
+   * @returns {void}
    */
   toggleFullscreen(fullscreen) {
     const { host } = this.win.platform;
@@ -259,6 +262,7 @@ class PRDC_JSLAB_EDITOR {
    * Displays a message to the user through the application's main window. Can optionally request to focus the window.
    * @param {string} msg The message to display.
    * @param {boolean} [focus=true] Optional. Whether to focus the application window when displaying the message. Defaults to true.
+   * @returns {void}
    */
   disp(msg, focus = true) {
     const { host } = this.win.platform;
@@ -269,6 +273,7 @@ class PRDC_JSLAB_EDITOR {
    * Displays an internal message within the application's main window. Can optionally request to focus the window.
    * @param {string} msg - The internal message to display.
    * @param {boolean} [focus=true] - Optional. Whether to focus the application window when displaying the message. Defaults to true.
+   * @returns {void}
    */
   dispInternal(msg, focus = true) {
     const { host } = this.win.platform;
@@ -278,6 +283,7 @@ class PRDC_JSLAB_EDITOR {
   /**
    * Displays an error message through the application's main window. Typically used for internal errors.
    * @param {string} msg The error message to display.
+   * @returns {void}
    */
   errorInternal(msg) {
     const { host } = this.win.platform;

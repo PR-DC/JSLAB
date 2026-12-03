@@ -13,6 +13,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_TIME_TEST_HELPER {
   /**
    * Creates time harness.
    * @param {*} [millis_value] Millis value.
+   * @returns {Object}
    */
   static createTimeHarness(millis_value = 1700000000000) {
     var format_calls = [];
@@ -30,7 +31,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_TIME_TEST_HELPER {
                   return this;
                 },
                 toMillis: function() {
-                  return millis_value;
+                  return this.zone === 'Missing/Zone' ? NaN : millis_value;
                 },
                 toFormat: function(format) {
                   format_calls.push({ zone: this.zone, format: format });
@@ -97,12 +98,12 @@ tests.add('timezone-aware date/time formatting delegates expected format strings
   assert.equal(harness.time.getDateTimeStr(), 'UTC|ddMMyyyy_HHmmss');
 }, { tags: ['unit', 'time'] });
 
-tests.add('getTimestamp uses configured timezone and returns milliseconds', function(assert) {
+tests.add('getTimestamp returns Unix milliseconds even when the display timezone is invalid', function(assert) {
   var harness = PRDC_JSLAB_SANDBOX_TESTS_TIME_TEST_HELPER.createTimeHarness(123456789);
   harness.time.setTimezone('Europe/Belgrade');
-  var ts = harness.time.getTimestamp();
-
-  assert.equal(ts, 123456789);
+  assert.equal(harness.time.getTimestamp(), 123456789);
+  harness.time.setTimezone('Missing/Zone');
+  assert.equal(harness.time.getTimestamp(), 123456789);
 }, { tags: ['unit', 'time'] });
 
 exports.MODULE_TESTS = tests;

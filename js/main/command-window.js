@@ -120,12 +120,14 @@ class PRDC_JSLAB_COMMAND_WINDOW {
       is_autoscroll: function() {
         return obj.autoscroll;
       },
+      defer_autoscroll: true,
       get_max_messages: function() {
         return obj.N_messages_max;
       },
       render_chunk_size: render_chunk_size,
       render_scroll_threshold: render_scroll_threshold,
       dom_messages_hard_cap: dom_messages_hard_cap,
+      before_remove: elements => obj._retireConsoleMath(elements),
       after_render: function(ctx) {
         var mathjax_nodes = [];
         for(var i = 0; i < ctx.entries.length; i++) {
@@ -133,9 +135,8 @@ class PRDC_JSLAB_COMMAND_WINDOW {
             mathjax_nodes.push(ctx.elements[i]);
           }
         }
-        if(mathjax_nodes.length) {
-          Promise.resolve(obj.typesetMath(mathjax_nodes)).catch(error => console.warn(error));
-        }
+        obj._queueConsoleMath(mathjax_nodes, ctx.replace);
+        obj._scheduleConsoleFilter();
       }
     });
     this.log = this.message_buffer.log;

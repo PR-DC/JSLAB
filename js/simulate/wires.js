@@ -13,6 +13,7 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Connects controls for wire routing and connection source editing.
+   * @returns {void}
    */
   _bindWiresEvents() {
 
@@ -22,6 +23,8 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Builds a stable identity for a pair of connected references.
+   * @param {*} connection
+   * @returns {*}
    */
   connectionKey(connection) {
     return String(connection.from) + '\u0000' + String(connection.to);
@@ -29,6 +32,8 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Removes duplicate and collinear points from a wire route.
+   * @param {*} points
+   * @returns {*}
    */
   simplifyWirePoints(points) {
     var simplified = [];
@@ -56,6 +61,8 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Converts successive wire points into horizontal and vertical segments.
+   * @param {*} points
+   * @returns {*}
    */
   orthogonalWirePoints(points) {
     var obj = this;
@@ -75,6 +82,9 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Creates a route when the user adds a connection.
+   * @param {*} from
+   * @param {*} to
+   * @returns {*}
    */
   initialWirePoints(from, to) {
     var obj = this;
@@ -87,6 +97,10 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Reads the saved route without rearranging its bends during rendering.
+   * @param {*} connection
+   * @param {*} from
+   * @param {*} to
+   * @returns {*}
    */
   connectionWirePoints(connection, from, to) {
     if(connection.points && connection.points.length > 1) {
@@ -97,6 +111,10 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Moves attached endpoints during a user block drag while retaining the other bends.
+   * @param {*} points
+   * @param {*} from
+   * @param {*} to
+   * @returns {*}
    */
   moveWireEndpoints(points, from, to) {
     var moved = points.map(point => ({ x: point.x, y: point.y }));
@@ -124,6 +142,9 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Builds an SVG wire path with rounded orthogonal corners.
+   * @param {*} points
+   * @param {number} [radius]
+   * @returns {*}
    */
   roundedWirePath(points, radius = 2.5) {
     if(!points.length) {
@@ -156,6 +177,10 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Measures the distance from a point to a line segment.
+   * @param {*} point
+   * @param {*} a
+   * @param {*} b
+   * @returns {*}
    */
   segmentDistance(point, a, b) {
     if(Math.abs(a.x - b.x) < 1e-9) {
@@ -168,6 +193,9 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Finds the closest editable segment in a wire route.
+   * @param {*} points
+   * @param {*} point
+   * @returns {*}
    */
   nearestWireSegment(points, point) {
     var obj = this;
@@ -185,6 +213,11 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Begins dragging a selected orthogonal wire segment.
+   * @param {*} event
+   * @param {*} connection
+   * @param {*} points
+   * @param {*} segment
+   * @returns {void}
    */
   startWireDrag(event, connection, points, segment) {
     var obj = this;
@@ -230,6 +263,11 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Checks whether a wire segment intersects an expanded component bound.
+   * @param {*} a
+   * @param {*} b
+   * @param {*} box
+   * @param {number} [margin]
+   * @returns {*}
    */
   segmentIntersectsBox(a, b, box, margin = 2.4) {
     var left = box.left - margin, right = box.right + margin;
@@ -264,6 +302,10 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Checks whether two diagram bounds overlap with the requested clearance.
+   * @param {*} a
+   * @param {*} b
+   * @param {number} [margin]
+   * @returns {*}
    */
   boxesOverlap(a, b, margin = 1.2) {
     return a.left < b.right + margin && a.right > b.left - margin &&
@@ -272,6 +314,8 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Locates the source range of a connection and its annotation.
+   * @param {*} connection
+   * @returns {(null|Object)}
    */
   connectionSourceRange(connection) {
     var obj = this;
@@ -294,6 +338,8 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Creates a source patch for an explicitly edited connection route.
+   * @param {*} connection
+   * @returns {(null|Object)}
    */
   connectionSourcePatch(connection) {
     if(connection.inherited) {
@@ -342,6 +388,8 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Persists a user wire edit in its source annotation, creating it when absent.
+   * @param {*} connection
+   * @returns {void}
    */
   updateConnectionSource(connection) {
     var patch = this.connectionSourcePatch(connection);
@@ -352,6 +400,8 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Removes the selected connection from the model source.
+   * @param {*} connection
+   * @returns {void}
    */
   removeConnectionSource(connection) {
     var obj = this;
@@ -376,6 +426,9 @@ class PRDC_JSLAB_SIMULATE_WIRES {
 
   /**
    * Adds a validated connection between two block connectors.
+   * @param {*} from
+   * @param {*} to
+   * @returns {void}
    */
   addSimulateConnection(from, to) {
     var obj = this;

@@ -27,6 +27,7 @@ class PRDC_JSLAB_MAIN_EVAL {
    * Evaluates a script from the specified path, optionally focusing on specific lines. Manages the evaluation process to prevent overlap with ongoing evaluations.
    * @param {string} script_path The path to the script file to be evaluated.
    * @param {Array<number>} [lines] Optional. Specifies the lines of the script to focus the evaluation on.
+   * @returns {*}
    */
   evalScript(script_path, lines) {
     if(!this.win.evaluating) {
@@ -44,6 +45,7 @@ class PRDC_JSLAB_MAIN_EVAL {
    * @param {string} cmd The command to be evaluated.
    * @param {boolean} [show_output=true] Specifies whether the output of the command should be displayed in the command window.
    * @param {string} [jsl_file_name='jslcmdwindow'] Specifies the file name context for the command evaluation.
+   * @returns {*}
    */
   evalCommand(cmd, show_output = true, jsl_file_name = 'jslcmdwindow') {
     try {
@@ -82,6 +84,7 @@ class PRDC_JSLAB_MAIN_EVAL {
    * @param {string} code The code snippet to be evaluated.
    * @param {boolean} [show_output=true] Specifies whether the output of the code evaluation should be shown.
    * @param {string} [jsl_file_name='jslcmdwindow'] The context file name for the code evaluation.
+   * @returns {*}
    */
   evalCode(code, show_output = true, jsl_file_name = 'jslcmdwindow') {
     const host = this.win.platform.host;
@@ -100,6 +103,7 @@ class PRDC_JSLAB_MAIN_EVAL {
   /**
    * Handles actions for the script directory dialog buttons, including changing the active directory, saving the directory to paths, and running the last script.
    * @param {number} s The button state indicating the action to be performed.
+   * @returns {boolean}
    */
   scriptDirDialogButton(s) {
     const host = this.win.platform.host;

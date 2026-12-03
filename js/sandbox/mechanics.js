@@ -5,6 +5,8 @@
  * info@pr-dc.com
  */
 
+const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
+
 /**
  * Class for JSLAB mechanics submodule.
  */
@@ -24,13 +26,32 @@ class PRDC_JSLAB_LIB_MECHANICS {
    * Plots beam diagrams.
    * @param {Array} data Array of objects with x, y, title, xlabel, ylabel
    * @param {Object} [opts_in] Extra plotting options
-   * @returns {Promise<{extrems: String[], context: Object}>}
+   * @returns {Promise<{extrems: String[], context: Object}|false>} The rendered diagram or false if its window closes.
    */
   async plotBeamDiagrams(data, opts_in = {}) {
-    var context = await this.jsl.inter.windows.openPlotlyjs();
-    if(!context) {
-      return false;
+    const windows = this.jsl.inter.windows;
+    const win = await windows._openPlotlyWindow(true);
+    if(!win || !windows._isWindowCurrent(win.wid, win)) return false;
+    try {
+      const diagram = await this._drawBeamDiagrams(win, data, opts_in);
+      return windows._isWindowCurrent(win.wid, win) ? diagram : false;
+    } catch(error) {
+      if(!windows._isWindowCurrent(win.wid, win)) return false;
+      await windows._closeFailedWindow(win.wid, win, error);
+      throw error;
     }
+  }
+
+  /**
+   * Builds and draws beam diagrams in their prepared Plotly window.
+   * @param {PRDC_JSLAB_WINDOW} win Window that owns the Plotly renderer.
+   * @param {Array} data Diagram data and labels.
+   * @param {Object} opts_in Plotting options.
+   * @returns {Promise<{extrems: string[], context: Object}>} Rendered diagram and extrema.
+   */
+  async _drawBeamDiagrams(win, data, opts_in) {
+    const windows = this.jsl.inter.windows;
+    const context = win.context;
     context.setTitle(this.jsl.inter.lang.currentString(531));
     var plot_config = {
       responsive: true,
@@ -38,8 +59,12 @@ class PRDC_JSLAB_LIB_MECHANICS {
       modeBarButtonsToAdd: [{
         name: this.jsl.inter.lang.currentString(359),
         icon: context.Plotly.Icons.camera,
-        click: function(gd) {
-          context.Plotly.downloadImage(gd, {format: 'svg'});
+        click: gd => {
+          const workspace = this.jsl.inter.execution?.signal();
+          const isCurrent = () => !workspace?.aborted && windows._isWindowCurrent(win.wid, win);
+          if(!isCurrent()) return;
+          void windows._waitForWindowResource(win, () => context.Plotly.downloadImage(gd, {format: 'svg'}))
+            .catch(error => PRDC_JSLAB_EXECUTION.reportCallbackError(this.jsl, error, isCurrent));
         }
       }]
     };
@@ -158,7 +183,8 @@ class PRDC_JSLAB_LIB_MECHANICS {
         exponentformat: 'power'
       };
     }
-    context.Plotly.newPlot(context.plot_cont, traces, plot_layout, plot_config);
+    await windows._waitForWindowResource(win,
+      () => context.Plotly.newPlot(context.plot_cont, traces, plot_layout, plot_config));
     return { extrems, context };
   }
 }

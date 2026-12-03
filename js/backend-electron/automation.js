@@ -32,45 +32,90 @@ class PRDC_JSLAB_AUTOMATION {
   }
 
   /**
-   * Starts a loopback-only bridge and writes its private session descriptor.
+   * Shares one bridge startup between concurrent callers.
    * @returns {Promise<void>}
    */
   async start() {
+    if(this.starting) return this.starting;
+    if(this.server) return;
+    const starting = this.starting = this._start();
+    try {
+      await starting;
+    } finally {
+      this.starting = null;
+    }
+  }
+
+  /**
+   * Listens on loopback and publishes the private session descriptor.
+   * @returns {Promise<void>}
+   */
+  async _start() {
     var obj = this;
-    this.server = http.createServer(function(req, res) {
+    const server = this.server = http.createServer(function(req, res) {
       obj.handleRequest(req, res);
     });
-    await new Promise(function(resolve, reject) {
-      obj.server.once('error', reject);
-      obj.server.listen(0, '127.0.0.1', resolve);
-    });
-    var pending_file = this.session_file + '.' + crypto.randomUUID() + '.tmp';
+    const pending_file = this.session_file + '.' + crypto.randomUUID() + '.tmp';
     try {
+      await new Promise((resolve, reject) => {
+        const finish = error => {
+          server.off('error', finish);
+          server.off('close', finish);
+          server.off('listening', finish);
+          if(error) reject(error);
+          else resolve();
+        };
+        server.once('error', finish);
+        server.once('close', finish);
+        server.listen(0, '127.0.0.1', finish);
+      });
+      if(this.server !== server) return;
+      server.on('error', err => console.error('[automation] ' + err.message));
       fs.writeFileSync(pending_file, JSON.stringify({
         pid: process.pid,
-        port: this.server.address().port,
+        port: server.address().port,
         token: this.token,
         version: 1
       }), { mode: 0o600, flag: 'wx' });
-      fs.renameSync(pending_file, this.session_file);
+      for(let attempt = 0; attempt < 5; attempt++) {
+        if(this.server !== server) return;
+        try {
+          fs.renameSync(pending_file, this.session_file);
+          console.log('[automation] Session file: ' + this.session_file);
+          return;
+        } catch(error) {
+          if(attempt === 4 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+          await new Promise(resolve => setTimeout(resolve, 20 * 2 ** attempt));
+        }
+      }
     } catch(err) {
+      if(this.server === server) {
+        this.server = null;
+        server.close();
+        server.closeAllConnections();
+      }
+      throw err;
+    } finally {
       try {
         fs.unlinkSync(pending_file);
       } catch(cleanup_error) {}
-      this.server.close();
-      throw err;
     }
-    this.server.on('error', function(err) {
-      console.error('[automation] ' + err.message);
-    });
-    console.log('[automation] Session file: ' + this.session_file);
   }
 
   /**
    * Closes the bridge and removes its session descriptor.
+   * @returns {void}
    */
   stop() {
     this.reset();
+    this.stopSharing();
+  }
+
+  /**
+   * Closes external access while leaving the workspace and execution state active.
+   * @returns {void}
+   */
+  stopSharing() {
     if(this.server) {
       this.server.close();
       this.server.closeAllConnections();
@@ -82,10 +127,12 @@ class PRDC_JSLAB_AUTOMATION {
         fs.unlinkSync(this.session_file);
       }
     } catch(err) {}
+    this.token = crypto.randomBytes(32).toString('hex');
   }
 
   /**
    * Invalidates active work when the sandbox is replaced or closed.
+   * @returns {void}
    */
   reset() {
     if(this.active_id) {
@@ -100,6 +147,7 @@ class PRDC_JSLAB_AUTOMATION {
   /**
    * Records a sandbox reply without releasing unrelated executions.
    * @param {Object} data Execution reply.
+   * @returns {void}
    */
   complete(data) {
     if(!data || data.id !== this.active_id) {
@@ -212,8 +260,9 @@ class PRDC_JSLAB_AUTOMATION {
 
   /**
    * Captures native renderer console messages during agent operations.
-   * @param {number} level Console severity.
+   * @param {string} level Console severity from Electron.
    * @param {string} message Console message.
+   * @returns {void}
    */
   captureConsole(level, message) {
     if(!this.active_id) {
@@ -232,7 +281,8 @@ class PRDC_JSLAB_AUTOMATION {
     if(text.length < String(message).length) {
       job.console_truncated = true;
     }
-    job.console_output.push({ type: ['debug', 'info', 'warn', 'error'][level] || 'info', text: text });
+    const type = level === 'warning' ? 'warn' : ['debug', 'error'].includes(level) ? level : 'info';
+    job.console_output.push({ type: type, text: text });
     job.console_size += text.length;
   }
 
@@ -240,6 +290,7 @@ class PRDC_JSLAB_AUTOMATION {
    * Handles one bounded authenticated JSON request.
    * @param {Object} req HTTP request.
    * @param {Object} res HTTP response.
+   * @returns {void}
    */
   handleRequest(req, res) {
     var obj = this;

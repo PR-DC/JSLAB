@@ -91,6 +91,7 @@ class PRDC_JSLAB_WASM_ALPHA_SHAPE_LOADER {
      * AlphaShape instance backed by the shared compiled implementation.
      */
     class PRDC_JSLAB_WASM_ALPHA_SHAPE_3D {
+
       /**
        * Creates one owned WASM object.
        */
@@ -129,6 +130,7 @@ class PRDC_JSLAB_WASM_ALPHA_SHAPE_LOADER {
 
       /**
        * Releases the WASM object. Repeated disposal is harmless.
+       * @returns {void}
        */
       dispose() {
         if(this._native) {
@@ -142,6 +144,7 @@ class PRDC_JSLAB_WASM_ALPHA_SHAPE_LOADER {
 
       /**
        * Releases the WASM object using the existing shape API.
+       * @returns {void}
        */
       delete() {
         this.dispose();
@@ -150,6 +153,7 @@ class PRDC_JSLAB_WASM_ALPHA_SHAPE_LOADER {
       /**
        * Builds a three-dimensional shape.
        * @param {Array<Array<number>>} points Input coordinates.
+       * @returns {void}
        */
       newShape(points) {
         validateRows(points);
@@ -162,6 +166,7 @@ class PRDC_JSLAB_WASM_ALPHA_SHAPE_LOADER {
       /**
        * Sets the squared alpha radius.
        * @param {number} alpha Alpha value.
+       * @returns {void}
        */
       setAlpha(alpha) {
         if(typeof alpha !== 'number' || !Number.isFinite(alpha) || alpha < 0) {
@@ -240,6 +245,7 @@ class PRDC_JSLAB_WASM_ALPHA_SHAPE_LOADER {
        * @param {string} filename Output path.
        * @param {Array<Array<number>>} points Coordinates.
        * @param {Array<Array<number>>} facets Triangular indices.
+       * @returns {void}
        */
       writeOff(filename, points, facets) {
         writeOff(filename, points, facets);
@@ -248,6 +254,7 @@ class PRDC_JSLAB_WASM_ALPHA_SHAPE_LOADER {
       /**
        * Exports the current boundary with its input points.
        * @param {string} filename Output path.
+       * @returns {void}
        */
       writeBoundaryFacets(filename) {
         writeOff(filename, this._call('getPoints'), this._call('getBoundaryFacets'));
@@ -272,10 +279,12 @@ class PRDC_JSLAB_WASM_ALPHA_SHAPE_LOADER {
    */
   static createLazyAlphaShape3DClass(get_wasm, env) {
     var AlphaShape3D = null;
+
     /**
      * Class for lazy alpha shape 3 d.
      */
     class PRDC_JSLAB_LAZY_ALPHA_SHAPE_3D {
+
       /**
        * Initializes the lazy alpha shape 3 d instance.
        * @param {*} args Args.

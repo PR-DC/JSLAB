@@ -20,22 +20,35 @@ const scene = await win.sceneFromJSON(pathJoin(getDir(jsl.current_script), 'reso
 
 const renderer = new THREE.WebGLRenderer( { antialias: true } );
 renderer.setSize( width, height );
-renderer.setAnimationLoop( animate );
 win.document.body.appendChild( renderer.domElement );
 
-// Handle window resizing
-win.addEventListener('resize', onWindowResize, false);
+/**
+ * Handles resizing and rendering for the imported 3D scene.
+ */
+class PRDC_JSLAB_IMPORTED_3D_SCENE_EXAMPLE {
 
-function onWindowResize() {
-  camera.aspect = win.innerWidth / win.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(win.innerWidth, win.innerHeight);
+  /**
+   * Fits the camera and renderer to the current window size.
+   * @returns {void}
+   */
+  static onWindowResize() {
+    camera.aspect = win.innerWidth / win.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(win.innerWidth, win.innerHeight);
+  }
+
+  /**
+   * Rotates the first object in the imported scene and draws the next frame.
+   * @param {number} time Animation timestamp in milliseconds.
+   * @returns {void}
+   */
+  static animate(time) {
+    scene.children[0].rotation.x = time / 2000;
+    scene.children[0].rotation.y = time / 1000;
+    renderer.render(scene, camera);
+  }
 }
 
-function animate( time ) {
-  scene.children[0].rotation.x = time / 2000;
-  scene.children[0].rotation.y = time / 1000;
-  renderer.render( scene, camera );
-}
-
+renderer.setAnimationLoop(PRDC_JSLAB_IMPORTED_3D_SCENE_EXAMPLE.animate);
+win.addEventListener('resize', PRDC_JSLAB_IMPORTED_3D_SCENE_EXAMPLE.onWindowResize, false);
 win.scene = scene;

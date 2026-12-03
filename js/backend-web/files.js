@@ -6,6 +6,7 @@
  */
 
 const { PRDC_JSLAB_TEXT } = require('../other-shared/text');
+const { PRDC_JSLAB_EXECUTION } = require('../sandbox/jslab-execution');
 
 var WORKSPACE_ROOT = '/workspace';
 
@@ -24,11 +25,14 @@ class PRDC_JSLAB_WEB_FS {
     this.memory_files = new Map();
     this.memory_dirs = new Set([WORKSPACE_ROOT]);
     this.append_jobs = new Map();
+    this._write_snapshots = new WeakMap();
     this.write_jobs = new Map();
+    this.workspace_revision = 0;
   }
 
   /**
    * Initializes the storage backend.
+   * @returns {Promise<this>}
    */
   async init() {
     if(globalThis.navigator &&
@@ -50,10 +54,13 @@ class PRDC_JSLAB_WEB_FS {
 
   /**
    * Refreshes the synchronous cache from the active storage backend.
+   * @returns {Promise<this>}
    */
   async refresh() {
     if(this.mode == 'opfs' && this.workspace_dir) {
-      await this._hydrateCacheFromOpfs();
+      const revision = this.workspace_revision;
+      await this.flushWrites();
+      await this._hydrateCacheFromOpfs(revision);
     }
     return this;
   }
@@ -154,6 +161,7 @@ class PRDC_JSLAB_WEB_FS {
    * Writes a text file.
    * @param {string} virtual_path
    * @param {string} text
+   * @returns {Promise<void>}
    */
   async writeTextFile(virtual_path, text) {
     var encoder = new TextEncoder();
@@ -171,7 +179,7 @@ class PRDC_JSLAB_WEB_FS {
       throw new Error('Cannot open diary file: ' + filename);
     }
     const encoder = new TextEncoder();
-    let on_error;
+    let on_error, observed;
     const stream = {
       destroyed: false,
       writableEnded: false,
@@ -181,14 +189,23 @@ class PRDC_JSLAB_WEB_FS {
       write: text => {
         if(stream.writableEnded || stream.destroyed) return false;
         const bytes = encoder.encode(text);
-        const job = (this.append_jobs.get(filename) || Promise.resolve()).then(async () => {
-          if(stream.destroyed || (!bytes.length && this.existsFileSync(filename))) return;
-          const old = this.existsFileSync(filename) ? this.readBytesSync(filename) : new Uint8Array();
-          const data = new Uint8Array(old.length + bytes.length);
-          data.set(old);
-          data.set(bytes, old.length);
-          await this.writeBytes(filename, data);
-        }).catch(error => {
+        const path = this._resolveStoredFilePath(filename) || filename;
+        const previous = this.memory_files.get(path)?.data;
+        if(!bytes.length && previous) return true;
+        const offset = previous?.length ?? 0;
+        const length = offset + bytes.length;
+        const reuse = previous?.byteOffset === 0 && previous.buffer.byteLength >= length;
+        const backing = reuse ? previous.buffer : new ArrayBuffer(Math.max(length, offset * 2));
+        // Earlier snapshots keep their own lengths; append only beyond their last byte.
+        const data = new Uint8Array(backing, 0, length);
+        if(!reuse && previous) data.set(previous);
+        data.set(bytes, offset);
+        this._cacheBytes(path, data, false);
+        if(this.mode !== 'opfs') return true;
+        const pending = this._scheduleWrite(path, data, 'append');
+        if(pending === observed) return true;
+        observed = pending;
+        const job = pending.catch(error => {
           stream.destroyed = true;
           on_error?.(error);
         }).finally(() => {
@@ -217,6 +234,7 @@ class PRDC_JSLAB_WEB_FS {
    * Writes bytes to a file path.
    * @param {string} virtual_path
    * @param {Uint8Array|ArrayBuffer} bytes
+   * @returns {Promise<void>}
    */
   async writeBytes(virtual_path, bytes) {
     var { path, data } = this._cacheBytes(virtual_path, bytes);
@@ -239,14 +257,21 @@ class PRDC_JSLAB_WEB_FS {
     }
 
     if(this.mode == 'opfs') {
+      await Promise.allSettled(this._pendingStorageOperations([path]));
+      const current = this.memory_files.get(path);
+      if(current) return Uint8Array.from(current.data);
+      const revision = this.workspace_revision;
       var file_handle = await this._getFileHandle(path, false);
       var file = await file_handle.getFile();
       var bytes = new Uint8Array(await file.arrayBuffer());
-      this._ensureMemoryDirectory(this.dirname(path));
-      this.memory_files.set(path, {
-        data: Uint8Array.from(bytes),
-        lastModified: file.lastModified || Date.now()
-      });
+      if(this.workspace_revision === revision) {
+        this._ensureMemoryDirectory(this.dirname(path));
+        this.workspace_revision++;
+        this.memory_files.set(path, {
+          data: Uint8Array.from(bytes),
+          lastModified: file.lastModified || Date.now()
+        });
+      }
       return Uint8Array.from(bytes);
     }
 
@@ -257,17 +282,19 @@ class PRDC_JSLAB_WEB_FS {
    * Imports selected browser files into the workspace.
    * @param {FileList|Array<File>} files
    * @param {string} base_dir
+   * @param {AbortSignal} [signal] Lifetime of the selection.
    * @returns {Promise<Array<Object>>}
    */
-  async importFiles(files, base_dir) {
+  async importFiles(files, base_dir, signal) {
     var imported = [];
     var target_dir = this.normalizePath(base_dir || WORKSPACE_ROOT);
     var list = Array.from(files || []);
 
     for(var file of list) {
+      signal?.throwIfAborted();
       var relative_path = file.webkitRelativePath || file.name;
       var virtual_path = this.join(target_dir, relative_path);
-      await this.writeBytes(virtual_path, new Uint8Array(await file.arrayBuffer()));
+      await this._writeImportedFile(virtual_path, file, signal);
       imported.push({
         name: this.basename(virtual_path),
         path: virtual_path,
@@ -283,20 +310,23 @@ class PRDC_JSLAB_WEB_FS {
    * Imports file handles into the workspace.
    * @param {Array<FileSystemFileHandle>} handles
    * @param {string} base_dir
+   * @param {AbortSignal} [signal] Lifetime of the selection.
    * @returns {Promise<Array<Object>>}
    */
-  async importFileHandles(handles, base_dir) {
+  async importFileHandles(handles, base_dir, signal) {
     var imported = [];
     var target_dir = this.normalizePath(base_dir || WORKSPACE_ROOT);
     var list = Array.from(handles || []);
 
     for(var handle of list) {
+      signal?.throwIfAborted();
       if(!handle || handle.kind != 'file') {
         continue;
       }
-      var file = await handle.getFile();
+      var file = await PRDC_JSLAB_EXECUTION.waitForOperation(handle.getFile(), signal, Promise);
+      signal?.throwIfAborted();
       var virtual_path = this.join(target_dir, handle.name || file.name);
-      await this.writeBytes(virtual_path, new Uint8Array(await file.arrayBuffer()));
+      await this._writeImportedFile(virtual_path, file, signal);
       imported.push({
         name: this.basename(virtual_path),
         path: virtual_path,
@@ -312,9 +342,10 @@ class PRDC_JSLAB_WEB_FS {
    * Imports one directory handle into the workspace.
    * @param {FileSystemDirectoryHandle} handle
    * @param {string} base_dir
+   * @param {AbortSignal} [signal] Lifetime of the selection.
    * @returns {Promise<Array<Object>>}
    */
-  async importDirectoryHandle(handle, base_dir) {
+  async importDirectoryHandle(handle, base_dir, signal) {
     var imported = [];
     var root_dir;
 
@@ -322,9 +353,10 @@ class PRDC_JSLAB_WEB_FS {
       return imported;
     }
 
+    signal?.throwIfAborted();
     root_dir = this.join(base_dir || WORKSPACE_ROOT, handle.name || 'folder');
     this.makeDirectorySync(root_dir);
-    await this._importDirectoryEntries(handle, root_dir, imported);
+    await this._importDirectoryEntries(handle, root_dir, imported, signal);
     return imported;
   }
 
@@ -412,24 +444,27 @@ class PRDC_JSLAB_WEB_FS {
    * Writes bytes synchronously to the in-memory cache and schedules persistence.
    * @param {string} virtual_path
    * @param {Uint8Array|ArrayBuffer} bytes
+   * @returns {boolean} Whether the write created a file entry.
    */
   writeBytesSync(virtual_path, bytes) {
-    var { path, data } = this._cacheBytes(virtual_path, bytes);
+    const { path, data, created } = this._cacheBytes(virtual_path, bytes);
     if(this.mode == 'opfs') {
-      this._scheduleWrite(path, data).catch(function(err) {
-        console.error(err);
-      });
+      const previous = this.write_jobs.get(path);
+      const pending = this._scheduleWrite(path, data, 'overwrite');
+      if(pending !== previous) void pending.catch(error => console.error(error));
     }
+    return created;
   }
 
   /**
    * Writes a text file synchronously to the in-memory cache and schedules persistence.
    * @param {string} virtual_path
    * @param {string} text
+   * @returns {boolean} Whether the write created a file entry.
    */
   writeTextFileSync(virtual_path, text) {
     var encoder = new TextEncoder();
-    this.writeBytesSync(virtual_path, encoder.encode(String(text)));
+    return this.writeBytesSync(virtual_path, encoder.encode(String(text)));
   }
 
   /**
@@ -451,14 +486,27 @@ class PRDC_JSLAB_WEB_FS {
   }
 
   /**
+   * Gets cached metadata for a workspace entry without reading file contents.
+   * @param {string} virtual_path Workspace path.
+   * @returns {Object|undefined} Size, modification time and directory flag, if the entry exists.
+   */
+  statSync(virtual_path) {
+    const entry = this.memory_files.get(this._resolveStoredFilePath(virtual_path));
+    if(entry) return { size: entry.data.length, mtimeMs: entry.lastModified, isdir: false };
+    if(this.existsDirectorySync(virtual_path)) return { size: 0, isdir: true };
+  }
+
+  /**
    * Creates a directory synchronously in the cache and schedules persistence.
    * @param {string} virtual_path
+   * @returns {void}
    */
   makeDirectorySync(virtual_path) {
     var path = this.normalizePath(virtual_path);
+    this.workspace_revision++;
     this._ensureMemoryDirectory(path);
     if(this.mode == 'opfs') {
-      this._getDirectoryHandle(path, true).catch(function(err) {
+      this._scheduleStorageOperation([path], () => this._getDirectoryHandle(path, true)).catch(function(err) {
         console.error(err);
       });
     }
@@ -466,43 +514,48 @@ class PRDC_JSLAB_WEB_FS {
 
   /**
    * Removes a cached file or directory and schedules persistence.
-   * @param {string} virtual_path
+   * @param {string} virtual_path File or directory to remove.
+   * @param {boolean} [include_details=false] Whether to describe the removed path and its scope.
+   * @returns {boolean|Object} Removal result or the resolved path and whether descendants need evicting.
    */
-  removeSync(virtual_path) {
+  removeSync(virtual_path, include_details = false) {
+    if(typeof virtual_path !== 'string' || !virtual_path.trim()) return false;
     var normalized = this.normalizePath(virtual_path);
     var path = this._resolveStoredFilePath(normalized) ||
       this._resolveStoredDirectoryPath(normalized) ||
       normalized;
+    const directory = this.memory_dirs.has(path);
+    const result = include_details ? { path, recursive: directory || !this.memory_files.has(path) } : true;
+    this.workspace_revision++;
     if(path == WORKSPACE_ROOT) {
       this.memory_files.clear();
       this.memory_dirs = new Set([WORKSPACE_ROOT]);
       if(this.mode == 'opfs') {
-        this._clearOpfsWorkspace().catch(function(err) {
+        this._scheduleStorageOperation([path], () => this._clearOpfsWorkspace()).catch(function(err) {
           console.error(err);
         });
       }
-      return true;
+      return result;
     }
 
     this.memory_files.delete(path);
-    [...this.memory_files.keys()].forEach((file_path) => {
-      if(file_path.startsWith(path + '/')) {
-        this.memory_files.delete(file_path);
+    if(directory) {
+      this.memory_dirs.delete(path);
+      const prefix = path + '/';
+      for(const file_path of this.memory_files.keys()) {
+        if(file_path.startsWith(prefix)) this.memory_files.delete(file_path);
       }
-    });
-    this.memory_dirs.delete(path);
-    [...this.memory_dirs].forEach((dir_path) => {
-      if(dir_path.startsWith(path + '/')) {
-        this.memory_dirs.delete(dir_path);
+      for(const dir_path of this.memory_dirs) {
+        if(dir_path.startsWith(prefix)) this.memory_dirs.delete(dir_path);
       }
-    });
+    }
 
     if(this.mode == 'opfs') {
-      this._removeFromOpfs(path).catch(function(err) {
+      this._scheduleStorageOperation([path], () => this._deleteStoredPath(path)).catch(function(err) {
         console.error(err);
       });
     }
-    return true;
+    return result;
   }
 
   /**
@@ -521,6 +574,49 @@ class PRDC_JSLAB_WEB_FS {
   }
 
   /**
+   * Moves a cached file and retains the original on disk until its replacement is written.
+   * @param {string} source_path Source workspace file.
+   * @param {string} destination_path Destination workspace file.
+   * @returns {boolean} Whether the move was accepted by the workspace cache.
+   */
+  moveFileSync(source_path, destination_path) {
+    const source = this._resolveStoredFilePath(source_path);
+    if(!source || this.existsDirectorySync(destination_path)) return false;
+    const destination = this._resolveStoredFilePath(destination_path) || this.normalizePath(destination_path);
+    if(source === destination) return true;
+
+    const entry = this.memory_files.get(source);
+    const old_destination = this.memory_files.get(destination);
+    const { data } = this._cacheBytes(destination, entry.data);
+    const moved_entry = this.memory_files.get(destination);
+    this.memory_files.delete(source);
+    if(this.mode === 'opfs') {
+      const job = this._scheduleStorageOperation([source, destination], async () => {
+        try {
+          await this._persistBytesToOpfs(destination, data);
+        } catch(error) {
+          if(!this.memory_files.has(source) &&
+              this._pendingStorageOperations([source]).every(pending => pending === job)) {
+            this.memory_files.set(source, entry);
+            this.workspace_revision++;
+          }
+          if(this.memory_files.get(destination) === moved_entry) {
+            if(old_destination) this.memory_files.set(destination, old_destination);
+            else this.memory_files.delete(destination);
+            this.workspace_revision++;
+          }
+          throw error;
+        }
+        if(!this.memory_files.has(source)) {
+          await this._deleteStoredPath(source);
+        }
+      });
+      job.catch(error => console.error(error));
+    }
+    return true;
+  }
+
+  /**
    * Returns a synchronous directory listing from the cache.
    * @param {string} virtual_path
    * @param {Object} [options]
@@ -533,7 +629,8 @@ class PRDC_JSLAB_WEB_FS {
       throw new Error('Directory not found: ' + normalized);
     }
 
-    var with_file_types = !!(options && options.withFileTypes);
+    var with_file_types = !!options?.withFileTypes;
+    const with_metadata = !!options?.withMetadata;
     var children = new Map();
     var prefix = normalized == WORKSPACE_ROOT ? WORKSPACE_ROOT + '/' : normalized + '/';
 
@@ -548,7 +645,7 @@ class PRDC_JSLAB_WEB_FS {
       children.set(relative, { kind: 'directory' });
     });
 
-    this.memory_files.forEach((_entry, file_path) => {
+    this.memory_files.forEach((entry, file_path) => {
       if(!file_path.startsWith(prefix)) {
         return;
       }
@@ -556,10 +653,17 @@ class PRDC_JSLAB_WEB_FS {
       if(relative.includes('/')) {
         return;
       }
-      children.set(relative, { kind: 'file' });
+      children.set(relative, with_metadata ?
+        { kind: 'file', size: entry.data.length, mtimeMs: entry.lastModified } : { kind: 'file' });
     });
 
     var names = [...children.keys()].sort();
+    if(with_metadata) {
+      return names.map(name => {
+        const entry = children.get(name);
+        return { name, size: entry.size ?? 0, mtimeMs: entry.mtimeMs, isdir: entry.kind === 'directory' };
+      });
+    }
     if(!with_file_types) {
       return names;
     }
@@ -609,6 +713,7 @@ class PRDC_JSLAB_WEB_FS {
    * @param {FileSystemDirectoryHandle} dir_handle
    * @param {string} current_path
    * @param {Array<Object>} out
+   * @returns {Promise<void>}
    */
   async _walkDirectory(dir_handle, current_path, out) {
     for await (var [name, handle] of dir_handle.entries()) {
@@ -638,24 +743,53 @@ class PRDC_JSLAB_WEB_FS {
    * @param {FileSystemDirectoryHandle} dir_handle
    * @param {string} current_path
    * @param {Array<Object>} imported
+   * @param {AbortSignal} [signal] Lifetime of the selection.
+   * @returns {Promise<void>}
    */
-  async _importDirectoryEntries(dir_handle, current_path, imported) {
-    for await (var [name, handle] of dir_handle.entries()) {
-      var path = this.join(current_path, name);
-      if(handle.kind == 'directory') {
-        this.makeDirectorySync(path);
-        await this._importDirectoryEntries(handle, path, imported);
-      } else {
-        var file = await handle.getFile();
-        await this.writeBytes(path, new Uint8Array(await file.arrayBuffer()));
-        imported.push({
-          name: this.basename(path),
-          path: path,
-          size: file.size || 0,
-          lastModified: file.lastModified || Date.now()
-        });
+  async _importDirectoryEntries(dir_handle, current_path, imported, signal) {
+    const entries = dir_handle.entries();
+    const wait = value => PRDC_JSLAB_EXECUTION.waitForOperation(value, signal, Promise);
+    try {
+      while(true) {
+        signal?.throwIfAborted();
+        const entry = await wait(entries.next());
+        signal?.throwIfAborted();
+        if(entry.done) return;
+        const [name, handle] = entry.value;
+        const path = this.join(current_path, name);
+        if(handle.kind == 'directory') {
+          this.makeDirectorySync(path);
+          await this._importDirectoryEntries(handle, path, imported, signal);
+        } else {
+          const file = await wait(handle.getFile());
+          await this._writeImportedFile(path, file, signal);
+          imported.push({
+            name: this.basename(path),
+            path: path,
+            size: file.size || 0,
+            lastModified: file.lastModified || Date.now()
+          });
+        }
       }
+    } catch(error) {
+      // The iterator may queue return() behind an unfinished next().
+      try { await wait(entries.return?.()); } catch{}
+      throw error;
     }
+  }
+
+  /**
+   * Reads a selected file and commits its content only while the import is live.
+   * @param {string} path Workspace destination.
+   * @param {File} file File selected by the picker.
+   * @param {AbortSignal} [signal] Lifetime of the selection.
+   * @returns {Promise<void>} File write completion.
+   */
+  async _writeImportedFile(path, file, signal) {
+    signal?.throwIfAborted();
+    const bytes = await PRDC_JSLAB_EXECUTION.waitForOperation(file.arrayBuffer(), signal, Promise);
+    signal?.throwIfAborted();
+    await this.writeBytes(path, new Uint8Array(bytes));
   }
 
   /**
@@ -691,6 +825,7 @@ class PRDC_JSLAB_WEB_FS {
   /**
    * Ensures an in-memory directory path exists.
    * @param {string} dir_path
+   * @returns {void}
    */
   _ensureMemoryDirectory(dir_path) {
     var normalized = this.normalizePath(dir_path);
@@ -704,28 +839,36 @@ class PRDC_JSLAB_WEB_FS {
   }
 
   /**
-   * Loads the current OPFS workspace into the synchronous cache.
+   * Loads the OPFS workspace into a separate snapshot before replacing the cache.
+   * @param {number} [revision] Cache revision that must still be current.
+   * @returns {Promise<void>}
    */
-  async _hydrateCacheFromOpfs() {
-    this.memory_files.clear();
-    this.memory_dirs = new Set([WORKSPACE_ROOT]);
-    await this._hydrateDirectoryHandle(this.workspace_dir, WORKSPACE_ROOT);
+  async _hydrateCacheFromOpfs(revision = this.workspace_revision) {
+    const snapshot = { files: new Map(), dirs: new Set([WORKSPACE_ROOT]) };
+    await this._hydrateDirectoryHandle(this.workspace_dir, WORKSPACE_ROOT, snapshot);
+    if(this.workspace_revision === revision) {
+      this.memory_files = snapshot.files;
+      this.memory_dirs = snapshot.dirs;
+      this.workspace_revision++;
+    }
   }
 
   /**
    * Recursively hydrates the sync cache from OPFS handles.
    * @param {FileSystemDirectoryHandle} dir_handle
    * @param {string} current_path
+   * @param {Object} snapshot Destination for the disk entries being read.
+   * @returns {Promise<void>}
    */
-  async _hydrateDirectoryHandle(dir_handle, current_path) {
+  async _hydrateDirectoryHandle(dir_handle, current_path, snapshot) {
     for await (var [name, handle] of dir_handle.entries()) {
       var child_path = current_path + '/' + name;
       if(handle.kind == 'directory') {
-        this.memory_dirs.add(child_path);
-        await this._hydrateDirectoryHandle(handle, child_path);
+        snapshot.dirs.add(child_path);
+        await this._hydrateDirectoryHandle(handle, child_path, snapshot);
       } else {
         var file = await handle.getFile();
-        this.memory_files.set(child_path, {
+        snapshot.files.set(child_path, {
           data: new Uint8Array(await file.arrayBuffer()),
           lastModified: file.lastModified || Date.now()
         });
@@ -738,21 +881,66 @@ class PRDC_JSLAB_WEB_FS {
    * @returns {Promise<void>} Completion of pending writes.
    */
   async flushWrites() {
-    await Promise.all([...this.append_jobs.values(), ...this.write_jobs.values()]);
+    const results = await Promise.allSettled(new Set([...this.append_jobs.values(), ...this.write_jobs.values()]));
+    const failure = results.find(result => result.status === 'rejected');
+    if(failure) throw failure.reason;
+  }
+
+  /**
+   * Finds pending storage operations that overlap the requested paths.
+   * @param {string[]} paths Workspace paths affected by the operation.
+   * @returns {Promise[]} Pending operations for those paths and their relatives.
+   */
+  _pendingStorageOperations(paths) {
+    const pending = new Set();
+    for(const [queued_path, job] of this.write_jobs) {
+      if(paths.some(path => path === queued_path || path.startsWith(queued_path + '/') || queued_path.startsWith(path + '/'))) {
+        pending.add(job);
+      }
+    }
+    return [...pending];
+  }
+
+  /**
+   * Orders persistent operations on intersecting paths, including whole-directory removals.
+   * @param {string[]} paths Paths affected by the operation.
+   * @param {Function} operation Storage operation to run.
+   * @returns {Promise<*>} Operation completion.
+   */
+  _scheduleStorageOperation(paths, operation) {
+    const pending = this._pendingStorageOperations(paths);
+    // An intervening operation must see the snapshot as it stood when it was queued.
+    for(const predecessor of pending) this._write_snapshots.delete(predecessor);
+    const job = Promise.allSettled(pending).then(operation).finally(() => {
+      for(const path of paths) {
+        if(this.write_jobs.get(path) === job) this.write_jobs.delete(path);
+      }
+    });
+    for(const path of paths) this.write_jobs.set(path, job);
+    return job;
   }
 
   /**
    * Persists writes to the same file in the order in which they were made.
    * @param {string} path Workspace file path.
    * @param {Uint8Array} data File bytes.
+   * @param {string} [coalesce_group] Write type that can replace a queued snapshot of the same type.
    * @returns {Promise<void>} Completion of the write.
    */
-  _scheduleWrite(path, data) {
-    const previous = this.write_jobs.get(path) || Promise.resolve();
-    const job = previous.catch(() => {}).then(() => this._persistBytesToOpfs(path, data)).finally(() => {
-      if(this.write_jobs.get(path) === job) this.write_jobs.delete(path);
+  _scheduleWrite(path, data, coalesce_group) {
+    if(!coalesce_group) return this._scheduleStorageOperation([path], () => this._persistBytesToOpfs(path, data));
+    const pending = this.write_jobs.get(path);
+    const queued = this._write_snapshots.get(pending);
+    if(queued?.group === coalesce_group) {
+      queued.data = data;
+      return pending;
+    }
+    const snapshot = { data, group: coalesce_group };
+    const job = this._scheduleStorageOperation([path], () => {
+      this._write_snapshots.delete(job);
+      return this._persistBytesToOpfs(path, snapshot.data);
     });
-    this.write_jobs.set(path, job);
+    this._write_snapshots.set(job, snapshot);
     return job;
   }
 
@@ -760,18 +948,25 @@ class PRDC_JSLAB_WEB_FS {
    * Persists cached bytes to OPFS.
    * @param {string} virtual_path
    * @param {Uint8Array} data
+   * @returns {Promise<void>}
    */
   async _persistBytesToOpfs(virtual_path, data) {
     var dir_handle = await this._getDirectoryHandle(this.dirname(virtual_path), true);
     var file_handle = await dir_handle.getFileHandle(this.basename(virtual_path), { create: true });
     var writable = await file_handle.createWritable();
-    await writable.write(data);
-    await writable.close();
+    try {
+      await writable.write(data);
+      await writable.close();
+    } catch(error) {
+      try { await writable.abort(); } catch {}
+      throw error;
+    }
   }
 
   /**
    * Removes a file or directory from OPFS.
    * @param {string} virtual_path
+   * @returns {Promise<void>}
    */
   async _removeFromOpfs(virtual_path) {
     var path = this.normalizePath(virtual_path);
@@ -780,30 +975,49 @@ class PRDC_JSLAB_WEB_FS {
   }
 
   /**
+   * Deletes a stored entry if it is still present.
+   * @param {string} path Workspace file or directory.
+   * @returns {Promise<void>}
+   */
+  async _deleteStoredPath(path) {
+    try {
+      await this._removeFromOpfs(path);
+    } catch(error) {
+      if(error.name !== 'NotFoundError') throw error;
+    }
+  }
+
+  /**
    * Clears the OPFS workspace directory.
+   * @returns {Promise<void>}
    */
   async _clearOpfsWorkspace() {
     for await (var [name] of this.workspace_dir.entries()) {
       await this.workspace_dir.removeEntry(name, { recursive: true });
     }
   }
+
   /**
    * Updates the common file cache before either persistence strategy runs.
    * @param {string} virtual_path Workspace path.
    * @param {Uint8Array|ArrayBuffer} bytes File content.
-   * @returns {Object} Normalized path and bytes.
+   * @param {boolean} [copy=true] Copy bytes unless the caller owns the buffer.
+   * @returns {Object} Normalized path, bytes and whether the file entry is new.
    */
-  _cacheBytes(virtual_path, bytes) {
+  _cacheBytes(virtual_path, bytes, copy = true) {
     var path = this.normalizePath(virtual_path);
     var dir_path = this.dirname(path);
-    var data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const source = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const data = copy ? Uint8Array.from(source) : source;
+    const created = !this.memory_files.has(path);
     this._ensureMemoryDirectory(dir_path);
+    this.workspace_revision++;
     this.memory_files.set(path, {
-      data: Uint8Array.from(data),
+      data,
       lastModified: Date.now()
     });
 
-    return { path, data };
+    return { path, data, created };
   }
 
 }
@@ -815,16 +1029,20 @@ exports.PRDC_JSLAB_WEB_FS = PRDC_JSLAB_WEB_FS;
  * Implements files services for the application host.
  */
 class PRDC_JSLAB_WEB_FILES {
+
   /**
    * Connects host services to the owning application.
    * @param {Object} application Application host controller.
    */
   constructor(application) {
     this.application = application;
+    this._local_save_handles = new WeakMap();
+    this._file_input_dialogs = new WeakMap();
   }
 
   /**
    * Wires import pickers.
+   * @returns {void}
    */
   _bindImportActions() {
     document.getElementById('file-browser-import-button').addEventListener('click', (event) => {
@@ -837,20 +1055,17 @@ class PRDC_JSLAB_WEB_FILES {
     });
 
     this.application.file_picker.addEventListener('change', async () => {
-      if(!this.application.file_picker.dataset.jslabOpenDialog) {
-        await this._importSelection(this.application.file_picker.files);
-      }
+      await this._importSelection(this.application.file_picker.files);
     });
 
     this.application.folder_picker.addEventListener('change', async () => {
-      if(!this.application.folder_picker.dataset.jslabOpenDialog) {
-        await this._importSelection(this.application.folder_picker.files);
-      }
+      await this._importSelection(this.application.folder_picker.files);
     });
   }
 
   /**
    * Wires modal dialog behavior.
+   * @returns {void}
    */
   _bindBrowserFileActions() {
     var obj = this;
@@ -888,6 +1103,7 @@ class PRDC_JSLAB_WEB_FILES {
   /**
    * Imports files into the workspace.
    * @param {FileList|Array<File>} files
+   * @returns {Promise<void>}
    */
   async _importSelection(files) {
     var imported = await this.application.fs.importFiles(files, '/workspace');
@@ -1181,6 +1397,7 @@ class PRDC_JSLAB_WEB_FILES {
   /**
    * Opens the merged import menu under the import icon.
    * @param {HTMLElement} anchor
+   * @returns {void}
    */
   _openFileBrowserImportMenu(anchor) {
     if(!this.application.file_browser_import_menu || !anchor) {
@@ -1196,6 +1413,7 @@ class PRDC_JSLAB_WEB_FILES {
 
   /**
    * Hides the merged import menu.
+   * @returns {void}
    */
   _hideFileBrowserImportMenu() {
     if(this.application.file_browser_import_menu) {
@@ -1335,31 +1553,28 @@ class PRDC_JSLAB_WEB_FILES {
   }
 
   /**
-   * Stores a pending local save target for later file writes.
+   * Creates a local save target that owns its optional file handle.
    * @param {string} file_name
    * @param {FileSystemFileHandle|null} handle
    * @returns {Object}
    */
   _rememberLocalSaveTarget(file_name, handle) {
-    var name = this._sanitizeSaveDialogFileName(file_name);
-    var token = 'local-save-' + (++this.application.local_save_target_id);
-    this.application.local_save_targets[token] = {
-      name: name,
-      handle: handle || null
-    };
-    return {
+    const target = {
       canceled: false,
-      filePath: name,
-      token: token
+      filePath: this._sanitizeSaveDialogFileName(file_name)
     };
+    if(handle) this._local_save_handles.set(target, handle);
+    return target;
   }
 
   /**
    * Displays the browser save dialog and returns a local save target.
    * @param {Object} [options]
+   * @param {AbortSignal} [signal] Lifetime of the save request.
    * @returns {Promise<Object|false>}
    */
-  async _showSaveDialog(options) {
+  async _showSaveDialog(options, signal) {
+    if(signal?.aborted) return false;
     var default_name = this._sanitizeSaveDialogFileName(
       options && options.defaultPath ? options.defaultPath : 'file.txt',
       options
@@ -1375,9 +1590,10 @@ class PRDC_JSLAB_WEB_FILES {
           picker_options.types = picker_types;
         }
         var handle = await globalThis.showSaveFilePicker(picker_options);
+        if(signal?.aborted) return false;
         return this._rememberLocalSaveTarget(handle && handle.name ? handle.name : default_name, handle);
       } catch(err) {
-        if(err && err.name == 'AbortError') {
+        if(signal?.aborted || err?.name === 'AbortError') {
           return false;
         }
         if(!err || (err.name != 'SecurityError' && err.name != 'NotAllowedError')) {
@@ -1397,13 +1613,10 @@ class PRDC_JSLAB_WEB_FILES {
    */
   _resolveLocalSaveTarget(target, options) {
     if(target && typeof target == 'object') {
-      if(typeof target.token == 'string' && this.application.local_save_targets[target.token]) {
-        return this.application.local_save_targets[target.token];
-      }
       if(typeof target.filePath == 'string' && target.filePath.length) {
         return {
           name: this._sanitizeSaveDialogFileName(target.filePath, options),
-          handle: null
+          handle: this._local_save_handles.get(target) || null
         };
       }
     }
@@ -1420,9 +1633,12 @@ class PRDC_JSLAB_WEB_FILES {
    * Displays the browser open dialog and imports the selected entries into workspace storage.
    * Returned paths point to workspace files/directories, not original OS paths.
    * @param {Object} [options]
+   * @param {AbortSignal} [signal] Lifetime of the selection.
    * @returns {Promise<Array|false>}
    */
-  async _showOpenDialog(options) {
+  async _showOpenDialog(options, signal) {
+    if(signal?.aborted) return false;
+    const revision = this.application.fs.workspace_revision;
     var props = options && Array.isArray(options.properties) ? options.properties : ['openFile'];
     var allow_directory = props.includes('openDirectory');
     var allow_file = props.includes('openFile') || !allow_directory;
@@ -1439,7 +1655,7 @@ class PRDC_JSLAB_WEB_FILES {
           id: 'jslab-open-directory',
           mode: 'read'
         });
-        imported = await this.application.fs.importDirectoryHandle(dir_handle, '/workspace');
+        imported = await this.application.fs.importDirectoryHandle(dir_handle, '/workspace', signal);
         imported_root_path = this.application.fs.join('/workspace', dir_handle && dir_handle.name ? dir_handle.name : 'folder');
       } else if(this.application.runtime_info.supports_open_picker) {
         file_handles = await globalThis.showOpenFilePicker({
@@ -1448,36 +1664,42 @@ class PRDC_JSLAB_WEB_FILES {
           excludeAcceptAllOption: false,
           types: this._getOpenDialogFileTypes(options)
         });
-        imported = await this.application.fs.importFileHandles(file_handles, '/workspace');
+        imported = await this.application.fs.importFileHandles(file_handles, '/workspace', signal);
       } else if(allow_directory && this.application.runtime_info.supports_directory_picker) {
         dir_handle = await globalThis.showDirectoryPicker({
           id: 'jslab-open-directory',
           mode: 'read'
         });
-        imported = await this.application.fs.importDirectoryHandle(dir_handle, '/workspace');
+        imported = await this.application.fs.importDirectoryHandle(dir_handle, '/workspace', signal);
         imported_root_path = this.application.fs.join('/workspace', dir_handle && dir_handle.name ? dir_handle.name : 'folder');
       } else {
-        const files = await this._pickFiles(allow_directory ? this.application.folder_picker : this.application.file_picker);
-        imported = await this.application.fs.importFiles(files, '/workspace');
+        const input = allow_directory ? this.application.folder_picker : this.application.file_picker;
+        const files = await this._pickFiles(input, signal);
+        imported = await this.application.fs.importFiles(files, '/workspace', signal);
         if(allow_directory && files[0]?.webkitRelativePath) {
           imported_root_path = this.application.fs.join('/workspace', files[0].webkitRelativePath.split('/')[0]);
         }
       }
     } catch(err) {
-      if(err && err.name == 'AbortError') {
+      if(signal?.aborted || err?.name === 'AbortError') {
         return false;
       }
       if(!err || (err.name != 'SecurityError' && err.name != 'NotAllowedError')) {
         console.warn(err);
       }
       return false;
+    } finally {
+      if(signal?.aborted && this.application.fs.workspace_revision !== revision) {
+        await this.application._refreshWorkspaceList();
+      }
     }
 
-    if(!imported.length) {
+    if(signal?.aborted || !imported.length) {
       return false;
     }
 
     await this.application._refreshWorkspaceList();
+    if(signal?.aborted) return false;
     if(imported_root_path.length) {
       return [imported_root_path];
     }
@@ -1540,25 +1762,43 @@ class PRDC_JSLAB_WEB_FILES {
    * @param {Object|string} target
    * @param {*} data
    * @param {Object} [options]
+   * @param {AbortSignal} [signal] Lifetime of the save request.
    * @returns {Promise<boolean>}
    */
-  async _saveLocalFile(target, data, options) {
+  async _saveLocalFile(target, data, options, signal) {
+    if(signal?.aborted) return false;
     var entry = this._resolveLocalSaveTarget(target, options);
     if(!entry) {
       return false;
     }
     var blob = this._createSaveBlob(data, options);
     if(entry.handle && typeof entry.handle.createWritable == 'function') {
+      let writable;
+      const wait = operation => PRDC_JSLAB_EXECUTION.waitForOperation(operation, signal, Promise);
+      const abort = async stream => {
+        try {
+          await stream?.abort();
+        } catch(error) {
+          if(!signal?.aborted) console.warn(error);
+        }
+      };
       try {
-        var writable = await entry.handle.createWritable();
-        await writable.write(blob);
+        const opening = Promise.resolve(entry.handle.createWritable()).then(stream => {
+          if(signal?.aborted) void abort(stream);
+          else writable = stream;
+        });
+        await wait(opening);
+        signal?.throwIfAborted();
+        await wait(writable.write(blob));
+        signal?.throwIfAborted();
         await writable.close();
         return true;
       } catch(err) {
-        console.warn(err);
+        await wait(abort(writable));
+        if(!signal?.aborted) console.warn(err);
       }
     }
-    return this._downloadBlob(entry.name, blob);
+    return !signal?.aborted && this._downloadBlob(entry.name, blob);
   }
 
   /**
@@ -1608,16 +1848,20 @@ class PRDC_JSLAB_WEB_FILES {
 
   /**
    * Converts SVG data to PDF in the browser runtime.
-   * @param {string} svg_data
-   * @param {number} width
-   * @param {number} height
-   * @param {Array} [fonts]
-   * @returns {Promise<Uint8Array|false>}
+   * @param {string} svg_data SVG source.
+   * @param {number} width PDF page width.
+   * @param {number} height PDF page height.
+   * @param {Array} [fonts] Font sources for the figure.
+   * @param {AbortSignal} [signal] Lifetime of the figure export.
+   * @returns {Promise<Uint8Array|false>} Converted bytes or an unavailable result.
    */
-  async _svgToPdf(svg_data, width, height, fonts) {
+  async _svgToPdf(svg_data, width, height, fonts, signal) {
+    if(signal?.aborted) return false;
     var optional_assets = globalThis.__JSLAB_WEB_OPTIONAL_ASSETS__ || {};
+    let doc;
+    const abort = () => doc.destroy();
     try {
-      await PRDC_JSLAB_WEB_FILES.loadScripts([
+      const loading = PRDC_JSLAB_WEB_FILES.loadScripts([
         {
           source: optional_assets.pdfkit || './lib/pdfkit/pdfkit.standalone.js',
           available: function() {
@@ -1631,109 +1875,108 @@ class PRDC_JSLAB_WEB_FILES {
           }
         }
       ]);
+      await PRDC_JSLAB_EXECUTION.waitForOperation(loading, signal, Promise);
+      if(signal?.aborted || typeof globalThis.PDFDocument != 'function' ||
+          typeof globalThis.SVGtoPDF != 'function') {
+        return false;
+      }
+      doc = new globalThis.PDFDocument({ size: [width, height] });
+      signal?.addEventListener('abort', abort, { once: true });
+      if(Array.isArray(fonts) && fonts[0]) {
+        doc.registerFont('Roboto', fonts[0]);
+      }
+      if(Array.isArray(fonts) && fonts[1]) {
+        doc.registerFont('LatinModernMath', fonts[1]);
+      }
+      globalThis.SVGtoPDF(doc, svg_data, 0, 0, {
+        width: width,
+        height: height,
+        assumePt: true
+      });
+      if(signal?.aborted) return false;
+      doc.end();
+      const chunks = [];
+      for await(const chunk of doc) chunks.push(chunk);
+      if(signal?.aborted) return false;
+      const result = this._mergeBinaryChunks(chunks);
+      return result.byteLength ? result : false;
     } catch(err) {
-      console.warn(err);
+      doc?.destroy();
+      if(!signal?.aborted) console.warn(err);
       return false;
+    } finally {
+      signal?.removeEventListener('abort', abort);
     }
-    if(typeof globalThis.PDFDocument != 'function' ||
-        typeof globalThis.SVGtoPDF != 'function') {
-      return false;
-    }
-    var obj = this;
-    return await new Promise(function(resolve, reject) {
-      try {
-        var doc = new globalThis.PDFDocument({
-          size: [width, height]
-        });
-        if(Array.isArray(fonts) && fonts[0]) {
-          doc.registerFont('Roboto', fonts[0]);
-        }
-        if(Array.isArray(fonts) && fonts[1]) {
-          doc.registerFont('LatinModernMath', fonts[1]);
-        }
-        var chunks = [];
-        doc.on('data', function(chunk) {
-          chunks.push(chunk);
-        });
-        doc.on('end', function() {
-          resolve(obj._mergeBinaryChunks(chunks));
-        });
-        globalThis.SVGtoPDF(doc, svg_data, 0, 0, {
-          width: width,
-          height: height,
-          assumePt: true
-        });
-        doc.end();
-      } catch(err) {
-        reject(err);
-      }
-    }).then((result) => {
-      if(result instanceof Uint8Array && result.byteLength) {
-        return result;
-      }
-      return false;
-    }).catch((err) => {
-      console.warn(err);
-      return false;
-    });
   }
 
   /**
    * Renders a managed window in page-sized tiles and returns its PDF bytes.
    * @param {Document} document Managed window document.
    * @param {Object} options Print page and scaling options.
-   * @returns {Promise<Uint8Array|false>} Generated PDF or false for an empty document.
+   * @param {AbortSignal} [signal] Lifetime of the managed window.
+   * @returns {Promise<Uint8Array|false>} Generated PDF or false for an empty or retired document.
    */
-  async _printWindowToPdf(document, options = {}) {
-    if(!document?.body) return false;
+  async _printWindowToPdf(document, options = {}, signal) {
+    if(signal?.aborted || !document?.body) return false;
+    const wait = value => PRDC_JSLAB_EXECUTION.waitForOperation(value, signal, Promise);
     const assets = globalThis.__JSLAB_WEB_OPTIONAL_ASSETS__;
-    await PRDC_JSLAB_WEB_FILES.loadScripts([
+    await wait(PRDC_JSLAB_WEB_FILES.loadScripts([
       { source: assets.pdfkit, available: () => typeof globalThis.PDFDocument === 'function' },
       { source: assets.html2canvas, available: () => typeof globalThis.html2canvas === 'function' }
-    ]);
-    await document.fonts?.ready;
+    ]));
+    if(signal?.aborted) return false;
+    await wait(document.fonts?.ready);
+    if(signal?.aborted) return false;
     const { pageSize = 'Letter', landscape = false, margins = {}, scale = 1, pageRanges, printBackground } = options;
     const size = typeof pageSize === 'object' ? [pageSize.width * 72, pageSize.height * 72] : pageSize;
     const inset = Object.fromEntries(['top', 'right', 'bottom', 'left'].map(side => [side, (margins[side] ?? 0.4) * 72]));
     const doc = new globalThis.PDFDocument({ size, layout: landscape ? 'landscape' : 'portrait', margins: inset });
-    const width = doc.page.width - inset.left - inset.right;
-    const height = doc.page.height - inset.top - inset.bottom;
-    if(width <= 0 || height <= 0 || scale <= 0 || !Number.isFinite(scale)) throw Error('Invalid PDF page or scale.');
-    const root = document.documentElement;
-    const source_width = Math.max(root.scrollWidth, 1);
-    const ratio = width / source_width * scale;
-    const source_height = Math.max(1, Math.floor(height / ratio));
-    const source_tile_width = Math.max(1, Math.min(source_width, Math.floor(width / ratio)));
-    const ranges = pageRanges?.split(',').map(range => range.trim().split('-').map(Number));
-    const pages = Math.max(1, Math.ceil(root.scrollHeight / source_height));
-    const chunks = [];
-    const finished = new Promise((resolve, reject) => {
-      doc.on('data', chunk => chunks.push(chunk));
-      doc.on('end', () => resolve(this._mergeBinaryChunks(chunks)));
-      doc.on('error', reject);
-    });
-    let rendered = 0;
-    for(let page = 1; page <= pages; page++) {
-      if(ranges?.length && !ranges.some(([first, last = first]) => page >= first && page <= last)) continue;
-      if(rendered++) doc.addPage();
-      const offset = (page - 1) * source_height;
-      const tile = await globalThis.html2canvas(root, { y: offset, width: source_tile_width,
-        height: Math.min(source_height, Math.max(1, root.scrollHeight - offset)),
-        scale: Math.min(2, 2048 / source_tile_width), logging: false, useCORS: true,
-        backgroundColor: printBackground === false ? null : '#ffffff' });
-      doc.image(tile.toDataURL('image/png'), inset.left, inset.top, {
-        width: source_tile_width * ratio,
-        height: tile.height / tile.width * source_tile_width * ratio
-      });
+    const abort = () => doc.destroy();
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      const width = doc.page.width - inset.left - inset.right;
+      const height = doc.page.height - inset.top - inset.bottom;
+      if(width <= 0 || height <= 0 || scale <= 0 || !Number.isFinite(scale)) throw Error('Invalid PDF page or scale.');
+      const root = document.documentElement;
+      const source_width = Math.max(root.scrollWidth, 1);
+      const ratio = width / source_width * scale;
+      const source_height = Math.max(1, Math.floor(height / ratio));
+      const source_tile_width = Math.max(1, Math.min(source_width, Math.floor(width / ratio)));
+      const ranges = pageRanges?.split(',').map(range => range.trim().split('-').map(Number));
+      const pages = Math.max(1, Math.ceil(root.scrollHeight / source_height));
+      let rendered = 0;
+      for(let page = 1; page <= pages; page++) {
+        if(ranges?.length && !ranges.some(([first, last = first]) => page >= first && page <= last)) continue;
+        if(rendered++) doc.addPage();
+        const offset = (page - 1) * source_height;
+        const tile = await wait(globalThis.html2canvas(root, { y: offset, width: source_tile_width,
+          height: Math.min(source_height, Math.max(1, root.scrollHeight - offset)),
+          scale: Math.min(2, 2048 / source_tile_width), logging: false, useCORS: true,
+          backgroundColor: printBackground === false ? null : '#ffffff' }));
+        if(signal?.aborted) return false;
+        doc.image(tile.toDataURL('image/png'), inset.left, inset.top, {
+          width: source_tile_width * ratio,
+          height: tile.height / tile.width * source_tile_width * ratio
+        });
+      }
+      if(!rendered) return false;
+      doc.end();
+      const chunks = [];
+      for await(const chunk of doc) chunks.push(chunk);
+      return signal?.aborted ? false : this._mergeBinaryChunks(chunks);
+    } catch(error) {
+      if(signal?.aborted) return false;
+      throw error;
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      doc.destroy();
     }
-    doc.end();
-    const bytes = await finished;
-    return rendered ? bytes : false;
   }
 
   /**
    * Triggers a file input picker.
    * @param {HTMLInputElement} input
+   * @returns {void}
    */
   _openPicker(input) {
     if(input) {
@@ -1744,43 +1987,61 @@ class PRDC_JSLAB_WEB_FILES {
 
   /**
    * Waits for a file-input selection or cancellation used by a window dialog.
-   * @param {HTMLInputElement} input Host file or folder picker.
+   * @param {HTMLInputElement} template Host file or folder picker to clone.
+   * @param {AbortSignal} [signal] Lifetime of this selection.
    * @returns {Promise<File[]>} Selected files, or an empty list on cancellation.
    */
-  _pickFiles(input) {
-    this.application._dialogs ??= new WeakMap();
-    if(this.application._dialogs.has(input)) {
-      return this.application._dialogs.get(input);
-    }
-    let complete;
-    let fail;
+  _pickFiles(template, signal) {
+    if(signal?.aborted) return Promise.resolve([]);
+    const existing = this._file_input_dialogs.get(template);
+    const request = existing || this._createFileInputDialog(template);
     const pending = new Promise((resolve, reject) => {
-      complete = resolve;
-      fail = reject;
+      const settle = (files, error) => {
+        request.waiters.delete(settle);
+        signal?.removeEventListener('abort', abort);
+        if(error) reject(error);
+        else resolve(files);
+      };
+      const abort = () => {
+        settle([]);
+        if(!request.waiters.size) request.finish([]);
+      };
+      request.waiters.add(settle);
+      signal?.addEventListener('abort', abort, { once: true });
     });
-    const finish = (files, error) => {
-      input.removeEventListener('change', changed);
-      input.removeEventListener('cancel', canceled);
-      delete input.dataset.jslabOpenDialog;
-      this.application._dialogs.delete(input);
-      if(error) {
-        fail(error);
-      } else {
-        complete(files);
+    if(!existing) {
+      try {
+        this._openPicker(request.input);
+      } catch(error) {
+        request.finish([], error);
       }
-    };
-    const changed = () => finish(Array.from(input.files || []));
-    const canceled = () => finish([]);
-    input.addEventListener('change', changed);
-    input.addEventListener('cancel', canceled);
-    input.dataset.jslabOpenDialog = 'true';
-    this.application._dialogs.set(input, pending);
-    try {
-      this._openPicker(input);
-    } catch(error) {
-      finish([], error);
     }
     return pending;
+  }
+
+  /**
+   * Creates one input for a selection shared by overlapping dialog callers.
+   * @param {HTMLInputElement} template Host input with the required picker settings.
+   * @returns {Object} Dialog input and its active callers.
+   */
+  _createFileInputDialog(template) {
+    const input = template.cloneNode(false);
+    input.removeAttribute('id');
+    const listeners = new AbortController();
+    const waiters = new Set();
+    const finish = (files, error) => {
+      this._file_input_dialogs.delete(template);
+      listeners.abort();
+      input.remove();
+      for(const settle of waiters) settle(files, error);
+    };
+    const options = { signal: listeners.signal };
+    input.addEventListener('change', () => finish(Array.from(input.files || [])), options);
+    input.addEventListener('cancel', () => finish([]), options);
+    template.after(input);
+    const request = { input, waiters, finish };
+    this._file_input_dialogs.set(template, request);
+    return request;
   }
 
   /** Script requests shared by file and renderer services within one page. */

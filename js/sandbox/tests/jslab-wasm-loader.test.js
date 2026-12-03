@@ -12,10 +12,11 @@ class PRDC_JSLAB_SANDBOX_TESTS_JSLAB_WASM_LOADER_TEST_HELPER {
 
   /**
    * Creates an isolated loader with the same lifetime as one sandbox.
+   * @param {Object} [context={}] Sandbox globals available to the loader.
    * @returns {Object} Loader exports.
    */
-  static createLoader() {
-    var context = { exports: {} };
+  static createLoader(context = {}) {
+    context.exports = {};
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'jslab-wasm-loader.js'), 'utf8'), context);
     return context.exports;
   }
@@ -24,7 +25,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_JSLAB_WASM_LOADER_TEST_HELPER {
 
 const fs = require('fs');
 const path = require('path');
-const vm = require('vm');
+const vm = require('node:vm');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 var tests = new PRDC_JSLAB_TESTS();
 
@@ -120,6 +121,45 @@ tests.add('configured WASM factories initialize each backend only before matchin
   assert.throws(function() {
     loader.getWasmModule('other');
   }, /Unknown WebAssembly/);
+}, { tags: ['unit', 'wasm', 'lazy'] });
+
+tests.add('a deferred WASM load completes after the workspace retires its callbacks', async function(assert) {
+  const context = { Promise };
+  const loader = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_WASM_LOADER_TEST_HELPER.createLoader(context);
+  let generation = 0;
+
+  /**
+   * Mimics the sandbox Promise guard when a workspace generation ends.
+   */
+  class WorkspacePromise extends Promise {
+
+    /**
+     * Runs continuations only while the workspace that registered them is active.
+     * @param {Function} fulfilled Fulfillment callback.
+     * @param {Function} rejected Rejection callback.
+     * @returns {Promise} Guarded continuation.
+     */
+    then(fulfilled, rejected) {
+      const owner = generation;
+      const guard = callback => value => owner === generation ? callback?.(value) : new Promise(() => {});
+      return super.then(guard(fulfilled), guard(rejected));
+    }
+  }
+
+  context.Promise = WorkspacePromise;
+  let start, finish;
+  const started = new Promise(resolve => { start = resolve; });
+  const compilation = new Promise(resolve => { finish = resolve; });
+  const backend = { name: 'native' };
+  loader.configureWasm(() => { start(); return compilation; }, () => ({}));
+  const pending = loader.prepareWasmModule('native');
+  await started;
+  generation++;
+  finish(backend);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(loader.getWasmModule('native'), backend);
+  assert.equal(await pending, backend);
+  assert.equal(await loader.prepareWasmModule('native'), backend);
 }, { tags: ['unit', 'wasm', 'lazy'] });
 
 tests.add('standalone control commands prepare native WASM on first use', async function(assert) {

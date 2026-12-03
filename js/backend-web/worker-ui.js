@@ -12,6 +12,7 @@ const PLOT_COMMANDS = ['legend', 'xlabel', 'ylabel', 'zlabel', 'title', 'xlim', 
  * Keeps computation and user variables in the Worker while the iframe owns DOM figures.
  */
 class PRDC_JSLAB_WEB_WORKER_UI {
+
   /**
    * Initializes the web worker ui instance.
    * @param {*} jsl Jsl.
@@ -24,7 +25,8 @@ class PRDC_JSLAB_WEB_WORKER_UI {
     this.send = send;
     this.sequence = 0;
     this.pending = new Map();
-    this.tasks = [];
+    this.tasks = new Map();
+    this.first_task_failure = undefined;
     this.fid = 0;
     this.active_figure = null;
     this.figures = new Map();
@@ -32,6 +34,7 @@ class PRDC_JSLAB_WEB_WORKER_UI {
 
   /**
    * Installs synchronous figure facades with explicit asynchronous ready promises.
+   * @returns {void}
    */
   install() {
     const expose = (name, callback) => {
@@ -84,6 +87,9 @@ class PRDC_JSLAB_WEB_WORKER_UI {
 
   /**
    * Enqueues a structured operation, retaining its original caller stack for failures.
+   * @param {*} operation
+   * @param {boolean} [track]
+   * @returns {*}
    */
   request(operation, track = true) {
     const id = ++this.sequence;
@@ -100,12 +106,34 @@ class PRDC_JSLAB_WEB_WORKER_UI {
     });
     // Attach a rejection handler immediately: flush reports failures through the
     // normal evaluator even when a script does not explicitly await a setter.
-    if(track) this.tasks.push(pending.then(value => ({ value }), error => ({ error })));
+    if(track) {
+      this.tasks.set(id, pending.then(
+        () => { this.tasks.delete(id); },
+        error => {
+          const failure = { id, error };
+          if(this.tasks.delete(id) && (!this.first_task_failure || id < this.first_task_failure.id)) {
+            this.first_task_failure = failure;
+          }
+          return failure;
+        }
+      ));
+    }
     return pending;
   }
 
   /**
+   * Starts an evaluation without carrying over completed operations from earlier work.
+   * @returns {void}
+   */
+  resetTrackedTasks() {
+    this.tasks.clear();
+    this.first_task_failure = undefined;
+  }
+
+  /**
    * Resolves a UI response without exposing DOM references to the Worker.
+   * @param {*} message
+   * @returns {void}
    */
   response(message) {
     const pending = this.pending.get(message.id);
@@ -125,11 +153,16 @@ class PRDC_JSLAB_WEB_WORKER_UI {
 
   /**
    * Awaits queued rendering/persistence so evaluation success includes its side effects.
+   * @returns {Promise<void>}
    */
   async flush() {
-    const tasks = this.tasks.splice(0);
+    const tasks = Array.from(this.tasks.values());
+    const completed_failure = this.first_task_failure;
+    this.resetTrackedTasks();
     const results = await (this.jsl._Promise || Promise).all(tasks);
-    const failure = results.find(result => result.error);
+    const pending_failure = results.find(Boolean);
+    const failure = pending_failure && (!completed_failure || pending_failure.id < completed_failure.id) ?
+      pending_failure : completed_failure;
     if(failure) {
       throw failure.error;
     }

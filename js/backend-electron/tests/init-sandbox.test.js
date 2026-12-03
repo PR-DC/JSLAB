@@ -12,6 +12,7 @@ class PRDC_JSLAB_ELECTRON_TESTS_INIT_SANDBOX_HELPER {
 
   /**
    * Waits for tick.
+   * @returns {Promise}
    */
   static waitTick() {
     return new Promise(function(resolve) {
@@ -22,6 +23,7 @@ class PRDC_JSLAB_ELECTRON_TESTS_INIT_SANDBOX_HELPER {
   /**
    * Executes init sandbox.
    * @param {Object} [options] Options.
+   * @returns {Object}
    */
   static executeInitSandbox(options = {}) {
     var source = fs.readFileSync(path.join(__dirname, '..', 'init-sandbox.js'), 'utf8');
@@ -82,7 +84,7 @@ class PRDC_JSLAB_ELECTRON_TESTS_INIT_SANDBOX_HELPER {
           };
         }
         if(module_path === '../js/backend-electron/renderer-startup.js') {
-          return {};
+          return { PRDC_JSLAB_ELECTRON_RENDERER_STARTUP: { filterElectronWarnings() {} } };
         }
         if(module_path === '../js/other-shared/init-config.js') {
           return {};
@@ -92,10 +94,13 @@ class PRDC_JSLAB_ELECTRON_TESTS_INIT_SANDBOX_HELPER {
         }
         if(module_path === '../js/other-shared/language') {
           return {
-            PRDC_JSLAB_LANGUAGE: /**
+            PRDC_JSLAB_LANGUAGE:
+
+/**
  * Class for anonymous fixture.
  */
 class {
+
   /**
    * Initializes the instance.
    * @param {Object} store Application storage.
@@ -107,14 +112,22 @@ class {
           };
         }
         if(module_path === '../js/sandbox/jslab-env-electron') {
-          return { PRDC_JSLAB_ENV: class {} };
+          return { PRDC_JSLAB_ENV:
+
+            /**
+             * Substitutes the native environment during renderer startup.
+             */
+            class {} };
         }
         if(module_path === '../js/sandbox/jslab') {
           return {
-            PRDC_JSLAB_LIB: /**
+            PRDC_JSLAB_LIB:
+
+/**
  * Class for anonymous fixture.
  */
 class {
+
   /**
    * Initializes the instance.
    * @param {*} app_path App path.
@@ -123,6 +136,7 @@ class {
   constructor(app_path, packed) {
     records.jsl_ctor_args = [app_path, packed];
     this.config = { TEST: !!options.test_mode };
+    this.context = { console: {} };
     this._console = {
       error: function(err) {
         records.console_errors.push(err);
@@ -144,10 +158,13 @@ class {
         if(module_path === '../js/other-shared/tester.js' ||
             /[\\/]js[\\/]other-shared[\\/]tester\.js$/i.test(module_path)) {
           return {
-            PRDC_JSLAB_TESTER: /**
+            PRDC_JSLAB_TESTER:
+
+/**
  * Class for anonymous fixture.
  */
 class {
+
   /**
    * Initializes the instance.
    * @param {*} folder Folder.
@@ -158,6 +175,7 @@ class {
 
   /**
    * Runs tests.
+   * @returns {*}
    */
   runTests() {
     records.tester_runs += 1;

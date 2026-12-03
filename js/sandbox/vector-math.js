@@ -108,7 +108,7 @@ class PRDC_JSLAB_VECTOR {
    * @returns {number} The length of the vector.
    */
   length() {
-    return Math.sqrt(this.x * this.x + this.y * this.y + this.z * this.z);
+    return Math.hypot(this.x, this.y, this.z);
   }
 
   /**
@@ -208,8 +208,7 @@ class PRDC_JSLAB_VECTOR {
    * @returns {number} The angle in degrees.
    */
   angleTo(v) {
-    let cos_theta = this.dot(v) / (this.norm() * v.norm());
-    return Math.acos(cos_theta) * (180 / Math.PI);
+    return this.#jsl.inter.array.angleVectors(this.toArray(), v.toArray()) * (180 / Math.PI);
   }
 
   /**
@@ -218,7 +217,11 @@ class PRDC_JSLAB_VECTOR {
    * @returns {PRDC_JSLAB_VECTOR} The projected vector.
    */
   projectTo(v) {
-    return v.multiply(this.dot(v) / Math.pow(v.norm(), 2));
+    const { array, vec } = this.#jsl.inter;
+    const direction = array.normalizeVector(v.toArray());
+    const scale = Math.max(Math.abs(this.x), Math.abs(this.y), Math.abs(this.z)) || 1;
+    const projection = array.dotVector([this.x / scale, this.y / scale, this.z / scale], direction);
+    return vec.new(direction.map(component => (component * projection) * scale));
   }
 
   /**
@@ -227,7 +230,7 @@ class PRDC_JSLAB_VECTOR {
    * @returns {Array} The angles azimuth and elevation in degrees.
    */
   angles() {
-    const length_xy = Math.sqrt(this.x * this.x + this.y * this.y);
+    const length_xy = Math.hypot(this.x, this.y);
     const azimuth = Math.atan2(this.y, this.x) * (180 / Math.PI);
     const elevation = Math.atan2(this.z, length_xy) * (180 / Math.PI);
     return [ azimuth, elevation ];
@@ -239,10 +242,7 @@ class PRDC_JSLAB_VECTOR {
    * @returns {number} The distance between the two vectors.
    */
   distance(v) {
-    var a = this.x - v.x;
-    var b = this.y - v.y;
-    var c = this.z - v.z;
-    return Math.sqrt(a * a + b * b + c * c);
+    return Math.hypot(this.x - v.x, this.y - v.y, this.z - v.z);
   }
 
   /**
@@ -275,7 +275,7 @@ class PRDC_JSLAB_VECTOR {
   interpolate(v, f) {
     var dx = v.x - this.x;
     var dy = v.y - this.y;
-    var dz = v.y - this.y;
+    var dz = v.z - this.z;
     return this.#jsl.inter.vec.new(this.x + dx * f, this.y + dy * f, this.z + dz * f);
   }
 
@@ -294,11 +294,7 @@ class PRDC_JSLAB_VECTOR {
       z = offset.z;
     }
 
-    x = this.x + x || 0;
-    y = this.y + y || 0;
-    z = this.z + z || 0;
-
-    return this.#jsl.inter.vec.new(x, y, z);
+    return this.#jsl.inter.vec.new(this.x + (x ?? 0), this.y + (y ?? 0), this.z + (z ?? 0));
   }
 
   /**
@@ -306,15 +302,7 @@ class PRDC_JSLAB_VECTOR {
    * @returns {PRDC_JSLAB_VECTOR} The normalized vector.
    */
   normalize() {
-    var length = this.length();
-
-    if(length > 0) {
-      var x = this.x / length;
-      var y = this.y / length;
-      var z = this.z / length;
-      return this.#jsl.inter.vec.new(x, y, z);
-    }
-    return this.clone();
+    return this.#jsl.inter.vec.new(this.#jsl.inter.array.normalizeVector(this.toArray()));
   }
 
   /**
@@ -346,8 +334,8 @@ class PRDC_JSLAB_VECTOR {
   }
 
   /**
-   * Converts the vector to a matrix.
-   * @returns {Object} A matrix representation of the vector.
+   * Converts the vector to a column matrix.
+   * @returns {Object} A three-row, one-column matrix containing the vector components.
    */
   toMatrix() {
     return this.#jsl.inter.mat.new([this.x, this.y, this.z], 3, 1);
@@ -358,7 +346,7 @@ class PRDC_JSLAB_VECTOR {
    * @returns {Object} A column matrix representation of the vector.
    */
   toColMatrix() {
-    return this.#jsl.inter.mat.new([this.x, this.y, this.z], 1, 3);
+    return this.toMatrix();
   }
 
   /**
@@ -366,7 +354,7 @@ class PRDC_JSLAB_VECTOR {
    * @returns {Object} A row matrix representation of the vector.
    */
   toRowMatrix() {
-    return this.toMatrix();
+    return this.#jsl.inter.mat.new([this.x, this.y, this.z], 1, 3);
   }
 
   /**

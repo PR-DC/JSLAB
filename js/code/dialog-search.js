@@ -31,6 +31,7 @@
     /**
      * Loads search history.
      * @param {Object} cm CodeMirror instance with injected application storage.
+     * @returns {*}
      */
     static loadSearchHistory(cm) {
       try {
@@ -50,6 +51,7 @@
      * Saves search history.
      * @param {Object} cm CodeMirror instance with injected application storage.
      * @param {*} history History.
+     * @returns {void}
      */
     static saveSearchHistory(cm, history) {
       try {
@@ -63,6 +65,7 @@
      * Adds search history item.
      * @param {*} cm Cm.
      * @param {*} query Query.
+     * @returns {void}
      */
     static addSearchHistoryItem(cm, query) {
       query = String(query || "").trim();
@@ -88,6 +91,7 @@
      * Searches overlay.
      * @param {*} query Query.
      * @param {*} caseInsensitive Case insensitive.
+     * @returns {Object}
      */
     static searchOverlay(query, caseInsensitive) {
       if(typeof query == "string") {
@@ -115,6 +119,7 @@
     /**
      * Returns search state.
      * @param {*} cm Cm.
+     * @returns {*}
      */
     static getSearchState(cm) {
       return cm.state.search || (cm.state.search = { posFrom: null, posTo: null, lastQuery: null, query: null, overlay: null });
@@ -124,6 +129,7 @@
      * Queries case insensitive.
      * @param {*} cm Cm.
      * @param {*} query Query.
+     * @returns {*}
      */
     static queryCaseInsensitive(cm, query) {
       return !cm.search_match_case && typeof query == "string";
@@ -134,6 +140,7 @@
      * @param {*} cm Cm.
      * @param {*} query Query.
      * @param {*} pos Pos.
+     * @returns {*}
      */
     static getSearchCursor(cm, query, pos) {
       return cm.getSearchCursor(query, pos, {caseFold: PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.queryCaseInsensitive(cm, query), multiline: true});
@@ -142,6 +149,7 @@
     /**
      * Parses string.
      * @param {*} string String.
+     * @returns {*}
      */
     static parseString(string) {
       if(string == null) {
@@ -171,6 +179,7 @@
      * Parses query.
      * @param {*} cm Cm.
      * @param {*} query Query.
+     * @returns {*}
      */
     static parseQuery(cm, query) {
       if(query == null) {
@@ -206,6 +215,7 @@
      * @param {*} cm Cm.
      * @param {*} state State.
      * @param {*} query Query.
+     * @returns {void}
      */
     static startSearch(cm, state, query) {
       state.queryText = query;
@@ -223,6 +233,7 @@
     /**
      * Shows search dialog.
      * @param {*} cm Cm.
+     * @returns {void}
      */
     static showSearchDialog(cm) {
       var div = cm.display.wrapper.querySelector('.CodeMirror-search-dialog');
@@ -246,6 +257,7 @@
     /**
      * Hides search dialog.
      * @param {*} cm Cm.
+     * @returns {void}
      */
     static hideSearchDialog(cm) {
       var div = cm.display.wrapper.querySelector('.CodeMirror-search-dialog');
@@ -260,6 +272,7 @@
      * Handles do search.
      * @param {*} cm Cm.
      * @param {*} rev Rev.
+     * @returns {void}
      */
     static doSearch(cm, rev) {
       var state = PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.getSearchState(cm);
@@ -289,6 +302,7 @@
      * @param {*} cm Cm.
      * @param {*} rev Rev.
      * @param {Function} callback Callback.
+     * @returns {void}
      */
     static findNext(cm, rev, callback) {
       cm.operation(function() {
@@ -313,6 +327,7 @@
     /**
      * Clears search.
      * @param {*} cm Cm.
+     * @returns {void}
      */
     static clearSearch(cm) {
       cm.operation(function() {
@@ -335,6 +350,7 @@
      * @param {*} cm Cm.
      * @param {*} query Query.
      * @param {string} text Text.
+     * @returns {void}
      */
     static replaceAll(cm, query, text) {
       PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.clearSearch(cm);
@@ -357,6 +373,7 @@
      * @param {*} cm Cm.
      * @param {string} text Text.
      * @param {*} all All.
+     * @returns {void}
      */
     static replace(cm, text, all) {
       if(cm.getOption("readOnly")) {

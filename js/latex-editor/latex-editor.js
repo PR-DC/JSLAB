@@ -81,6 +81,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
       set: (key, sizes) => this.host.request('panel', key, sizes)
     };
     const refresh = () => {
+      if(this.disposed) return;
       this.code.refresh();
       this.symbol_popup.close();
       clearTimeout(this.resize_timer);
@@ -110,10 +111,36 @@ class PRDC_JSLAB_LATEX_EDITOR {
     this.bind();
     this.setMessages([]);
     this.update();
+    window.addEventListener('beforeunload', () => this.dispose(), { once: true });
+    window.__JSLAB_RENDERER_CLOSE__ = () => this.dispose();
+  }
+
+  /**
+   * Stops compiler and preview activity before the editor renderer is removed.
+   * @returns {void}
+   */
+  dispose() {
+    if(this.disposed) return;
+    this.disposed = true;
+    this.selection = null;
+    this.pending_file = null;
+    this.close_answer?.('cancel');
+    clearTimeout(this.outline_timer);
+    clearTimeout(this.resize_timer);
+    for(const entry of this.docs.values()) {
+      if(entry.url) URL.revokeObjectURL(entry.url);
+    }
+    void Promise.allSettled([this.pdf.close(), this.asset_pdf.close()]).then(results => {
+      for(const result of results) {
+        if(result.status === 'rejected') console.error(result.reason);
+      }
+    });
+    this.host.dispose?.();
   }
 
   /**
    * Opens the shared symbol picker beneath the source toolbar.
+   * @returns {void}
    */
   initSymbols() {
     const button = this.$('symbol-input');
@@ -134,6 +161,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Binds project, settings, compiler and viewport controls.
+   * @returns {void}
    */
   bind() {
     const click = (id, callback) => this.$(id).addEventListener('click', () => this.perform(callback));
@@ -215,6 +243,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Collapses a sidebar section and gives its space to the other section.
    * @param {string} section Sidebar section name.
+   * @returns {void}
    */
   toggleSidebar(section) {
     const button = this.$('toggle-' + section);
@@ -226,6 +255,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Adds the same source and preview context actions as the Presentation Editor.
+   * @returns {void}
    */
   bindJumpMenus() {
     this.code.getWrapperElement().addEventListener('contextmenu', event => {
@@ -259,6 +289,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Changes and saves the main document for the current project.
    * @param {string} file Project-relative TeX path.
+   * @returns {Promise<void>}
    */
   async setMain(file) {
     const selector = this.$('main-file');
@@ -271,6 +302,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Saves compiler and source display preferences.
+   * @returns {Promise<void>}
    */
   async savePreferences() {
     const previous = this.preferences;
@@ -293,6 +325,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Displays the installed toolchain version reported by the selected engine.
    * @param {Object} result Compiler probe result.
+   * @returns {void}
    */
   showToolchain(result) {
     if(!result || (result.engine && result.engine !== this.preferences.engine)) return;
@@ -302,6 +335,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Lists section headings in the active source, using original line numbers.
+   * @returns {void}
    */
   renderOutline() {
     const outline = this.$('file-outline');
@@ -346,20 +380,26 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Runs a user action and reports any failure in the messages pane.
    * @param {Function} callback Action to run.
+   * @returns {Promise<void>}
    */
   async perform(callback) {
+    if(this.disposed) return;
     try {
       await callback();
     } catch(error) {
+      if(this.disposed) return;
       this.setMessages([...this.messages, { severity: 'errors', message: error.message || this.strings[721] }]);
       this.showMessages(true);
     } finally {
-      if(this.pending_file && !this.busy && !this.close_answer && !this.closing) await this.perform(() => this.openPending());
+      if(!this.disposed && this.pending_file && !this.busy && !this.close_answer && !this.closing) {
+        await this.perform(() => this.openPending());
+      }
     }
   }
 
   /**
    * Opens a requested project after the current action finishes.
+   * @returns {Promise<void>}
    */
   async openPending() {
     if(this.busy || this.close_answer || this.closing || !this.pending_file) return;
@@ -386,8 +426,10 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Updates controls, modified source indicators and build status.
+   * @returns {void}
    */
   update() {
+    if(this.disposed) return;
     const pdf = !this.$('pdf-scroll').hidden && this.pdf.count;
     const dirty = this.dirty;
     this.$('status').textContent = this.status ? this.strings[this.status] : '';
@@ -440,6 +482,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Enables PDF-to-source jumps after the user selects a point on the page.
+   * @returns {void}
    */
   updateReverseControl() {
     const button = this.$('reverse');
@@ -469,9 +512,11 @@ class PRDC_JSLAB_LATEX_EDITOR {
       });
     } finally {
       this.close_answer = null;
-      this.close_dialog.hide();
-      covered.forEach(element => { element.inert = false; });
-      focus?.focus();
+      if(!this.disposed) {
+        this.close_dialog.hide();
+        covered.forEach(element => { element.inert = false; });
+        focus?.focus();
+      }
     }
     if(response === 'discard') return true;
     return response === 'save' && await this.saveDocuments();
@@ -480,15 +525,17 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Replaces the current project after resolving any unsaved edits.
    * @param {Object} [request] Scripted project path and optional main document.
+   * @returns {Promise<void>}
    */
   async open(request) {
-    if(this.busy) return;
+    if(this.busy || this.disposed) return;
     this.busy = true;
     this.update();
     try {
-      if(!await this.discardOrSave()) return;
+      if(!await this.discardOrSave() || this.disposed) return;
       const project = request ? await this.host.request('open-path', request.file, request.main) :
         await this.host.request('open');
+      if(this.disposed) return;
       if(!project) {
         if(project === null) this.status = 718;
         return;
@@ -501,6 +548,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
       }
       this.docs.clear();
       await Promise.all([this.pdf.clear(), this.asset_pdf.clear()]);
+      if(this.disposed) return;
       this.project = project;
       this.revision++;
       this.status = null;
@@ -520,6 +568,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Updates the file tree and main-document selector.
    * @param {string|null} main Main document to keep selected.
+   * @returns {void}
    */
   renderProject(main) {
     this.project_tree.render(this.project);
@@ -531,6 +580,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Refreshes the project tree after an external file change.
+   * @returns {Promise<void>}
    */
   async refreshProject() {
     if(this.busy) return;
@@ -547,6 +597,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Creates a TeX file while retaining unsaved edits in other files.
+   * @returns {Promise<void>}
    */
   async newSource() {
     if(this.busy) return;
@@ -568,6 +619,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Opens a project folder in the system file manager.
    * @param {string} file Project-relative folder path.
+   * @returns {Promise<void>}
    */
   async revealFolder(file) {
     if(!await this.host.request('reveal-folder', file)) {
@@ -579,9 +631,10 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Selects a source or asset, loading its contents on first use.
    * @param {string} file Project-relative path.
+   * @returns {Promise<void>}
    */
   async select(file) {
-    if(!this.project || !file) return;
+    if(this.disposed || !this.project || !file) return;
     const selection = this.selection = Symbol();
     if(!this.docs.has(file)) {
       const is_source = this.project.files.includes(file);
@@ -607,8 +660,13 @@ class PRDC_JSLAB_LATEX_EDITOR {
     if(this.active !== file) this.clearSourceHit();
     this.active = file;
     this.project_tree.select(file);
-    if(entry.doc) this.showSource(entry.doc);
-    else await this.showAsset(entry);
+    if(entry.doc) {
+      this.showSource(entry.doc);
+      await this.asset_pdf.clear();
+    } else {
+      await this.showAsset(entry);
+    }
+    if(selection !== this.selection) return;
     this.renderOutline();
     this.update();
   }
@@ -616,6 +674,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Displays the source editor or the empty project message.
    * @param {Object|null} doc CodeMirror document to display.
+   * @returns {void}
    */
   showSource(doc) {
     this.$('asset-preview').hidden = true;
@@ -632,6 +691,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Displays a project asset instead of the source editor.
    * @param {Object} entry Selected asset.
+   * @returns {Promise<void>}
    */
   async showAsset(entry) {
     this.$('code').hidden = true;
@@ -654,11 +714,13 @@ class PRDC_JSLAB_LATEX_EDITOR {
       this.$('asset-image').alt = entry.name;
       this.$('asset-image').src = entry.url;
     }
+    if(!is_pdf) await this.asset_pdf.clear();
   }
 
   /**
    * Changes the page of a project PDF asset.
    * @param {number} step Relative page offset.
+   * @returns {Promise<void>}
    */
   async pageAsset(step) {
     await this.asset_pdf.render(this.asset_pdf.number + step);
@@ -684,6 +746,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Saves project sources while the editing controls reflect the operation.
+   * @returns {Promise<void>}
    */
   async save() {
     if(this.busy) return;
@@ -713,20 +776,24 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Builds the selected main document and opens the successful PDF.
+   * @returns {Promise<void>}
    */
   async compile() {
-    if(this.busy || !this.$('main-file').value) return;
+    if(this.disposed || this.busy || !this.$('main-file').value) return;
     this.busy = true;
     this.status = null;
     this.update();
     try {
-      if(!await this.saveDocuments() || !this.setup(await this.host.request('detect', this.preferences.engine))) return;
+      if(!await this.saveDocuments() || this.disposed) return;
+      const detected = await this.host.request('detect', this.preferences.engine);
+      if(this.disposed || !this.setup(detected)) return;
       if(this.dirty) return;
       this.compiling = true;
       const revision = this.revision;
       this.update();
       const main = this.$('main-file').value;
       const result = await this.host.request('compile', main, this.preferences);
+      if(this.disposed) return;
       if(result?.cancelled) {
         this.status = 732;
         return;
@@ -738,6 +805,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
         const transcript = main.replace(/\.tex$/i, '.log');
         this.docs.delete(transcript);
         if(this.active === transcript) await this.select(transcript);
+        if(this.disposed) return;
       }
       const messages = this.parseMessages(result?.log || result?.output || '');
       if(!result?.ok) {
@@ -753,6 +821,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
       this.built_revision = null;
       this.showMessages(false);
       await this.pdf.load(result.data);
+      if(this.disposed) return;
       this.built_revision = revision;
       const output = main.replace(/\.tex$/i, '.pdf');
       this.docs.delete(output);
@@ -767,6 +836,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Switches the right pane between compiler messages and the compiled PDF.
    * @param {boolean} show Whether to show compiler messages.
+   * @returns {void}
    */
   showMessages(show) {
     this.$('compiler-messages').hidden = !show;
@@ -782,6 +852,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Switches views and refits the PDF after it is made visible.
    * @param {boolean} show Whether to show compiler messages.
+   * @returns {Promise<void>}
    */
   async toggleMessages(show) {
     this.showMessages(show);
@@ -837,6 +908,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Shows grouped diagnostics and links messages with known source locations.
    * @param {Object[]} messages Compiler and editor diagnostics.
+   * @returns {void}
    */
   setMessages(messages) {
     this.messages = messages;
@@ -879,6 +951,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Limits the visible compiler messages to a selected severity.
    * @param {string} selected Message category or all messages.
+   * @returns {void}
    */
   filterMessages(selected) {
     this.$('empty-messages').hidden = Boolean(this.messages.length);
@@ -896,6 +969,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
    * @param {number} number One-based page number.
    * @param {boolean} preserve Retain the previous scroll position.
    * @param {Object|null} hit SyncTeX location to highlight.
+   * @returns {Promise<void>}
    */
   async display(number, preserve = false, hit = null) {
     await this.pdf.render(number, preserve, hit);
@@ -905,6 +979,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Changes the scale of the compiled PDF.
    * @param {number} factor Scale multiplier.
+   * @returns {*}
    */
   zoom(factor) {
     const current = this.pdf.fit ? this.pdf.page_view.viewport.scale : this.pdf.zoom;
@@ -916,6 +991,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Selects a preset zoom or fits the preview to its available width.
    * @param {string} value Zoom preset.
+   * @returns {*}
    */
   setZoom(value) {
     this.pdf.fit = value === 'fit';
@@ -925,6 +1001,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Shows the current zoom even when it falls between two presets.
+   * @returns {void}
    */
   updateZoom() {
     const zoom = this.$('zoom');
@@ -941,6 +1018,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Highlights the PDF location corresponding to the source cursor.
+   * @returns {Promise<void>}
    */
   async forward() {
     if(this.busy || !this.docs.get(this.active)?.doc) return;
@@ -967,6 +1045,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   /**
    * Selects the project source corresponding to a PDF position.
    * @param {number[]} [point] PDF position to resolve.
+   * @returns {Promise<void>}
    */
   async reverse(point = this.pdf.position) {
     if(this.busy || !point) return;
@@ -987,6 +1066,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Removes the highlight left by source navigation.
+   * @returns {void}
    */
   clearSourceHit() {
     const hit = this.source_hit;
@@ -1001,6 +1081,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
    * @param {string} file Project-relative source path.
    * @param {number} line One-based source line.
    * @param {number} column One-based source column or a negative value if unavailable.
+   * @returns {Promise<void>}
    */
   async jump(file, line, column) {
     await this.select(file);
@@ -1031,9 +1112,10 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Closes the editor after prompting for modified sources.
+   * @returns {Promise<void>}
    */
   async close() {
-    if(this.closing) return;
+    if(this.closing || this.disposed) return;
     if(this.busy && !this.compiling) {
       await this.host.request('keep-open');
       return;
@@ -1043,10 +1125,10 @@ class PRDC_JSLAB_LATEX_EDITOR {
     try {
       if(this.dirty) await this.host.request('focus');
       close = await this.discardOrSave();
-      if(close) await this.host.request('close');
+      if(close && !this.disposed) await this.host.request('close');
     } finally {
       this.closing = false;
-      if(!close) await this.host.request('keep-open');
+      if(!close && !this.disposed) await this.host.request('keep-open');
     }
   }
 }

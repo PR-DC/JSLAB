@@ -12,6 +12,7 @@ const { PRDC_APP_CONFIG } = require('../../config/config');
  * Translates application messages and feature windows using injected settings.
  */
 class PRDC_JSLAB_LANGUAGE {
+
   /**
    * Creates a window language service following the host's current preference.
    * @param {Function} read_language Returns the current host language state.
@@ -54,6 +55,7 @@ class PRDC_JSLAB_LANGUAGE {
   /**
    * Selects a supported language, persists its index and updates the document.
    * @param {string} lang Language code.
+   * @returns {void}
    */
   set(lang) {
     const index = this.langs.indexOf(lang);
@@ -80,6 +82,7 @@ class PRDC_JSLAB_LANGUAGE {
    * Updates translated text, accessibility labels, titles and input placeholders.
    * @param {string} [cont='html'] Container selector.
    * @param {boolean} [flag=true] Whether to rebuild language string elements.
+   * @returns {void}
    */
   update(cont = 'html', flag = true) {
     PRDC_JSLAB_LANGUAGE.updateDocument(this, this._document, cont, flag, this._html_strings);
@@ -142,6 +145,7 @@ class PRDC_JSLAB_LANGUAGE {
   /**
    * Registers the host's language-change callback.
    * @param {Function} callback Language-change handler.
+   * @returns {void}
    */
   setOnLanguageChange(callback) {
     if(typeof callback === 'function') {
@@ -153,6 +157,7 @@ class PRDC_JSLAB_LANGUAGE {
    * Reports translation diagnostics through the injected logger.
    * @param {string} kind Translation operation.
    * @param {string} message Diagnostic details.
+   * @returns {void}
    */
   _log(kind, message) {
     this._logger?.('Attempted to ' + kind.toUpperCase() + ' ' + message);
@@ -165,6 +170,7 @@ class PRDC_JSLAB_LANGUAGE {
    * @param {string} [cont='html'] Container selector.
    * @param {boolean} [flag=true] Whether to rebuild string elements.
    * @param {boolean} [html_strings=false] Whether strings contain language tags.
+   * @returns {void}
    */
   static updateDocument(language, document, cont = 'html', flag = true, html_strings = false) {
     const targets = [

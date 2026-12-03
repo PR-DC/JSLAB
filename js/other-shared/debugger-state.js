@@ -9,6 +9,7 @@
  * Owns debugger policy independently of the Chromium or worker transport.
  */
 class PRDC_JSLAB_DEBUGGER_STATE {
+
   /**
    * Initializes the state and settings shared by host debugger adapters.
    * @param {Object} [callbacks={}] Host state and settings notifications.
@@ -38,6 +39,7 @@ class PRDC_JSLAB_DEBUGGER_STATE {
    * @param {number} line One-based line number.
    * @param {string} condition Optional JavaScript condition.
    * @param {boolean} enabled Whether the breakpoint is enabled.
+   * @returns {void}
    */
   _validateBreakpoint(path, line, condition, enabled) {
     if(typeof path !== 'string' || !path.length || !Number.isInteger(line) || line < 1) {
@@ -54,6 +56,7 @@ class PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Validates the common exception-pause setting.
    * @param {string} state Requested exception policy.
+   * @returns {void}
    */
   _validateExceptionPause(state) {
     if(!['none', 'uncaught', 'all'].includes(state)) {
@@ -64,6 +67,7 @@ class PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Validates the step operation before sending it to a host transport.
    * @param {string} action Continue or a supported step operation.
+   * @returns {void}
    */
   _validateResumeAction(action) {
     if(!['continue', 'stepInto', 'stepOver', 'stepOut'].includes(action)) {
@@ -73,6 +77,7 @@ class PRDC_JSLAB_DEBUGGER_STATE {
 
   /**
  * Requires a paused execution before inspecting its frames or objects.
+ * @returns {void}
  */
   _requirePaused() {
     if(this.state !== 'paused') {
@@ -83,6 +88,7 @@ class PRDC_JSLAB_DEBUGGER_STATE {
   /**
    * Rejects handles captured before execution resumed or the target changed.
    * @param {number} revision Revision captured when the request started.
+   * @returns {void}
    */
   _checkRevision(revision) {
     this._requirePaused();
@@ -95,6 +101,7 @@ class PRDC_JSLAB_DEBUGGER_STATE {
    * Validates a selected frame against the currently published pause.
    * @param {Object} state Current debugger snapshot.
    * @param {Object} args Frame index and optional pause revision.
+   * @returns {void}
    */
   static validateFrameSelection(state, args) {
     if(state.state !== 'paused' || !Number.isInteger(args.frame_index) || !state.frames?.[args.frame_index] ||

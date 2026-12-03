@@ -32,39 +32,13 @@ class PRDC_JSLAB_LIB_DOCS {
       return this.jsl.setDepthSafeStringify(this._docs, 4);
     }
 
-    const parts = name.split('.');
-    if(parts.length === 2) {
-      const [libName, itemName] = parts;
-      const data = this._docs.lib[libName];
-      if(data.hasOwnProperty(itemName)) {
-        const result = data[itemName];
-        if(result) {
-          result.type = 'lib';
-          result.category = libName;
-          return this.jsl.setDepthSafeStringify(result, Infinity);
-        }
+    if(type === 'category' && !name.includes('.')) {
+      for(const data of Object.values(this._docs)) {
+        if(Object.hasOwn(data, name)) return this.jsl.setDepthSafeStringify(data[name], 4);
       }
     } else {
-      if(type == 'category') {
-        for(const category in this._docs) {
-          const categoryData = this._docs[category];
-          if(categoryData.hasOwnProperty(name)) {
-            return this.jsl.setDepthSafeStringify(categoryData[name], 4);
-          }
-        }
-      } else {
-        for(const category in this._docs.global) {
-          const categoryData = this._docs.global[category];
-          if(categoryData.hasOwnProperty(name)) {
-            const result = categoryData[name];
-            if(result) {
-              result.type = 'global';
-              result.category = category;
-              return this.jsl.setDepthSafeStringify(result, Infinity);
-            }
-          }
-        }
-      }
+      const entry = this._findDocumentedSymbol(name);
+      if(entry) return this.jsl.setDepthSafeStringify({ ...entry.result, type: entry.type, category: entry.category }, Infinity);
     }
     this.jsl.inter.env.error('@help: ' + this.jsl.inter.lang.string(218) + name);
   }
@@ -115,9 +89,7 @@ class PRDC_JSLAB_LIB_DOCS {
           var str = JSON.stringify(member_obj).toLowerCase();
           var match = query_words.every((word) => str.includes(word));
           if(match) {
-            member_obj.type = type;
-            member_obj.category = category;
-            results[member] = member_obj;
+            results[member] = { ...member_obj, type, category };
           }
         });
       });
@@ -181,85 +153,100 @@ class PRDC_JSLAB_LIB_DOCS {
   /**
    * Opens the source file and navigates to the specified line based on the provided name.
    * @param {string} name - The name of the source to locate.
+   * @returns {void}
    */
   source(name) {
-    const parts = name.split('.');
-    if(parts.length === 2) {
-      const [libName, itemName] = parts;
-      const data = this._docs.lib[libName];
-      if(data.hasOwnProperty(itemName)) {
-        const result = data[itemName];
-        if(result) {
-          this.jsl.inter.env.editor(this.jsl.app_path + '/js/sandbox/' + result.source_filename, result.source_lineno);
-          return;
-        }
-      }
-    } else {
-      for(const category in this._docs.global) {
-        const categoryData = this._docs.global[category];
-        if(categoryData.hasOwnProperty(name)) {
-          const result = categoryData[name];
-          if(result) {
-            this.jsl.inter.env.editor(this.jsl.app_path + '/js/sandbox/' + result.source_filename, result.source_lineno);
-            return;
-          }
-        }
-      }
+    const entry = this._findDocumentedSymbol(name);
+    if(entry?.result.source_filename) {
+      const { result, member } = entry;
+      const method = this._readDocumentedMethod(result, member);
+      this.jsl.inter.env.editor(this.jsl.app_path + '/js/sandbox/' + result.source_filename,
+        method?.loc.start.line ?? result.source_lineno);
+      return;
     }
     this.jsl.inter.env.error('@source: ' + this.jsl.inter.lang.string(220) + name);
   }
 
   /**
+   * Resolves global commands and qualified library methods in the generated index.
+   * @param {string} name Command name or qualified library method.
+   * @returns {Object|undefined} Matched entry and its category.
+   */
+  _findDocumentedSymbol(name) {
+    if(typeof name !== 'string') return;
+    const parts = name.split('.');
+    if(parts.length === 2) {
+      const [category, member] = parts;
+      const data = this._docs.lib[category];
+      if(data && Object.hasOwn(data, member) && data[member]) {
+        return { result: data[member], type: 'lib', category, member };
+      }
+    } else {
+      for(const [category, data] of Object.entries(this._docs.global)) {
+        if(Object.hasOwn(data, name) && data[name]) {
+          return { result: data[name], type: 'global', category, member: name };
+        }
+      }
+    }
+  }
+
+  /**
+   * Resolves the current source method even when generated documentation offsets are stale.
+   * @param {Object} result Documentation entry.
+   * @param {string} name Documented method name.
+   * @returns {Object|undefined} Parsed method, if its source is available.
+   */
+  _readDocumentedMethod(result, name) {
+    const env = this.jsl.inter.env;
+    const filename = result.source_filename;
+    if(!filename || !env.babel_parser || !env.recast) return;
+    const source = env.readFileSync(this.jsl.app_path + '/js/sandbox/' + filename, 'utf8');
+    if(typeof source !== 'string' || !source.length) return;
+    let cached = this._source_methods;
+    if(cached?.filename !== filename || cached.source !== source) {
+      let ast;
+      try {
+        ast = env.babel_parser.parse(source, { sourceType: 'unambiguous' });
+      } catch(error) {
+        if(!(error instanceof SyntaxError) && error.name !== 'SyntaxError') throw error;
+        return;
+      }
+      const methods = new Map();
+      env.recast.visit(ast, {
+        visitClassMethod(path) {
+          const node = path.node;
+          const key = node.key.name || node.key.value;
+          if(!methods.has(key)) methods.set(key, []);
+          methods.get(key).push(node);
+          return false;
+        }
+      });
+      cached = this._source_methods = { filename, source, methods };
+    }
+    let method;
+    for(const node of cached.methods.get(name) || []) {
+      if(!method || Math.abs(node.loc.start.line - result.source_lineno) <
+                    Math.abs(method.loc.start.line - result.source_lineno)) {
+        method = node;
+      }
+    }
+    return method;
+  }
+
+  /**
    * Showing graph of function.
    * @param {string} name - The name of the function.
+   * @returns {Promise<void>}
    */
   async docGraph(name) {
     var obj = this;
     function _docGraph(name) {
-      var result;
-      const parts = name.split('.');
-      if(parts.length === 2) {
-        const [libName, itemName] = parts;
-        const data = obj._docs.lib[libName];
-        if(data.hasOwnProperty(itemName)) {
-          result = data[itemName];
-        }
-      } else {
-        for(const category in obj._docs.global) {
-          const categoryData = obj._docs.global[category];
-          if(categoryData.hasOwnProperty(name)) {
-            result = categoryData[name];
-          }
-        }
-      }
-
-      var source;
+      const entry = obj._findDocumentedSymbol(name);
       var called = new Set();
-      if(result) {
-        if(result.source_range && result.kind == 'function') {
-          source = obj.jsl.inter.file_system.getContentFromCharRange(
-            obj.jsl.app_path + '/js/sandbox/' + result.source_filename, result.source_range);
-
-          var ast = obj.jsl.inter.env.recast.parse('function ' + source, {
-            parser: {
-              parse(src) {
-                return obj.jsl.inter.env.babel_parser.parse(src, {
-                  sourceType: 'module',
-                  allowReturnOutsideFunction: true,
-                  plugins: [
-                    'jsx',
-                    'typescript',
-                    'classProperties',
-                    'dynamicImport',
-                    'optionalChaining',
-                    'nullishCoalescingOperator',
-                  ],
-                });
-              },
-            },
-          });
-
-          obj.jsl.inter.env.recast.visit(ast, {
+      if(entry) {
+        const method = entry.result.kind === 'function' && obj._readDocumentedMethod(entry.result, entry.member);
+        if(method) {
+          obj.jsl.inter.env.recast.visit(method, {
             visitCallExpression(path) {
               var { callee } = path.node;
               var fn_name;
@@ -295,10 +282,14 @@ class PRDC_JSLAB_LIB_DOCS {
 
     var graph = _docGraph(name);
     if(graph) {
+      const signal = this.jsl.inter.execution?.signal();
       var graph_win = await this.jsl.inter.windows.showMermaidGraph(graph);
-      graph_win.document.custom_style.textContent += '.node { cursor: pointer; }';
-      graph_win.document.addEventListener('click', async (e) => {
-        var node = e.target.closest('.node');
+      const { gui } = this.jsl.inter;
+      if(signal?.aborted || gui._getWindowLifetime(graph_win).closed) return;
+      const document = graph_win.document;
+      document.custom_style.textContent += '.node { cursor: pointer; }';
+      gui._listenInput(document, 'click', async (e) => {
+        var node = e.target?.closest?.('.node');
         if(!node) {
           return;
         }

@@ -16,9 +16,11 @@ const { PRDC_JSLAB_TEXT } = require('../other-shared/text');
 class PRDC_JSLAB_DEV_MAKE_SOURCE_CODE_BOOK_HELPER {
 
   // Helper function for excluding
+
   /**
    * Checks whether excluded.
    * @param {*} absolutePath Absolute path.
+   * @returns {*}
    */
   static isExcluded(absolutePath) {
     if(SOURCE_CODE_BOOK_FILES_EXCLUDE.includes(absolutePath)) {
@@ -125,6 +127,7 @@ class PRDC_JSLAB_DEV_MAKE_SOURCE_CODE_BOOK_HELPER {
    * @param {Object} obj - The object to traverse.
    * @param {Function} callback - A function to execute on each property.
    * @param {number} [level=0] - The current recursion level (used internally).
+   * @returns {void}
    */
   static traverseObject(obj, level = 0) {
     for(const key in obj) {

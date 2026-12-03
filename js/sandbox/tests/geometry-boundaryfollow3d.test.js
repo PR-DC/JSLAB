@@ -12,6 +12,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_GEOMETRY_BOUNDARYFOLLOW3D_TEST_HELPER {
 
   /**
    * Creates language harness.
+   * @returns {Object}
    */
   static createLanguageHarness() {
     return {

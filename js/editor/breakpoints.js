@@ -9,6 +9,7 @@
  * Keeps editor markers synchronized with host debugger settings.
  */
 class PRDC_JSLAB_EDITOR_BREAKPOINTS {
+
   /**
    * Initializes the code debugger instance.
    * @param {Object} editor CodeMirror.
@@ -28,6 +29,9 @@ class PRDC_JSLAB_EDITOR_BREAKPOINTS {
 
   /**
    * Adds/removes a breakpoint; Shift-click opens its condition and enabled state.
+   * @param {*} line
+   * @param {boolean} [edit]
+   * @returns {Promise<*>}
    */
   async toggle(line, edit = false) {
     const path = this.host.path();
@@ -43,6 +47,10 @@ class PRDC_JSLAB_EDITOR_BREAKPOINTS {
 
   /**
    * Displays a small condition editor supported by Electron and ordinary browsers.
+   * @param {*} path
+   * @param {*} line
+   * @param {Object} [point]
+   * @returns {void}
    */
   editCondition(path, line, point = {}) {
     this.dialog?.remove();
@@ -88,6 +96,9 @@ class PRDC_JSLAB_EDITOR_BREAKPOINTS {
 
   /**
    * Renders original-source breakpoints and the selected paused source line.
+   * @param {*} state
+   * @param {*} selected
+   * @returns {void}
    */
   update(state, selected) {
     this.state = state || {};

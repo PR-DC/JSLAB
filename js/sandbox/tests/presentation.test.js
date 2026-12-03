@@ -6,6 +6,7 @@
  */
 
 const { PRDC_JSLAB_ELECTRON_PRESENTATION_TRANSPORT } = require('../../backend-electron/presentation-transport');
+const { PRDC_JSLAB_WEB_PRESENTATION_TRANSPORT } = require('../../backend-web/presentation-transport');
 
 /**
  * Class for presentation test fixtures.
@@ -15,6 +16,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER {
   /**
    * Runs with temp dir.
    * @param {*} fn Fn.
+   * @returns {*}
    */
   static withTempDir(fn) {
     var dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jslab-presentation-test-'));
@@ -27,6 +29,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER {
 
   /**
    * Creates presentation harness.
+   * @returns {Object}
    */
   static createPresentationHarness() {
     var errors = [];
@@ -133,10 +136,11 @@ class PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER {
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const vm = require('vm');
+const vm = require('node:vm');
 const http = require('node:http');
 const { EventEmitter, once } = require('events');
 const { PRDC_JSLAB_LIB_PRESENTATION } = require('../presentation');
+const { PRDC_JSLAB_LIB_WINDOWS } = require('../windows');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 var tests = new PRDC_JSLAB_TESTS();
 
@@ -209,6 +213,92 @@ tests.add('_startPresentation serves presentation files from internal HTTP serve
     harness.presentation._stopPresentationServer(pres_path);
     await closed;
     fs.rmSync(tmp_dir, { recursive: true, force: true });
+  }
+}, { tags: ['unit', 'presentation'] });
+
+tests.add('a closed presentation window cannot start a new loopback server', async function(assert) {
+  const { presentation } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+  const controller = new AbortController();
+  controller.abort(Error('Presentation server startup cancelled.'));
+  try {
+    await assert.rejects(presentation._startPresentation('closed-preview', controller.signal),
+      /Presentation server startup cancelled/);
+    assert.equal(presentation._host.presentation_servers.size, 0);
+  } finally {
+    presentation._stopPresentationServer('closed-preview');
+  }
+});
+
+tests.add('stopping a starting presentation server cannot revive it or replace the next server', async function(assert) {
+  const { presentation } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+  const pres_path = path.resolve('presentation-startup-probe');
+  const servers = presentation._host.presentation_servers;
+  const ready = presentation._startPresentation(pres_path);
+  const original = servers.get(pres_path)?.server;
+  const original_closed = original && once(original, 'close', { signal: AbortSignal.timeout(2000) });
+  const stopped = Promise.allSettled([ready]);
+  try {
+    presentation._stopPresentationServer(pres_path);
+    const [outcome] = await stopped;
+    assert.equal(outcome.status, 'rejected');
+    assert.equal(outcome.reason.name, 'AbortError');
+    assert.equal(servers.has(pres_path), false);
+    const fresh = presentation._startPresentation(pres_path);
+    assert.equal(presentation._startPresentation(pres_path), fresh);
+    const url = await fresh;
+    await original_closed;
+    assert.equal(original.listening, false);
+    assert.equal(await presentation._startPresentation(pres_path), url);
+  } finally {
+    const server = servers.get(pres_path)?.server;
+    const closed = server?.listening && once(server, 'close');
+    presentation._stopPresentationServer(pres_path);
+    await closed;
+  }
+}, { tags: ['unit', 'presentation'] });
+
+tests.add('closing a presentation response releases the paused asset stream', async function(assert) {
+  const { PassThrough } = require('node:stream');
+  const { presentation } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+  const stream = new PassThrough();
+  const response = new PassThrough();
+  response.writeHead = () => {};
+  let reading;
+  const opened = new Promise(resolve => { reading = resolve; });
+  const create = fs.createReadStream;
+  const stat = fs.stat;
+  fs.createReadStream = (file, options) => {
+    if(file !== __filename) return create(file, options);
+    reading();
+    return stream;
+  };
+  try {
+    presentation._host._servePresentationPath({ method: 'GET', headers: {} }, response, __dirname, __filename);
+    await opened;
+    assert.equal(stream.destroyed, false);
+    response.destroy();
+    await new Promise(setImmediate);
+    assert.equal(stream.destroyed, true);
+
+    const retired = new PassThrough();
+    retired.writeHead = () => {};
+    retired.destroy();
+    let late_reads = 0;
+    fs.createReadStream = () => { late_reads++; return stream; };
+    const inspected = new Promise(resolve => {
+      fs.stat = (file, callback) => stat(file, (...args) => {
+        callback(...args);
+        resolve();
+      });
+    });
+    presentation._host._servePresentationPath({ method: 'GET', headers: {} }, retired, __dirname, __filename);
+    await inspected;
+    assert.equal(late_reads, 0);
+  } finally {
+    fs.createReadStream = create;
+    fs.stat = stat;
+    stream.destroy();
+    response.destroy();
   }
 }, { tags: ['unit', 'presentation'] });
 
@@ -627,7 +717,9 @@ tests.add('_bundleStandaloneModuleResources resolves bare three imports for addo
       'OrbitControls.standalone.js'
     );
     var bundle = fs.readFileSync(bundle_path, 'utf8');
-    var EventDispatcher = /**
+    var EventDispatcher =
+
+/**
  * Class for event dispatcher.
  */
 class EventDispatcher {};
@@ -733,6 +825,39 @@ tests.add('_syncStandaloneBufferedAssets regenerates current buffers and removes
     assert.equal(fs.existsSync(stale_buf), false);
   });
 }, { tags: ['unit', 'presentation'] });
+
+tests.add('standalone conversion keeps the raw asset if writing its buffer fails', function(assert) {
+  PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.withTempDir(function(tmp_dir) {
+    const { presentation } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+    const filename = path.join(tmp_dir, 'scene.json');
+    fs.writeFileSync(filename, '{"asset":true}');
+    presentation.jsl.inter.file_system.writeFile = () => false;
+    assert.throws(() => presentation._syncStandaloneBufferedAssets(tmp_dir, ['scene.json']), /scene\.json\.buf\.js/);
+    assert.equal(fs.readFileSync(filename, 'utf8'), '{"asset":true}');
+  });
+});
+
+tests.add('removing a stale standalone buffer keeps the original asset', function(assert) {
+  PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.withTempDir(function(tmp_dir) {
+    const { presentation } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+    const filename = path.join(tmp_dir, 'scene.json');
+    const buffer_file = filename + '.buf.js';
+    const contents = '{"asset":true}';
+    const wrapper = 'registerFile("scene.json", "' + Buffer.from(contents).toString('base64') + '");';
+    fs.writeFileSync(buffer_file, wrapper);
+
+    presentation._syncStandaloneBufferedAssets(tmp_dir, []);
+
+    assert.equal(fs.existsSync(buffer_file), false);
+    assert.equal(fs.readFileSync(filename, 'utf8'), contents);
+
+    fs.writeFileSync(filename, '{"edited":true}');
+    fs.writeFileSync(buffer_file, wrapper);
+    presentation._syncStandaloneBufferedAssets(tmp_dir, []);
+    assert.equal(fs.existsSync(buffer_file), false);
+    assert.equal(fs.readFileSync(filename, 'utf8'), '{"edited":true}');
+  });
+});
 
 tests.add('_removePresentationServerExecutable removes stale portable server exe', function(assert) {
   PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.withTempDir(function(tmp_dir) {
@@ -1045,6 +1170,149 @@ tests.add('updatePresentation refreshes backend and reapplies online mode', func
   ]);
 }, { tags: ['unit', 'presentation'] });
 
+tests.add('Presentation consumes an asynchronous path once and discards it after workspace clear', async function(assert) {
+  const { presentation } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+  const seen = [];
+  const pres_path = 'C:/tmp/edit-pres';
+  presentation._checkPresentation = (method, file_path) => { seen.push([method, file_path]); return false; };
+  const lifetime = new AbortController();
+  presentation.jsl.inter.execution = { signal: () => lifetime.signal };
+  let reads = 0, resolve_path;
+  const path_to_update = {
+    get then() {
+      if(++reads > 1) throw Error('then read twice');
+      return resolve => resolve(pres_path);
+    }
+  };
+  await presentation.updatePresentation(path_to_update);
+  assert.equal(reads, 1);
+  assert.deepEqual(seen, [['updatePresentation', pres_path]]);
+  const packing = presentation.packPresentation(new Promise(resolve => { resolve_path = resolve; }));
+  lifetime.abort();
+  try {
+    assert.equal(await Promise.race([packing, new Promise(setImmediate)]), false);
+  } finally {
+    resolve_path(pres_path);
+    await packing;
+  }
+  assert.deepEqual(seen, [['updatePresentation', pres_path]]);
+}, { tags: ['unit', 'presentation'] });
+
+tests.add('workspace clear discards a late Presentation directory selection and editor location', async function(assert) {
+  const helper = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER;
+  const { presentation, setExistingFiles } = helper.createPresentationHarness();
+  const pres_path = 'C:/tmp/edit-pres';
+  setExistingFiles([path.join(pres_path, 'index.html')]);
+  const { jsl } = presentation;
+  let lifetime = new AbortController();
+  jsl.inter.execution = { signal: () => lifetime.signal };
+  jsl.inter.env.getCapabilities = () => ({ dialogs: false });
+  let pick, locate;
+  jsl.inter.env.showOpenDialog = () => new Promise(resolve => { pick = resolve; });
+  presentation._host.editorLocation = () => new Promise(resolve => { locate = resolve; });
+  const owner = new AbortController();
+  let opened = 0, modified = 0;
+  let closed = 0;
+  const win = {
+    ready: Promise.resolve(),
+    _closedSignal: () => owner.signal,
+    async close() { closed++; },
+    get context() { throw Error('Retired editor context was used'); }
+  };
+  jsl.inter.windows = Object.assign(new PRDC_JSLAB_LIB_WINDOWS(jsl), {
+    open_windows: { 1: win },
+    openWindow() { opened++; return 1; }
+  });
+  presentation._updatePresentationBackend = () => { modified++; };
+  const choosing = presentation.updatePresentation();
+  lifetime.abort();
+  try {
+    assert.equal(await Promise.race([choosing, new Promise(setImmediate)]), false);
+  } finally {
+    pick({ canceled: false, filePaths: [pres_path] });
+    await Promise.allSettled([choosing]);
+  }
+  assert.equal(modified, 0);
+  assert.equal(opened, 0);
+  lifetime = new AbortController();
+  const editing = presentation.editPresentation(pres_path);
+  await new Promise(setImmediate);
+  assert.equal(typeof locate, 'function');
+  lifetime.abort();
+  try {
+    assert.equal(await Promise.race([editing, new Promise(setImmediate)]), false);
+  } finally {
+    locate('http://127.0.0.1:1234/');
+    await Promise.allSettled([editing]);
+  }
+  assert.equal(opened, 1);
+  assert.equal(closed, 1);
+
+  lifetime = new AbortController();
+  let ready;
+  win.ready = new Promise(resolve => { ready = resolve; });
+  presentation._host.editorLocation = () => 'index.html';
+  const initializing = presentation.editPresentation(pres_path);
+  await new Promise(setImmediate);
+  assert.equal(opened, 2);
+  lifetime.abort();
+  assert.equal(await Promise.race([initializing, new Promise(setImmediate)]), false);
+  assert.equal(closed, 2);
+  ready();
+  await new Promise(setImmediate);
+  assert.equal(closed, 2);
+
+  lifetime = new AbortController();
+  presentation._startPresentation = () => new Promise(resolve => { locate = resolve; });
+  const preview = presentation.openPresentation(pres_path, 'online');
+  await new Promise(setImmediate);
+  lifetime.abort();
+  assert.equal(await Promise.race([preview, new Promise(setImmediate)]), false);
+  locate('http://127.0.0.1:1234/');
+  await new Promise(setImmediate);
+  assert.equal(opened, 3);
+  assert.equal(closed, 3);
+}, { tags: ['unit', 'presentation'] });
+
+for(const host of ['desktop', 'browser']) {
+  tests.add('workspace clear closes a ' + host + ' presentation window that is still loading', async function(assert) {
+    const { presentation, setExistingFiles } =
+      PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+    if(host === 'browser') presentation._host = new PRDC_JSLAB_WEB_PRESENTATION_TRANSPORT(presentation);
+    const pres_path = 'C:/tmp/loading-pres';
+    setExistingFiles([path.join(pres_path, 'index.html')]);
+    const { jsl } = presentation;
+    const lifetime = new AbortController();
+    jsl.inter.execution = { signal: () => lifetime.signal };
+    presentation._startPresentation = async () => 'http://127.0.0.1:1234/';
+    let ready, closed = 0;
+    const win = {
+      ready: new Promise(resolve => { ready = resolve; }),
+      async close() { closed++; },
+      get context() { throw Error('Cancelled preview context was used'); }
+    };
+    jsl.inter.windows = Object.assign(new PRDC_JSLAB_LIB_WINDOWS(jsl), {
+      open_windows: {},
+      openWindow() {
+        this.open_windows[1] = win;
+        return 1;
+      }
+    });
+
+    const opening = presentation.openPresentation(pres_path, 'online');
+    await new Promise(setImmediate);
+    try {
+      assert.equal(jsl.inter.windows.open_windows[1], win);
+      lifetime.abort();
+      assert.equal(await Promise.race([opening, new Promise(setImmediate)]), false);
+      assert.equal(closed, 1);
+    } finally {
+      ready();
+      await Promise.allSettled([opening]);
+    }
+  }, { tags: ['unit', 'presentation'] });
+}
+
 tests.add('editPresentation starts preview server without updating backend', async function(assert) {
   var harness = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
   var pres_path = 'C:/tmp/edit-pres';
@@ -1078,10 +1346,12 @@ tests.add('editPresentation starts preview server without updating backend', asy
   harness.presentation.jsl.inter.non_blocking = {
     waitMSeconds: async function() {}
   };
-  harness.presentation.jsl.inter.windows = {
+  harness.presentation.jsl.inter.windows = Object.assign(new PRDC_JSLAB_LIB_WINDOWS(harness.presentation.jsl), {
+    async _waitForWindowCondition(_wid, condition) { assert.ok(condition()); },
     open_windows: {
       1: {
         ready: Promise.resolve(),
+        _closedSignal: () => new AbortController().signal,
         context: context,
         setFullscreen: function() {},
         setTitle: function(title) {
@@ -1093,14 +1363,14 @@ tests.add('editPresentation starts preview server without updating backend', asy
       calls.push({ name: 'open', value: file });
       return 1;
     }
-  };
+  });
 
   await harness.presentation.editPresentation(pres_path);
 
   assert.deepEqual(calls.slice(0, 2).map(function(call) {
     return call.name;
-  }), ['start', 'open']);
-  assert.equal(calls[0].value, pres_path);
+  }), ['open', 'start']);
+  assert.equal(calls[1].value, pres_path);
   assert.deepEqual(set_path_calls[0], {
     file_path: pres_path,
     url: 'http://127.0.0.1:1234/'
@@ -1141,10 +1411,12 @@ tests.add('openPresentation starts presentation server without updating backend'
     calls.push({ name: 'start', value: file_path });
     return 'http://127.0.0.1:1234/';
   };
-  harness.presentation.jsl.inter.windows = {
+  harness.presentation.jsl.inter.windows = Object.assign(new PRDC_JSLAB_LIB_WINDOWS(harness.presentation.jsl), {
+    async _waitForWindowCondition(_wid, condition) { assert.ok(condition()); },
     open_windows: {
       1: {
         ready: Promise.resolve(),
+        _closedSignal: () => new AbortController().signal,
         context: context,
         setTitle: function(title) {
           calls.push({ name: 'title', value: title });
@@ -1155,14 +1427,14 @@ tests.add('openPresentation starts presentation server without updating backend'
       calls.push({ name: 'open', value: file });
       return 1;
     }
-  };
+  });
 
   await harness.presentation.openPresentation(pres_path);
 
   assert.deepEqual(calls.slice(0, 2).map(function(call) {
     return call.name;
-  }), ['start', 'open']);
-  assert.equal(calls[0].value, pres_path);
+  }), ['open', 'start']);
+  assert.equal(calls[1].value, pres_path);
   assert.equal(webview.src, 'http://127.0.0.1:1234/');
   assert.equal(typeof keydown_handler, 'function');
 
@@ -1215,10 +1487,12 @@ tests.add('openPresentation infers standalone mode from presentation config', as
   harness.presentation.jsl.inter.non_blocking = {
     waitMSeconds: async function() {}
   };
-  harness.presentation.jsl.inter.windows = {
+  harness.presentation.jsl.inter.windows = Object.assign(new PRDC_JSLAB_LIB_WINDOWS(harness.presentation.jsl), {
+    async _waitForWindowCondition(_wid, condition) { assert.ok(condition()); },
     open_windows: {
       1: {
         ready: Promise.resolve(),
+        _closedSignal: () => new AbortController().signal,
         context: context,
         setFullscreen: function() {},
         setTitle: function(title) {
@@ -1230,7 +1504,7 @@ tests.add('openPresentation infers standalone mode from presentation config', as
       calls.push({ name: 'open', value: file });
       return 1;
     }
-  };
+  });
 
   await harness.presentation.openPresentation(pres_path);
 
@@ -1277,10 +1551,12 @@ tests.add('editPresentation infers standalone mode from presentation config', as
   harness.presentation.jsl.inter.non_blocking = {
     waitMSeconds: async function() {}
   };
-  harness.presentation.jsl.inter.windows = {
+  harness.presentation.jsl.inter.windows = Object.assign(new PRDC_JSLAB_LIB_WINDOWS(harness.presentation.jsl), {
+    async _waitForWindowCondition(_wid, condition) { assert.ok(condition()); },
     open_windows: {
       1: {
         ready: Promise.resolve(),
+        _closedSignal: () => new AbortController().signal,
         context: context,
         setFullscreen: function() {},
         setTitle: function(title) {
@@ -1292,18 +1568,282 @@ tests.add('editPresentation infers standalone mode from presentation config', as
       calls.push({ name: 'open', value: file });
       return 1;
     }
-  };
+  });
 
   await harness.presentation.editPresentation(pres_path);
 
   assert.deepEqual(calls.slice(0, 2), [
-    { name: 'mode', value: pres_path },
-    { name: 'open', value: 'presentation-editor.html' }
+    { name: 'open', value: 'presentation-editor.html' },
+    { name: 'mode', value: pres_path }
   ]);
   assert.deepEqual(set_path_calls[0], {
     file_path: pres_path,
     url: path.join(pres_path, 'index.html')
   });
 }, { tags: ['unit', 'presentation', 'async'] });
+
+tests.add('Presentation PDF export closes its preview after a print failure', async function(assert) {
+  const { presentation, write_calls } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+  let close_calls = 0;
+  presentation._getPath = (_method, file) => file;
+  presentation._checkPresentation = () => true;
+  presentation.jsl.inter.waitMSeconds = async () => {};
+  presentation.openPresentation = async () => ({
+    wid: 1,
+    setSize() {},
+    setOpacity() {},
+    close() { close_calls++; },
+    presentation: {
+      config: { slide_width: 960, slide_height: 540 },
+      total_slides: 0,
+      setSlide() {},
+      _interpolateAllSlides() {}
+    }
+  });
+  presentation.jsl.inter.windows = {
+    async printWindowToPdf() { throw new Error('print failed'); }
+  };
+  await assert.rejects(presentation.presentationToPdf('fixture', false), /print failed/);
+  assert.equal(close_calls, 1);
+  assert.deepEqual(write_calls, []);
+}, { tags: ['unit', 'presentation'] });
+
+tests.add('Presentation PDF export reports success only after a successful write', async function(assert) {
+  const { presentation } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+  const messages = [];
+  const pdf = Buffer.from('pdf');
+  let write_result = false;
+  let close_calls = 0;
+  presentation._checkPresentation = () => true;
+  presentation.jsl.inter.waitMSeconds = async () => {};
+  presentation.jsl.inter.env.disp = message => messages.push(message);
+  presentation.jsl.inter.file_system.writeFile = (file, data) => {
+    assert.equal(file, path.join('fixture', 'fixture.pdf'));
+    assert.equal(data, pdf);
+    return write_result;
+  };
+  presentation.jsl.inter.windows = { printWindowToPdf: () => pdf };
+  presentation.openPresentation = async () => ({
+    wid: 1, setSize() {}, setOpacity() {}, close() { close_calls++; },
+    presentation: {
+      config: { slide_width: 960, slide_height: 540 },
+      total_slides: 0, setSlide() {}, _interpolateAllSlides() {}
+    }
+  });
+
+  await presentation.presentationToPdf('fixture', false);
+  assert.deepEqual(messages, []);
+
+  // The Electron adapter returns undefined when Node successfully writes the file.
+  write_result = undefined;
+  await presentation.presentationToPdf('fixture', false);
+  assert.deepEqual(messages, ['@presentationToPdf: LANG_244' + path.join('fixture', 'fixture.pdf')]);
+  assert.equal(close_calls, 2);
+}, { tags: ['unit', 'presentation'] });
+
+tests.add('Presentation preview and editor close when setting the startup title fails', async function(assert) {
+  for(const type of ['preview', 'editor']) {
+    const { presentation, setExistingFiles } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+    const file_path = 'fixture';
+    setExistingFiles([path.join(file_path, 'index.html')]);
+    const windows = presentation.jsl.inter.windows = new PRDC_JSLAB_LIB_WINDOWS(presentation.jsl);
+    windows.openWindow = () => 1;
+    windows._waitForWindowCondition = async (_id, ready) => assert.ok(ready());
+    const lifetime = new AbortController();
+    const error = Promise.reject(Error('Presentation title failed'));
+    error.catch(() => {});
+    let closed = 0;
+    windows.open_windows[1] = {
+      ready: Promise.resolve(), _closedSignal: () => lifetime.signal,
+      context: { presentation: {}, presentation_editor: { setPath() {} },
+        preview: { addEventListener() {} }, document: { addEventListener() {} } },
+      setTitle: () => error,
+      close() { closed++; }
+    };
+    const opening = type === 'preview'
+      ? presentation.openPresentation(file_path, 'standalone') : presentation.editPresentation(file_path, 'standalone');
+    await assert.rejects(opening, /Presentation title failed/);
+    assert.equal(closed, 1);
+  }
+});
+
+tests.add('Standalone presentation startup closes its window when initialization times out', async function(assert) {
+  const { presentation } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+  const windows = presentation.jsl.inter.windows = new PRDC_JSLAB_LIB_WINDOWS(presentation.jsl);
+  let close_calls = 0;
+  windows.openWindow = () => 1;
+  windows._waitForWindowCondition = async (_id, ready) => {
+    assert.equal(ready(), false);
+    throw Error('viewer initialization timed out');
+  };
+  windows.open_windows[1] = { ready: Promise.resolve(), context: {}, close() { close_calls++; } };
+  await assert.rejects(presentation._host.open('fixture', 'standalone'), /viewer initialization timed out/);
+  assert.equal(close_calls, 1);
+});
+
+tests.add('Presentation PDF export discards a print result when its preview closes', async function(assert) {
+  const { presentation, write_calls } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+  const windows = presentation.jsl.inter.windows = new PRDC_JSLAB_LIB_WINDOWS(presentation.jsl);
+  let finish_print, start_print;
+  const printing = new Promise(resolve => { start_print = resolve; });
+  windows.printWindowToPdf = () => {
+    start_print();
+    return new Promise(resolve => { finish_print = resolve; });
+  };
+  const preview = {
+    wid: 1, setSize() {}, setOpacity() {},
+    presentation: {
+      config: { slide_width: 960, slide_height: 540 },
+      total_slides: 0, setSlide() {}, _interpolateAllSlides() {}
+    }
+  };
+  const lifetime = new AbortController();
+  windows.open_windows[1] = { context: preview, _closedSignal: () => lifetime.signal, close: () => assert.fail('Closed the preview again') };
+  presentation._checkPresentation = () => true;
+  presentation.jsl.inter.waitMSeconds = async () => {};
+  presentation.openPresentation = async () => preview;
+  const exporting = presentation.presentationToPdf('fixture', false);
+  await printing;
+  delete windows.open_windows[1];
+  lifetime.abort();
+  const state = await Promise.race([exporting.then(() => 'closed'), require('node:timers/promises').setImmediate('still printing')]);
+  assert.equal(state, 'closed');
+  finish_print(Buffer.from('pdf'));
+  await exporting;
+  assert.deepEqual(write_calls, []);
+});
+
+tests.add('Workspace cleanup closes a presentation preview that finishes opening late', async function(assert) {
+  const { presentation, write_calls } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+  const workspace = new AbortController();
+  presentation.jsl.inter.execution = { signal: () => workspace.signal };
+  presentation._checkPresentation = () => true;
+  let finishOpening, started, closed = 0;
+  const opening = new Promise(resolve => { started = resolve; });
+  presentation.openPresentation = () => new Promise(resolve => { finishOpening = resolve; started(); });
+  const exporting = presentation.presentationToPdf('fixture', false);
+  await opening;
+  workspace.abort();
+  const afterTurn = require('node:timers/promises').setImmediate;
+  assert.equal(await Promise.race([exporting.then(() => true), afterTurn(false)]), true);
+  finishOpening({ close: () => { closed++; } });
+  await afterTurn();
+  assert.equal(closed, 1);
+  assert.deepEqual(write_calls, []);
+}, { tags: ['unit', 'presentation'] });
+
+tests.add('Presentation capture keeps a plot in place when conversion fails or the window closes', async function(assert) {
+  const { presentation } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+  const plot = {
+    closest: () => null,
+    querySelector: () => ({}),
+    parentNode: { replaceChild: () => assert.fail('Replaced the source canvas') }
+  };
+  const slide = { querySelectorAll: () => [plot] };
+  const win = { Plotly: { toImage: async () => { throw Error('could not convert'); } } };
+  await presentation._replaceCanvases(win, slide, () => true);
+  let resolve_image, current = true;
+  win.Plotly.toImage = () => new Promise(resolve => { resolve_image = resolve; });
+  const capturing = presentation._replaceCanvases(win, slide, () => current);
+  current = false;
+  resolve_image('data:image/png;base64,');
+  await capturing;
+});
+
+tests.add('Presentation video capture releases listeners and pending frame requests', async function(assert) {
+  const { presentation } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+  presentation.jsl._setTimeout = setTimeout;
+  presentation.jsl._clearTimeout = clearTimeout;
+  const callbacks = new Map();
+  let pause_calls = 0, load_calls = 0;
+  const cancelled = [];
+  const video = {
+    HAVE_CURRENT_DATA: 2,
+    readyState: 0,
+    preload: 'none',
+    load() {
+      load_calls++;
+      this.readyState = 0;
+      this.error = {};
+      callbacks.get('error')?.();
+    },
+    addEventListener(event, callback) { callbacks.set(event, callback); },
+    removeEventListener(event, callback) {
+      assert.equal(callbacks.get(event), callback);
+      callbacks.delete(event);
+    },
+    requestVideoFrameCallback: () => 42,
+    cancelVideoFrameCallback(id) { cancelled.push(id); },
+    play: () => Promise.resolve(),
+    pause() { pause_calls++; }
+  };
+  await presentation._waitForVideo(video, 30);
+  assert.equal(callbacks.size, 0);
+  assert.equal(pause_calls, 0);
+  video.error = null;
+  video.readyState = 2;
+  video.preload = 'none';
+  await presentation._waitForVideo(video, 30);
+  assert.equal(callbacks.size, 0);
+  assert.equal(load_calls, 1);
+  assert.deepEqual(cancelled, [42]);
+  assert.equal(pause_calls, 1);
+
+  video.readyState = 0;
+  video.preload = 'auto';
+  const waitingForData = new AbortController();
+  const loading = presentation._waitForVideo(video, 10000, () => true, waitingForData.signal);
+  assert.equal(callbacks.size, 2);
+  waitingForData.abort();
+  assert.equal(callbacks.size, 0);
+  await loading;
+
+  video.readyState = 2;
+  let startPlayback;
+  const playing = new Promise(resolve => { startPlayback = resolve; });
+  video.play = () => { startPlayback(); return new Promise(() => {}); };
+  const waitingForFrame = new AbortController();
+  const capturing = presentation._waitForVideo(video, 10000, () => true, waitingForFrame.signal);
+  await playing;
+  waitingForFrame.abort();
+  await capturing;
+  assert.deepEqual(cancelled, [42, 42]);
+  assert.equal(pause_calls, 1);
+}, { tags: ['unit', 'presentation'] });
+
+tests.add('Presentation video capture settles when a closed renderer rejects callback removal', async function(assert) {
+  const { presentation } = PRDC_JSLAB_SANDBOX_TESTS_PRESENTATION_TEST_HELPER.createPresentationHarness();
+  const timers = new Set();
+  presentation.jsl._setTimeout = callback => { timers.add(callback); return callback; };
+  presentation.jsl._clearTimeout = callback => timers.delete(callback);
+  for(const waiting_for_frame of [false, true]) {
+    let abort;
+    const signal = {
+      aborted: false,
+      addEventListener(_type, callback) { abort = callback; },
+      removeEventListener() { abort = undefined; }
+    };
+    let request_frame;
+    const frame_requested = new Promise(resolve => { request_frame = resolve; });
+    const requireLiveRenderer = () => {
+      if(signal.aborted) throw Error('Object has been destroyed');
+    };
+    const video = {
+      HAVE_CURRENT_DATA: 2, readyState: waiting_for_frame ? 2 : 0,
+      addEventListener() {},
+      removeEventListener: requireLiveRenderer,
+      requestVideoFrameCallback() { request_frame(); return 1; },
+      cancelVideoFrameCallback: requireLiveRenderer,
+      pause: requireLiveRenderer
+    };
+    const capture = presentation._waitForVideo(video, 2000, () => !signal.aborted, signal);
+    if(waiting_for_frame) await frame_requested;
+    signal.aborted = true;
+    abort();
+    await capture;
+    assert.equal(timers.size, 0);
+    assert.equal(abort, undefined);
+  }
+}, { tags: ['unit', 'presentation'] });
 
 exports.MODULE_TESTS = tests;

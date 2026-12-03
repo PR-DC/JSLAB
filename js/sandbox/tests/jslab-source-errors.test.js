@@ -12,6 +12,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_JSLAB_SOURCE_ERRORS_TEST_HELPER {
 
   /**
    * Creates an isolated test harness.
+   * @returns {PRDC_JSLAB_SOURCE_ERRORS}
    */
   static harness() {
     return new PRDC_JSLAB_SOURCE_ERRORS({ debug_sources: new Map(),
@@ -28,6 +29,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_JSLAB_SOURCE_ERRORS_TEST_HELPER {
 }
 
 const { PRDC_JSLAB_SOURCE_ERRORS } = require('../jslab-source-errors');
+const { PRDC_JSLAB_EVAL } = require('../jslab-eval');
 const { SourceMapGenerator, SourceMapConsumer } = require('source-map');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 var tests = new PRDC_JSLAB_TESTS();
@@ -72,6 +74,55 @@ tests.add('nested generated frames map to their own immutable source records', a
   assert.equal(details.frames[1].path, 'parent.jsl');
   assert.equal(details.frames[1].line, 10);
   assert.equal(details.stack.includes('jslab://'), false);
+}, { tags: ['unit', 'errors'] });
+
+tests.add('one error report reuses and releases one consumer per source map', async function(assert) {
+  const created = [], destroyed = [];
+
+  /** Records source map consumer ownership during stack formatting. */
+  class FixtureConsumer {
+
+    /**
+     * Records the source map supplied by the evaluator.
+     * @param {Object} map Source map fixture.
+     */
+    constructor(map) {
+      this.map = map;
+      created.push(map);
+    }
+
+    /**
+     * Produces a source position or simulates an unreadable map.
+     * @param {Object} position Generated source position.
+     * @returns {Object} Original source position.
+     */
+    originalPositionFor(position) {
+      if(this.map.broken) throw Error('Unreadable mappings');
+      return { line: position.line + 10, column: position.column };
+    }
+
+    /**
+     * Records release of this consumer.
+     * @returns {void}
+     */
+    destroy() { destroyed.push(this.map); }
+  }
+
+  const shared = {}, broken = { broken: true };
+  const evaluator = {
+    jsl: { inter: { env: { SourceMapConsumer: FixtureConsumer } } },
+    debug_sources: new Map([
+      ['jslab://scripts/a.js', { path: 'source.jsl', map: shared }],
+      ['jslab://scripts/b.js', { path: 'broken.jsl', map: broken }]
+    ]),
+    getOriginalPosition: PRDC_JSLAB_EVAL.prototype.getOriginalPosition
+  };
+  const errors = new PRDC_JSLAB_SOURCE_ERRORS(evaluator);
+  const details = await errors.describe({ message: 'Stack failure', stack:
+    'at one (jslab://scripts/a.js:1:1)\n at two (jslab://scripts/b.js:2:3)\n at three (jslab://scripts/a.js:4:7)' });
+  assert.deepEqual(details.frames.map(frame => [frame.path, frame.line]), [['source.jsl', 11], ['broken.jsl', 2], ['source.jsl', 14]]);
+  assert.deepEqual(created, [shared, broken]);
+  assert.deepEqual(destroyed, [shared, broken]);
 }, { tags: ['unit', 'errors'] });
 
 tests.add('module syntax errors use the source header and caret instead of loader internals', async function(assert) {

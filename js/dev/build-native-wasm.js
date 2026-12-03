@@ -13,6 +13,7 @@ class PRDC_JSLAB_DEV_BUILD_NATIVE_WASM_HELPER {
   /**
    * Ensures a directory exists.
    * @param {string} dir_path
+   * @returns {void}
    */
   static ensureDirectory(dir_path) {
     fs.mkdirSync(dir_path, { recursive: true });
@@ -22,6 +23,7 @@ class PRDC_JSLAB_DEV_BUILD_NATIVE_WASM_HELPER {
    * Copies a file while creating parent directories.
    * @param {string} from_path
    * @param {string} to_path
+   * @returns {void}
    */
   static copyFile(from_path, to_path) {
     PRDC_JSLAB_DEV_BUILD_NATIVE_WASM_HELPER.ensureDirectory(path.dirname(to_path));
@@ -147,6 +149,7 @@ class PRDC_JSLAB_DEV_BUILD_NATIVE_WASM_HELPER {
   /**
    * Compiles the native_module wasm bundle.
    * @param {string} staging Temporary compilation directory.
+   * @returns {void}
    */
   static buildNativeModuleWasm(staging) {
     var source_file = path.join(app_root, 'cpp', 'native-module-wasm.cpp');
@@ -188,6 +191,7 @@ class PRDC_JSLAB_DEV_BUILD_NATIVE_WASM_HELPER {
   /**
    * Compiles the alpha_shape_3d wasm bundle.
    * @param {string} staging Temporary compilation directory.
+   * @returns {void}
    */
   static buildAlphaShape3DWasm(staging) {
     var source_file = path.join(app_root, 'cpp', 'alpha-shape-3d-wasm.cpp');
@@ -222,6 +226,7 @@ class PRDC_JSLAB_DEV_BUILD_NATIVE_WASM_HELPER {
 
   /**
    * Writes the generated manifest.
+   * @returns {void}
    */
   static writeManifest() {
     var manifest = {
@@ -251,6 +256,7 @@ class PRDC_JSLAB_DEV_BUILD_NATIVE_WASM_HELPER {
 
   /**
    * Main entry point.
+   * @returns {void}
    */
   static main() {
     var skip_if_missing = process.argv.includes('--if-available');
@@ -297,6 +303,7 @@ class PRDC_JSLAB_DEV_BUILD_NATIVE_WASM_HELPER {
    * @param {Array<string>} args Compiler arguments.
    * @param {string} output_file Generated bundle path.
    * @param {string} bundle_name Destination bundle name.
+   * @returns {void}
    */
   static buildBundle(args, output_file, bundle_name) {
     var result = PRDC_JSLAB_DEV_BUILD_NATIVE_WASM_HELPER.runEmscripten('em++', 'EMXX', args);

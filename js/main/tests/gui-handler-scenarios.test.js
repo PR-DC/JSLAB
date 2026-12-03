@@ -15,22 +15,17 @@ if(!globalThis.__JSLAB_GUI_COMPONENT__) {
   return;
 }
 
-guiTest(tests, 'figure', 'figure hover timers, leave cleanup and resize callbacks work', [], async function(assert, f) {
-  var figure = await require('../../windows/tests/gui-auxiliary-windows.test').figure(f), resized = 0;
-  figure.plot = { _onResize() {
-    resized++;
-  } };
-  f.window.dispatchEvent(new f.window.Event('resize'));
-  assert.equal(resized, 1);
-  // Resize is ignored once the figure has been removed from the figure registry.
-  delete f.figure_runtime.inter.figures.open_figures[1];
-  f.window.dispatchEvent(new f.window.Event('resize'));
-  assert.equal(resized, 1);
+guiTest(tests, 'figure', 'figure hover timers retire when the figure closes', [], async function(assert, f) {
+  await require('../../windows/tests/gui-auxiliary-windows.test').figure(f);
   var menu = f.query('#figure-menu-container');
   menu.dispatchEvent(new f.window.MouseEvent('mouseenter'));
   assert.equal(menu.classList.contains('hovered'), true);
   menu.dispatchEvent(new f.window.MouseEvent('mouseleave'));
   await f.waitFor(() => !menu.classList.contains('hovered'), 'figure hover timeout');
+  // Hover callbacks are ignored once the figure has been removed from the registry.
+  delete f.figure_runtime.inter.figures.open_figures[1];
+  menu.dispatchEvent(new f.window.MouseEvent('mouseenter'));
+  assert.equal(menu.classList.contains('hovered'), false);
 });
 
 guiTest(tests, 'main', 'Command Window clears the argument hint when source changes or focus leaves', [], async function(assert, f, c) {
@@ -165,10 +160,14 @@ guiTest(tests, 'main', 'inspector editable cell double-click opens a value promp
 guiTest(tests, 'blank', 'serial chooser port, baudrate and selection controls resolve the selected values', [], async function(assert, f) {
   f.window.setTitle = function() {};
   f.window.setSize = function() {};
-  f.window.close = function() {};
   f.window.wid = 1;
-  var host = { addUI() {}, _updateLanguage() {} };
-  var jsl = { inter: { lang: f.window.language, windows: { openWindowBlank: async () => f.window, open_windows: { 1: host } }, non_blocking: { waitMSeconds: async () => {} } } };
+  var jsl = { inter: { lang: f.window.language, non_blocking: { waitMSeconds: async () => {} } } };
+  const { PRDC_JSLAB_LIB_WINDOWS } = require('../../sandbox/windows');
+  const windows = jsl.inter.windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
+  windows.openWindowBlank = async () => {
+    windows.open_windows[1] = { addUI() {}, _updateLanguage() {}, close: () => windows._closedWindow(1) };
+    return f.window;
+  };
   var { PRDC_JSLAB_LIB_SERIAL_DEVICE } = f.load(path.join(root, 'js/sandbox/serial-device.js'));
   var device = new PRDC_JSLAB_LIB_SERIAL_DEVICE(jsl);
   device.listSerialPorts = async () => [{ path: 'TEST_PORT', friendlyName: 'Test port' }];
@@ -176,12 +175,35 @@ guiTest(tests, 'blank', 'serial chooser port, baudrate and selection controls re
   await f.tick();
   f.click('li');
   assert.equal(await promise, 'TEST_PORT');
+  assert.equal(windows.open_windows[1], undefined);
   promise = device.chooseSerialOptions();
   await f.tick();
   f.input('#port', 'TEST_PORT', 'change');
   f.input('#baudrate', '115200');
   f.click('#choose');
   assert.deepEqual(Array.from(await promise), ['TEST_PORT', 115200]);
+  assert.equal(windows.open_windows[1], undefined);
+});
+
+guiTest(tests, 'blank', 'module worker messages dispatch after the worker is configured', [], function(assert, f) {
+  const { PRDC_JSLAB_EXECUTION } = f.load(path.join(root, 'js/sandbox/jslab-execution.js'));
+  const context = {};
+  const events = new f.window.EventTarget();
+  const modules = [];
+  PRDC_JSLAB_EXECUTION.initializeModuleWorker(context, file => {
+    modules.push(file);
+    return { PRDC_WORKER: Array };
+  }, events);
+  const command = { method: 'push', value: 42 };
+  events.dispatchEvent(new f.window.MessageEvent('message', { data: command }));
+  assert.equal(context.worker_module, undefined);
+  events.dispatchEvent(new f.window.MessageEvent('message', {
+    data: { type: 'configureWorker', module_path: 'fixture.js' }
+  }));
+  events.dispatchEvent(new f.window.MessageEvent('message', { data: command }));
+  assert.deepEqual(modules, ['fixture.js']);
+  assert.equal(context.worker_module.length, 1);
+  assert.equal(context.worker_module[0], command);
 });
 
 exports.MODULE_TESTS = tests;

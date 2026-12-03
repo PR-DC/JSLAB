@@ -12,6 +12,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER_HELPER {
 
   /**
    * Checks whether presentation thumbnail mode.
+   * @returns {*}
    */
   static isPresentationThumbnailMode() {
     return is_thumbnail_renderer || !!window.__JSLAB_PRESENTATION_THUMBNAIL_MODE__;
@@ -21,6 +22,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER_HELPER {
    * Logs presentation render error.
    * @param {string} label Label.
    * @param {*} err Err.
+   * @returns {void}
    */
   static logPresentationRenderError(label, err) {
     if(PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.isPresentationThumbnailMode()) {
@@ -32,6 +34,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER_HELPER {
   /**
    * Normalizes embedded resource path.
    * @param {*} rel_path Rel path.
+   * @returns {*}
    */
   static normalizeEmbeddedResourcePath(rel_path) {
     return String(rel_path || '')
@@ -43,6 +46,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER_HELPER {
   /**
    * Resolves embedded resource url.
    * @param {*} rel_path Rel path.
+   * @returns {*}
    */
   static resolveEmbeddedResourceUrl(rel_path) {
     var normalized = PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.normalizeEmbeddedResourcePath(rel_path);
@@ -61,9 +65,12 @@ class PRDC_JSLAB_PRESENTATION_VIEWER_HELPER {
 
   /**
    * Loads file from buffer
+   * @param {AbortSignal} [signal] Cancels an outstanding buffer script.
    * @param {string} buf_url – URL to buffered file.
+   * @returns {Promise<*>}
    */
-  static async loadFileBuf(buf_url) {
+  static async loadFileBuf(buf_url, signal) {
+    signal?.throwIfAborted();
     var name = encodeURIComponent(buf_url);
     var resolved = PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.resolveEmbeddedResourceUrl(buf_url + '.buf.js');
     if(window.file_buffers[name]) {
@@ -72,13 +79,30 @@ class PRDC_JSLAB_PRESENTATION_VIEWER_HELPER {
     return new Promise((resolve, reject) => {
       const s = document.createElement('script');
       s.src = resolved.length ? resolved : (buf_url + '.buf.js');
+      const cleanup = () => {
+        signal?.removeEventListener('abort', abort);
+        s.onload = s.onerror = null;
+        s.remove();
+      };
+      const abort = () => {
+        cleanup();
+        reject(signal.reason);
+      };
       s.onload = () => {
+        cleanup();
         resolve(window.file_buffers[name]);
       };
       s.onerror = () => {
+        cleanup();
         reject(new Error('Failed to load buffered file: ' + buf_url));
       };
-      document.head.appendChild(s);
+      signal?.addEventListener('abort', abort, { once: true });
+      try {
+        document.head.appendChild(s);
+      } catch(error) {
+        cleanup();
+        reject(error);
+      }
     });
   }
 }
@@ -157,6 +181,9 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
     this._failed_resources = new Set();
     this._next_slide_preload_token = 0;
     this._next_slide_preload_job = undefined;
+    this._lifetime = new AbortController();
+    window.addEventListener('beforeunload', () => this._close(), { once: true });
+    window.__JSLAB_RENDERER_CLOSE__ = () => this._close();
 
     const style = document.createElement('style');
     style.textContent = `
@@ -332,17 +359,47 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
     scaleSlides();
 
     if(!window._standalone && !is_embedded_web) {
-      const ping = () => fetch('/keepalive',
-        { method: 'HEAD', cache: 'no-store', mode: "no-cors" })
-        .then((data) => {}).catch((err) => {
-          console.log(err);
-        });
+      const signal = this._lifetime.signal;
+      let pending = false;
+      const ping = async () => {
+        if(pending || signal.aborted) return;
+        pending = true;
+        try {
+          await fetch('/keepalive', { method: 'HEAD', cache: 'no-store', mode: 'no-cors', signal });
+        } catch(error) {
+          if(!signal.aborted) console.log(error);
+        } finally {
+          pending = false;
+        }
+      };
 
       ping();
-      setInterval(ping, 10_000);
+      this._keepalive = setInterval(ping, 10_000);
     }
 
     this._attachGestureControl();
+  }
+
+  /**
+   * Cancels presentation work before its renderer is detached.
+   * @returns {void}
+   */
+  _close() {
+    if(this._lifetime.signal.aborted) return;
+    this._lifetime.abort();
+    this._slide_transition?.abort();
+    this._next_slide_preload_token++;
+    this._cancelScheduledPreloadJob();
+    clearInterval(this._keepalive);
+    this.stopwatch?.stop();
+    this.slides.forEach(slide => this._pauseVideos(slide));
+    document.querySelectorAll('img-pdf, plot-json, scene-3d-json').forEach(element => {
+      try {
+        element._releaseContent?.();
+      } catch(error) {
+        PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.logPresentationRenderError(element.localName + ':', error);
+      }
+    });
   }
 
   /**
@@ -362,6 +419,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
   /**
    * Shows a blocking open-mode error message.
    * @param {String} message
+   * @returns {void}
    */
   _showOpenModeError(message) {
     if(this.slides_cont) {
@@ -379,12 +437,13 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
   /**
    * Shows the slide at the supplied zero-based index.
    * @param {number} index – Index of the <slide> element to activate.
+   * @returns {void}
    */
   setSlide(index) {
-    if(this.open_mode_error) {
+    if(this.open_mode_error || this._lifetime.signal.aborted) {
       return;
     }
-    if(this._animating) {
+    if(this._slide_transition) {
       this._stopAllAnimations();
     }
     if(index == this.current_slide) {
@@ -393,6 +452,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
     if(index < 0 || index >= this.slides.length) {
       return;
     }
+    const outgoing = this.slides[this.current_slide];
     this.slides.forEach((slide, i) => {
       slide.classList.toggle('active', i === index);
       if(i === index) {
@@ -403,6 +463,8 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
       }
     });
     this.current_slide = index;
+    this._syncSceneAnimations(outgoing);
+    this._syncSceneAnimations(this.slides[index]);
 
     this._updateSlideNav();
 
@@ -411,20 +473,19 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
       this._interpolateSlide(active);
       this._interpolated.add(active);
     }
-    this._ensureSlideMath(active);
-
     this._updateHash(index);
     this._emitSlideChange(index);
-    this._lazyRender(this.slides[index]);
+    this._lazyRender(active, false);
     this._scheduleNextSlidePreload();
   }
 
   /**
    * Shows the slide at the supplied zero-based index with animation.
    * @param {number} index – Index of the <slide> element to activate.
+   * @returns {void}
    */
   showSlide(index) {
-    if(this.open_mode_error) {
+    if(this.open_mode_error || this._lifetime.signal.aborted) {
       return;
     }
     if(this._animating) {
@@ -437,6 +498,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
       return;
     }
 
+    if(this._slide_transition) this._stopAllAnimations();
     var outgoing = this.slides[this.current_slide];
     var incoming = this.slides[index];
 
@@ -459,27 +521,40 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
       incoming.classList.add('active');
     } else {
       this._animating = true;
+      const transition = this._slide_transition = new AbortController();
+      let remaining = outgoing ? 2 : 1;
+      const listen = (slide, complete) => {
+        const finish = event => {
+          if(event.target !== slide) return;
+          slide.removeEventListener('animationend', finish);
+          complete();
+          if(--remaining === 0) this._slide_transition = undefined;
+        };
+        slide.addEventListener('animationend', finish, { signal: transition.signal });
+      };
 
       if(outgoing) {
         outgoing.classList.remove('active');
         outgoing.classList.add('slide-out', `${t}-out`);
 
-        outgoing.addEventListener('animationend', () => {
+        listen(outgoing, () => {
           outgoing.classList.remove('slide-out', `${t}-out`);
           outgoing.style.display = 'none';
-        }, { once: true });
+        });
       }
 
       incoming.style.display = 'block';
       incoming.classList.add('slide-in', `${t}-in`, 'active');
 
-      incoming.addEventListener('animationend', () => {
+      listen(incoming, () => {
         incoming.classList.remove('slide-in', `${t}-in`);
         this._animating = false;
-      }, { once: true });
+      });
     }
 
     this.current_slide = index;
+    this._syncSceneAnimations(outgoing);
+    this._syncSceneAnimations(incoming);
 
     this._updateSlideNav();
 
@@ -487,16 +562,15 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
       this._interpolateSlide(incoming);
       this._interpolated.add(incoming);
     }
-    this._ensureSlideMath(incoming);
-
     this._updateHash(index);
     this._emitSlideChange(index);
-    this._lazyRender(this.slides[index]);
+    this._lazyRender(incoming, false);
     this._scheduleNextSlidePreload();
   }
 
   /**
    * Advances to the next slide (no-op if already on the last one).
+   * @returns {void}
    */
   nextSlide() {
     this.showSlide(this.current_slide + 1);
@@ -504,6 +578,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
 
   /**
    * Goes back to the previous slide (no-op if already on the first one).
+   * @returns {void}
    */
   prevSlide() {
     this.showSlide(this.current_slide - 1);
@@ -512,6 +587,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
   /**
    * Sets transition animation by name
    * @param {string} name – transition animation name.
+   * @returns {void}
    */
   setTransition(name) {
     if(this._validTransitions.has(name)) {
@@ -537,6 +613,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
 
   /**
    * Refreshes cached slide references after editor-side DOM updates.
+   * @returns {void}
    */
   _refreshSlides() {
     this._prepareSlideNotes(this.slides_cont);
@@ -551,7 +628,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
    * @returns {Boolean}
    */
   _shouldRenderElementNow(el) {
-    if(this._isInsideSlideNotes(el)) {
+    if(this._lifetime.signal.aborted || this._isInsideSlideNotes(el)) {
       return false;
     }
     if(!is_lazy) {
@@ -602,26 +679,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
    * @returns {Promise<Boolean>}
    */
   async _loadScriptOnce(key, rel_path) {
-    if(this._failed_resources.has(key)) {
-      return false;
-    }
-    if(this._resource_promises[key]) {
-      return this._resource_promises[key];
-    }
-    this._resource_promises[key] = new Promise((resolve) => {
-      var script = document.createElement('script');
-      script.src = this._resourceUrl(rel_path);
-      script.async = true;
-      script.onload = function() {
-        resolve(true);
-      };
-      script.onerror = () => {
-        this._failed_resources.add(key);
-        resolve(false);
-      };
-      document.head.appendChild(script);
-    });
-    return this._resource_promises[key];
+    return this._loadScriptCandidatesOnce(key, [rel_path]);
   }
 
   /**
@@ -631,7 +689,8 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
    * @returns {Promise<Boolean>}
    */
   async _loadScriptCandidatesOnce(key, rel_paths) {
-    if(this._failed_resources.has(key)) {
+    const signal = this._lifetime.signal;
+    if(signal.aborted || this._failed_resources.has(key)) {
       return false;
     }
     if(this._resource_promises[key]) {
@@ -643,15 +702,19 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
           var script = document.createElement('script');
           script.src = this._resourceUrl(rel_path);
           script.async = true;
-          script.onload = function() {
-            resolve(true);
+          const finish = loaded => {
+            script.onload = script.onerror = null;
+            signal.removeEventListener('abort', abort);
+            if(!loaded) script.remove();
+            resolve(loaded);
           };
-          script.onerror = function() {
-            script.remove();
-            resolve(false);
-          };
+          const abort = () => finish(false);
+          script.onload = () => finish(true);
+          script.onerror = abort;
+          signal.addEventListener('abort', abort, { once: true });
           document.head.appendChild(script);
         });
+        if(signal.aborted) return false;
         if(loaded) {
           return true;
         }
@@ -708,15 +771,13 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
    * @returns {Promise<Boolean>}
    */
   async ensureMathJax() {
-    if(!this._hasPresentationResource('mathjax')) {
+    const signal = this._lifetime.signal;
+    if(signal.aborted || !this._hasPresentationResource('mathjax')) {
       return false;
     }
     if(window.MathJax && typeof MathJax.typesetPromise == 'function') {
-      if(MathJax.startup && MathJax.startup.promise &&
-          typeof MathJax.startup.promise.then == 'function') {
-        await MathJax.startup.promise;
-      }
-      return true;
+      await this._waitForViewerResource(MathJax.startup?.promise);
+      return !signal.aborted;
     }
     var config_loaded = await this._loadScriptOnce('mathjax-config',
       './res/mathjax-config.js');
@@ -730,11 +791,30 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
     if(!mathjax_loaded || !window.MathJax) {
       return false;
     }
-    if(MathJax.startup && MathJax.startup.promise &&
-        typeof MathJax.startup.promise.then == 'function') {
-      await MathJax.startup.promise;
-    }
-    return typeof MathJax.typesetPromise == 'function';
+    await this._waitForViewerResource(MathJax.startup?.promise);
+    return !signal.aborted && typeof MathJax.typesetPromise == 'function';
+  }
+
+  /**
+   * Waits for resource work while the viewer is open and observes late failures after close.
+   * @param {*} work Resource completion or immediate value.
+   * @returns {Promise<*>} Resource result or false if the viewer closed first.
+   */
+  _waitForViewerResource(work) {
+    const signal = this._lifetime.signal;
+    return new Promise((resolve, reject) => {
+      const abort = () => resolve(false);
+      if(signal.aborted) abort();
+      else signal.addEventListener('abort', abort, { once: true });
+      Promise.resolve(work).then(value => {
+        signal.removeEventListener('abort', abort);
+        resolve(signal.aborted ? false : value);
+      }, error => {
+        signal.removeEventListener('abort', abort);
+        if(signal.aborted) abort();
+        else reject(error);
+      });
+    });
   }
 
   /**
@@ -806,6 +886,8 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
    * @returns {Promise<Boolean>}
    */
   async _ensureKnownGlobal(prop) {
+    const signal = this._lifetime.signal;
+    if(signal.aborted) return false;
     if(window[prop]) {
       return true;
     }
@@ -822,10 +904,11 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
     if(module_path.includes('/three.js-r162/') && !await this.ensureThree()) {
       return false;
     }
+    if(signal.aborted) return false;
 
     try {
-      var mod = await this._importBundledResourceModule(module_path);
-      if(!mod) {
+      var mod = await this._waitForViewerResource(this._importBundledResourceModule(module_path));
+      if(signal.aborted || !mod) {
         return false;
       }
       if(mod.default && typeof window[prop] == 'undefined') {
@@ -840,7 +923,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
       }
       return !!window[prop];
     } catch(err) {
-      console.error('presentation:', err);
+      if(!signal.aborted) console.error('presentation:', err);
       return false;
     }
   }
@@ -850,7 +933,8 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
    * @returns {Promise<Boolean>}
    */
   async ensureThree() {
-    if(!this._hasPresentationResource('three')) {
+    const signal = this._lifetime.signal;
+    if(signal.aborted || !this._hasPresentationResource('three')) {
       return false;
     }
     if(window.THREE) {
@@ -860,9 +944,10 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
       return false;
     }
     if(!this._resource_promises.three) {
-      this._resource_promises.three = this._importResourceModule(
+      this._resource_promises.three = this._waitForViewerResource(this._importResourceModule(
         './res/three.js-r162/build/three.module.js'
-      ).then((THREE) => {
+      )).then((THREE) => {
+        if(signal.aborted) return false;
         if(!THREE) {
           throw new Error('Failed to load THREE module');
         }
@@ -871,8 +956,10 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
         window.__standalone_modules['./res/three.js-r162/build/three.module.js'] = THREE;
         return true;
       }).catch((err) => {
-        this._failed_resources.add('three');
-        console.error(language.currentString(360), err);
+        if(!signal.aborted) {
+          this._failed_resources.add('three');
+          console.error(language.currentString(360), err);
+        }
         return false;
       });
     }
@@ -899,6 +986,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
   /**
    * Starts loading regular slide assets in the background.
    * @param {HTMLElement} slide
+   * @returns {void}
    */
   _primeSlideAssets(slide) {
     if(!slide) {
@@ -913,6 +1001,9 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
       }
     });
     slide.querySelectorAll('video').forEach((video) => {
+      if(video.readyState >= video.HAVE_CURRENT_DATA) {
+        return;
+      }
       if(video.preload == 'none') {
         video.preload = 'auto';
       }
@@ -924,35 +1015,53 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
 
   /**
    * Resolves a promise with a fallback when it takes too long.
-   * @param {Promise} promise
+   * @param {Promise} [promise] Work to settle before the deadline, if supplied.
    * @param {Number} timeout_ms
    * @param {*} fallback
    * @returns {Promise<*>}
    */
   _withTimeout(promise, timeout_ms, fallback = false) {
-    return new Promise(function(resolve) {
-      var done = false;
-      var timer = setTimeout(function() {
-        if(done) {
-          return;
-        }
-        done = true;
-        resolve(fallback);
-      }, timeout_ms);
-      Promise.resolve(promise).then(function(value) {
-        if(done) {
-          return;
-        }
+    const signal = this._lifetime.signal;
+    return new Promise(resolve => {
+      let done = false;
+      const finish = value => {
+        if(done) return;
         done = true;
         clearTimeout(timer);
+        signal.removeEventListener('abort', abort);
         resolve(value);
-      }).catch(function() {
-        if(done) {
-          return;
-        }
+      };
+      const abort = () => finish(fallback);
+      const timer = setTimeout(abort, timeout_ms);
+      if(promise !== undefined) Promise.resolve(promise).then(finish, abort);
+      if(signal.aborted) abort();
+      else signal.addEventListener('abort', abort, { once: true });
+    });
+  }
+
+  /**
+   * Waits for two animation frames, releasing the outstanding request on timeout.
+   * @param {number} timeout_ms Time available for painting.
+   * @returns {Promise<boolean>} Whether both frames ran.
+   */
+  _waitForPaint(timeout_ms) {
+    const signal = this._lifetime.signal;
+    if(signal.aborted) return Promise.resolve(false);
+    return new Promise(resolve => {
+      let frame, done = false;
+      const finish = painted => {
+        if(done) return;
         done = true;
         clearTimeout(timer);
-        resolve(fallback);
+        cancelAnimationFrame(frame);
+        signal.removeEventListener('abort', abort);
+        resolve(painted);
+      };
+      const abort = () => finish(false);
+      const timer = setTimeout(abort, timeout_ms);
+      signal.addEventListener('abort', abort, { once: true });
+      frame = requestAnimationFrame(() => {
+        if(!done) frame = requestAnimationFrame(() => finish(true));
       });
     });
   }
@@ -964,7 +1073,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
    * @returns {Promise<Boolean>}
    */
   async _preloadSlide(index, token = this._next_slide_preload_token) {
-    if(index < 0 || index >= this.slides.length) {
+    if(this._lifetime.signal.aborted || index < 0 || index >= this.slides.length) {
       return false;
     }
     var slide = this.slides[index];
@@ -977,13 +1086,9 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
     slide._preload_promise = (async () => {
       this._primeSlideAssets(slide);
       await this._withTimeout(this._lazyRender(slide), 6000, false);
-      await this._withTimeout(this._waitForSlideAssets(slide), 3000, false);
-      await new Promise(resolve => {
-        requestAnimationFrame(function() {
-          requestAnimationFrame(resolve);
-        });
-      });
-      slide._preloaded = this._isSlideReadyForCapture(slide);
+      await this._waitForSlideAssets(slide, 3000);
+      const painted = await this._waitForPaint(250);
+      slide._preloaded = painted && this._isSlideReadyForCapture(slide);
       return slide._preloaded;
     })().catch(function() {
       return false;
@@ -1010,12 +1115,13 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
 
   /**
    * Cancels any scheduled background preload job.
+   * @returns {void}
    */
   _cancelScheduledPreloadJob() {
     if(this._next_slide_preload_job === undefined) {
       return;
     }
-    if(typeof cancelIdleCallback == 'function') {
+    if(typeof requestIdleCallback == 'function' && typeof cancelIdleCallback == 'function') {
       cancelIdleCallback(this._next_slide_preload_job);
     } else {
       clearTimeout(this._next_slide_preload_job);
@@ -1028,23 +1134,24 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
    * @param {Number[]} order
    * @param {Number} token
    * @param {Number} position
+   * @returns {void}
    */
   _schedulePreloadStep(order, token, position) {
     if(position >= order.length) {
       return;
     }
     var run = async () => {
-      this._next_slide_preload_job = undefined;
       if(token != this._next_slide_preload_token) {
         return;
       }
+      this._next_slide_preload_job = undefined;
       await this._preloadSlide(order[position], token);
       if(token != this._next_slide_preload_token) {
         return;
       }
       this._schedulePreloadStep(order, token, position + 1);
     };
-    if(typeof requestIdleCallback == 'function') {
+    if(typeof requestIdleCallback == 'function' && typeof cancelIdleCallback == 'function') {
       this._next_slide_preload_job = requestIdleCallback(function() {
         void run();
       }, { timeout: position === 0 ? 120 : 250 });
@@ -1057,9 +1164,10 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
 
   /**
    * Schedules background preload of the remaining slide deck while the current slide is shown.
+   * @returns {void}
    */
   _scheduleNextSlidePreload() {
-    if(is_lazy && !allow_lazy_preload) {
+    if(this._lifetime.signal.aborted || is_lazy && !allow_lazy_preload) {
       return;
     }
     this._next_slide_preload_token += 1;
@@ -1075,6 +1183,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
   /**
    * Marks legacy HTML layout helpers without affecting SVG <line> elements.
    * @param {HTMLElement} root
+   * @returns {void}
    */
   _normalizeLayoutHelpers(root) {
     if(!root || typeof root.querySelectorAll !== 'function') {
@@ -1091,6 +1200,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
   /**
    * Hides slide notes in audience-facing presentation output.
    * @param {HTMLElement} root
+   * @returns {void}
    */
   _prepareSlideNotes(root) {
     if(!root || typeof root.querySelectorAll !== 'function') {
@@ -1145,6 +1255,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
   /**
    * Emits the active slide state to the host window.
    * @param {Number} index
+   * @returns {void}
    */
   _emitSlideChange(index) {
     var payload = {
@@ -1187,7 +1298,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
     if(!slide) {
       return this.current_slide;
     }
-    if(this._animating) {
+    if(this._slide_transition) {
       this._stopAllAnimations();
     }
     this.slides[index].replaceWith(slide);
@@ -1205,7 +1316,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
    * @returns {Number}
    */
   replaceSlides(slides_html, active_index) {
-    if(this._animating) {
+    if(this._slide_transition) {
       this._stopAllAnimations();
     }
     this.slides_cont.innerHTML = String(slides_html);
@@ -1222,6 +1333,8 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
   /**
    * Returns size in pixels based on input string
    * @param {string} Size in vw, vh or % format.
+   * @param {*} str
+   * @param {*} ref
    * @returns {number} Size in pixels.
    */
   toPixels(str, ref) {
@@ -1247,13 +1360,15 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
   /**
    * Returns when global variable becomes defined
    * @param {string} prop - Name of variable
+   * @returns {Promise<void>}
    */
   async waitForGlobal(prop) {
-    if(window[prop]) {
+    const signal = this._lifetime.signal;
+    if(signal.aborted || window[prop]) {
       return;
     }
 
-    if(await this._ensureKnownGlobal(prop)) {
+    if(await this._ensureKnownGlobal(prop) || signal.aborted) {
       return;
     }
 
@@ -1262,18 +1377,27 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
     }
 
     await new Promise(resolve => {
-      const check = () => {
-        if(window[prop]) {
-          return resolve();
-        }
-        requestAnimationFrame(check);
+      let frame;
+      const finish = () => {
+        cancelAnimationFrame(frame);
+        signal.removeEventListener('abort', finish);
+        resolve();
       };
+      const check = () => {
+        if(signal.aborted || window[prop]) {
+          finish();
+        } else {
+          frame = requestAnimationFrame(check);
+        }
+      };
+      signal.addEventListener('abort', finish, { once: true });
       check();
     });
   }
 
   /**
    * Builds slides navigation.
+   * @returns {void}
    */
   _buildSlideNav() {
     var html = `
@@ -1306,6 +1430,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
 
   /**
    * Builds slides navigation.
+   * @returns {void}
    */
   _toggleSlideNav() {
     this.slide_nav.hidden = !this.slide_nav.hidden;
@@ -1317,6 +1442,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
 
   /**
    * Builds slides navigation.
+   * @returns {void}
    */
   _updateSlideNav() {
     this.slide_nav_input.value = this.slideNumber();
@@ -1327,6 +1453,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
    * Synchronises the URL hash with the currently visible slide.
    * Uses history.replaceState so it never clutters the browser history.
    * @param {number} idx – zero-based slide index.
+   * @returns {void}
    */
   _updateHash(idx) {
     if(!has_hash_sync) {
@@ -1344,20 +1471,21 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
    * @returns {Promise<void>}
    */
   async _ensureSlideMath(slide) {
-    if(!slide || slide._math_typeset) {
+    const signal = this._lifetime.signal;
+    if(signal.aborted || !slide || slide._math_typeset) {
       return;
     }
     if(slide._math_typeset_promise) {
       return slide._math_typeset_promise;
     }
     slide._math_typeset_promise = this.ensureMathJax()
-      .then((ready) => {
-        if(ready) {
-          return this._typesetMath(slide);
+      .then(async ready => {
+        if(ready && !signal.aborted && await this._typesetMath(slide)) {
+          if(!signal.aborted) slide._math_typeset = true;
         }
       })
-      .then(() => {
-        slide._math_typeset = true;
+      .catch(error => {
+        if(!signal.aborted) console.error(error);
       })
       .finally(() => {
         slide._math_typeset_promise = null;
@@ -1368,26 +1496,28 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
   /**
    * Typesets LaTeX with the generated MathJax 3 runtime.
    * @param {HTMLElement} root
-   * @returns {Promise<void>}
+   * @returns {Promise<boolean>} Whether typesetting ran while the viewer was open.
    */
   async _typesetMath(root) {
-    if(!window.MathJax || typeof MathJax.typesetPromise !== 'function') {
-      return;
+    const signal = this._lifetime.signal;
+    if(signal.aborted || !window.MathJax || typeof MathJax.typesetPromise !== 'function') {
+      return false;
     }
-    if(MathJax.startup && MathJax.startup.promise &&
-        typeof MathJax.startup.promise.then === 'function') {
-      await MathJax.startup.promise;
-    }
-    await MathJax.typesetPromise(root ? [root] : undefined);
+    await this._waitForViewerResource(MathJax.startup?.promise);
+    if(signal.aborted) return false;
+    await this._waitForViewerResource(MathJax.typesetPromise(root ? [root] : undefined));
+    return !signal.aborted;
   }
 
   /**
    * Lazy-render MathJax, <img-pdf> and <plot-json> elements that
    * live inside the currently visible slide.
    * @param {HTMLElement} slide – the active <slide> element
+   * @param {boolean} [wait_for_pending=true] Wait for renders already in progress when preparing a capture.
+   * @returns {Promise<void>}
    */
-  async _lazyRender(slide) {
-    if(!slide) {
+  async _lazyRender(slide, wait_for_pending = true) {
+    if(!slide || this._lifetime.signal.aborted) {
       return;
     }
     var tasks = [];
@@ -1400,26 +1530,41 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
       }
       el._lazyRendered = true;
       if(el._render_promise) {
-        tasks.push(Promise.resolve(el._render_promise));
+        if(wait_for_pending) tasks.push(Promise.resolve(el._render_promise));
       } else if(!el._finished_loading) {
         tasks.push(Promise.resolve(el._render()));
       }
     });
-    tasks.push(this._ensureSlideMath(slide));
-    await Promise.allSettled(tasks);
+    if(!slide._math_typeset && (wait_for_pending || !slide._math_typeset_promise)) {
+      tasks.push(this._ensureSlideMath(slide));
+    }
+    if(tasks.length) await Promise.allSettled(tasks);
   }
 
   /**
    * Waits for regular slide assets such as images, fonts, and videos.
    * @param {HTMLElement} slide
+   * @param {number} timeout_ms Maximum time to wait for asset events.
    * @returns {Promise<void>}
    */
-  async _waitForSlideAssets(slide) {
-    if(!slide) {
+  async _waitForSlideAssets(slide, timeout_ms) {
+    if(!slide || this._lifetime.signal.aborted) {
       return;
     }
 
-    var tasks = [];
+    const tasks = [];
+    const pending = new Set();
+    const waitForAsset = (element, event) => new Promise(resolve => {
+      const done = () => {
+        element.removeEventListener(event, done);
+        element.removeEventListener('error', done);
+        pending.delete(done);
+        resolve();
+      };
+      pending.add(done);
+      element.addEventListener(event, done);
+      element.addEventListener('error', done);
+    });
 
     if(document.fonts && typeof document.fonts.ready == 'object') {
       tasks.push(document.fonts.ready);
@@ -1432,15 +1577,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
       if(img.complete) {
         return;
       }
-      tasks.push(new Promise((resolve) => {
-        var done = function() {
-          img.removeEventListener('load', done);
-          img.removeEventListener('error', done);
-          resolve();
-        };
-        img.addEventListener('load', done, { once: true });
-        img.addEventListener('error', done, { once: true });
-      }));
+      tasks.push(waitForAsset(img, 'load'));
     });
 
     slide.querySelectorAll('video').forEach((video) => {
@@ -1451,19 +1588,17 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
           video.error) {
         return;
       }
-      tasks.push(new Promise((resolve) => {
-        var done = function() {
-          video.removeEventListener('loadeddata', done);
-          video.removeEventListener('error', done);
-          resolve();
-        };
-        video.addEventListener('loadeddata', done, { once: true });
-        video.addEventListener('error', done, { once: true });
-      }));
+      tasks.push(waitForAsset(video, 'loadeddata'));
     });
 
     if(tasks.length) {
-      await Promise.allSettled(tasks);
+      try {
+        await this._withTimeout(Promise.allSettled(tasks), timeout_ms);
+      } finally {
+        for(const done of pending) {
+          done();
+        }
+      }
     }
   }
 
@@ -1523,27 +1658,27 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
     if(!slide) {
       return false;
     }
-    var start = Date.now();
-    while(true) {
-      var remaining = Math.max(50, timeout_ms - (Date.now() - start));
+    const deadline = Date.now() + timeout_ms;
+    const remaining = () => Math.max(0, deadline - Date.now());
+    while(remaining() > 0 && !this._lifetime.signal.aborted) {
       await this._withTimeout(this._lazyRender(slide),
-        Math.min(remaining, 2500), false);
-      remaining = Math.max(50, timeout_ms - (Date.now() - start));
-      await this._withTimeout(this._waitForSlideAssets(slide),
-        Math.min(remaining, 1500), false);
-      await new Promise(resolve => {
-        requestAnimationFrame(function() {
-          requestAnimationFrame(resolve);
-        });
-      });
-      if(this._isSlideReadyForCapture(slide)) {
+        Math.min(remaining(), 2500), false);
+      if(!remaining()) {
+        break;
+      }
+      await this._waitForSlideAssets(slide, Math.min(remaining(), 1500));
+      if(!remaining()) {
+        break;
+      }
+      const painted = await this._waitForPaint(Math.min(remaining(), 250));
+      if(painted && this._isSlideReadyForCapture(slide)) {
         return true;
       }
-      if(Date.now() - start >= timeout_ms) {
-        return false;
+      if(!this._lifetime.signal.aborted) {
+        await this._withTimeout(undefined, Math.min(remaining(), 50));
       }
-      await new Promise(resolve => setTimeout(resolve, 50));
     }
+    return false;
   }
 
   /**
@@ -1567,6 +1702,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
   /**
    * Pauses every <video> element inside the given slide.
    * @param {HTMLElement} slide
+   * @returns {void}
    */
   _pauseVideos(slide) {
     if(!slide) {
@@ -1580,9 +1716,19 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
   }
 
   /**
+   * Starts or stops renderer loops for one slide after navigation.
+   * @param {HTMLElement} slide Slide whose activity changed.
+   * @returns {void}
+   */
+  _syncSceneAnimations(slide) {
+    slide?.querySelectorAll('scene-3d-json').forEach(element => element._syncAnimation?.());
+  }
+
+  /**
    * Replaces every ${expr} text placeholder inside *root*
    * with the evaluated value of *expr* in the window scope.
    * @param {HTMLElement} root – Slide element to interpolate.
+   * @returns {void}
    */
   _interpolateSlide(root) {
     const AVOID = new Set(['SCRIPT', 'STYLE']);
@@ -1624,6 +1770,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
 
   /**
    * Calls _interpolateSlide method for each slide
+   * @returns {void}
    */
   _interpolateAllSlides() {
     var current_slide = this.current_slide;
@@ -1637,9 +1784,10 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
   /**
    * Removes all “-in/-out” classes from slide and hard-stops its animation.
    * @param {HTMLElement} el – slide element.
+   * @returns {void}
    */
   _clearAnimClasses(el) {
-    el.classList.forEach(c => {
+    Array.from(el.classList).forEach(c => {
       if(c.endsWith('-in') || c.endsWith('-out')) {
         el.classList.remove(c);
       }
@@ -1651,9 +1799,15 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
 
   /**
    * Stops all slides that may be mid-transition.
+   * @returns {void}
    */
   _stopAllAnimations() {
-    this.slides.forEach(s => this._clearAnimClasses(s));
+    this._slide_transition?.abort();
+    this._slide_transition = undefined;
+    this.slides.forEach((slide, index) => {
+      this._clearAnimClasses(slide);
+      if(index !== this.current_slide) slide.style.display = 'none';
+    });
     this._animating = false;
   }
 
@@ -1662,6 +1816,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
    * @param base    {string}  e.g. "slide", "flip", "cover"
    * @param navKey  {string}  "left" | "right" | "up" | "down"
    * @param forward {boolean} true when index grows
+   * @returns {*}
    */
   _resolveDir(base, navKey, forward) {
     if(/-(left|right|up|down)$/.test(base)) {
@@ -1693,6 +1848,7 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
 
   /**
    * Attaches gesture control
+   * @returns {void}
    */
   _attachGestureControl() {
     let startX = 0, startY = 0, tracking = false;
@@ -1771,6 +1927,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
 
   /**
    * Starts counting elapsed time.
+   * @returns {void}
    */
   start() {
     if(this.interval) {
@@ -1783,6 +1940,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
 
   /**
    * Stops counting elapsed time.
+   * @returns {void}
    */
   stop() {
     if(!this.interval) {
@@ -1796,6 +1954,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
 
   /**
    * Resets elapsed time.
+   * @returns {void}
    */
   reset() {
     this.elapsed_ms = 0;
@@ -1807,6 +1966,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
 
   /**
    * Shows stopwatch.
+   * @returns {void}
    */
   show() {
     this.el.hidden = false;
@@ -1815,6 +1975,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
 
   /**
    * Hides stopwatch.
+   * @returns {void}
    */
   hide() {
     this.el.hidden = true;
@@ -1823,6 +1984,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
 
   /**
    * Toggles stopwatch visibility.
+   * @returns {void}
    */
   toggle() {
     if(this.el.hidden) {
@@ -1834,6 +1996,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
 
   /**
    * Builds stopwatch DOM and events.
+   * @returns {void}
    */
   _build() {
     var style = document.createElement('style');
@@ -1977,6 +2140,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
   /**
    * Handles pointer down for drag or resize.
    * @param {PointerEvent} e
+   * @returns {void}
    */
   _onPointerDown(e) {
     if(e.button !== 0) {
@@ -1997,6 +2161,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
   /**
    * Starts moving stopwatch.
    * @param {PointerEvent} e
+   * @returns {void}
    */
   _startDrag(e) {
     var rect = this.el.getBoundingClientRect();
@@ -2024,6 +2189,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
    * Starts resizing stopwatch.
    * @param {PointerEvent} e
    * @param {String} corner
+   * @returns {void}
    */
   _startResize(e, corner) {
     var rect = this.el.getBoundingClientRect();
@@ -2070,6 +2236,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
    * @param {Number} top
    * @param {Number} width
    * @param {Number} height
+   * @returns {void}
    */
   _applyBox(left, top, width, height) {
     width = Math.max(this.min_width, Math.min(width, window.innerWidth));
@@ -2086,6 +2253,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
 
   /**
    * Fits time text into current box.
+   * @returns {void}
    */
   _fitText() {
     var rect = this.el.getBoundingClientRect();
@@ -2097,6 +2265,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
    * Shows stopwatch context menu.
    * @param {Number} x
    * @param {Number} y
+   * @returns {void}
    */
   _showMenu(x, y) {
     this.menu.style.display = 'block';
@@ -2109,6 +2278,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
 
   /**
    * Hides stopwatch context menu.
+   * @returns {void}
    */
   _hideMenu() {
     this.menu.style.display = 'none';
@@ -2116,6 +2286,7 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
 
   /**
    * Updates displayed time.
+   * @returns {void}
    */
   _update() {
     var elapsed = this.elapsed_ms;
@@ -2131,6 +2302,8 @@ class PRDC_JSLAB_PRESENTATION_STOPWATCH {
 }
 
 var presentation = new PRDC_JSLAB_PRESENTATION_VIEWER();
+PRDC_JSLAB_PRESENTATION_ELEMENT.viewer = presentation;
+PRDC_JSLAB_PRESENTATION_ELEMENT.reportRenderError = PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.logPresentationRenderError;
 
 
 /**
@@ -2151,64 +2324,75 @@ class ImagePDF extends PRDC_JSLAB_PRESENTATION_ELEMENT {
   }
 
   /**
-   * Callback called when element is added to page
+   * Cancels canvas rendering and releases the PDF loading task and worker.
+   * @returns {void}
    */
-  connectedCallback() {
-    if(presentation._shouldRenderElementNow(this)) {
-      this._render();
+  _disposeContent() {
+    const render = this._pdf_render;
+    const loading = this._pdf_loading;
+    this._pdf_render = undefined;
+    this._pdf_loading = undefined;
+    this.pdf = undefined;
+    this.src = undefined;
+    try {
+      render?.cancel();
+    } finally {
+      if(loading) {
+        void loading.destroy().catch(error =>
+          PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.logPresentationRenderError('img-pdf:', error));
+      }
     }
-    this.is_connected = true;
   }
 
-
-
-
-
   /**
-   * Renders element internals.
+   * Loads the PDF and paints its requested page while the element owns the render.
+   * @param {AbortSignal} signal Element render lifetime.
+   * @returns {Promise<void>}
    */
-  async _renderImpl() {
+  async _renderImpl(signal) {
     var src_attr = this.getAttribute('src');
-    if(!src_attr) {
-      return;
-    }
-    if(!await presentation.ensurePdfJs()) {
+    if(!src_attr || !await presentation.ensurePdfJs() || signal.aborted) {
       return;
     }
 
-    let loadingTask;
-    try {
-      if(this.src != src_attr) {
-        if(window._standalone) {
-          var buf = await PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.loadFileBuf(src_attr);
-          loadingTask = pdfjsLib.getDocument({ data: buf });
-        } else {
-          loadingTask = pdfjsLib.getDocument(src_attr);
-        }
+    if(this.src != src_attr) {
+      this._disposeContent();
+      const source = window._standalone
+        ? { data: await PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.loadFileBuf(src_attr, signal) }
+        : src_attr;
+      if(signal.aborted) return;
+      const loading = this._pdf_loading = pdfjsLib.getDocument(source);
+      try {
+        const pdf = await loading.promise;
+        if(signal.aborted) return;
+        this.pdf = pdf;
         this.src = src_attr;
-        this.pdf = await loadingTask.promise;
-        ;
+      } catch(error) {
+        if(this._pdf_loading === loading) this._disposeContent();
+        throw error;
       }
+    }
 
-      var page_n = parseInt(this.getAttribute('page') || '1', 10) || 1;
-      var page = await this.pdf.getPage(page_n);
+    var page_n = parseInt(this.getAttribute('page') || '1', 10) || 1;
+    var page = await this.pdf.getPage(page_n);
+    if(signal.aborted) return;
 
-      var vp0  = page.getViewport({ scale: 1 });
-      var wanted_w = presentation.toPixels(this.getAttribute('width'), 'width') || vp0.width;
-      var wanted_h = presentation.toPixels(this.getAttribute('height'), 'height') || vp0.height;
+    var vp0  = page.getViewport({ scale: 1 });
+    var wanted_w = presentation.toPixels(this.getAttribute('width'), 'width') || vp0.width;
+    var wanted_h = presentation.toPixels(this.getAttribute('height'), 'height') || vp0.height;
 
-      var scale = wanted_w ? wanted_w / vp0.width : wanted_h ? wanted_h / vp0.height : 1;
-      var vps = page.getViewport({ scale });
+    var scale = wanted_w ? wanted_w / vp0.width : wanted_h ? wanted_h / vp0.height : 1;
+    var vps = page.getViewport({ scale });
 
-      this._canvas.style.display = 'block';
-      this._canvas.width = vps.width;
-      this._canvas.height = vps.height;
+    this._canvas.style.display = 'block';
+    this._canvas.width = vps.width;
+    this._canvas.height = vps.height;
 
-      await page.render({ canvasContext: this._context, viewport: vps }).promise;
-      this._finished_loading = true;
-    } catch(err) {
-      this._render_failed = true;
-      PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.logPresentationRenderError('img-pdf:', err);
+    const render = this._pdf_render = page.render({ canvasContext: this._context, viewport: vps });
+    try {
+      await render.promise;
+    } finally {
+      if(this._pdf_render === render) this._pdf_render = undefined;
     }
   }
 }
@@ -2231,57 +2415,63 @@ class PlotJSON extends PRDC_JSLAB_PRESENTATION_ELEMENT {
   }
 
   /**
-   * Callback called when element is added to page
+   * Purges Plotly resources and retires their drawing container.
+   * @returns {void}
    */
-  connectedCallback() {
-    if(presentation._shouldRenderElementNow(this)) {
-      this._render();
+  _disposeContent() {
+    const target = this._cont;
+    const plotter = this._plotter;
+    this._cont = undefined;
+    this._plotter = undefined;
+    try {
+      if(plotter) plotter.purge(target);
+    } finally {
+      target?.remove();
     }
-    this.is_connected = true;
   }
 
-
-
-
-
   /**
-   * Renders element internals.
+   * Loads the source and draws it in the current Plotly container.
+   * @param {AbortSignal} signal Element render lifetime.
+   * @returns {Promise<void>}
    */
-  async _renderImpl() {
+  async _renderImpl(signal) {
     var src_attr = this.getAttribute('src');
-    if(!src_attr) {
+    if(!src_attr || !await presentation.ensurePlotly() || signal.aborted) {
       return;
     }
-    if(!await presentation.ensurePlotly()) {
-      return;
+    if(this.src != src_attr) {
+      let data;
+      if(window._standalone) {
+        const buf = await PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.loadFileBuf(src_attr, signal);
+        data = JSON.parse(buf);
+      } else {
+        const resp = await fetch(src_attr, { cache: 'no-store', signal });
+        data = await resp.json();
+      }
+      if(signal.aborted) return;
+      this.data = data;
+      this.src = src_attr;
     }
 
+    var w = presentation.toPixels(this.getAttribute('width'), 'width') || 0;
+    var h = presentation.toPixels(this.getAttribute('height'), 'height') || 0;
+    const layout = { ...this.data.layout };
+    if(w) layout.width = w;
+    if(h) layout.height = h;
+
+    const target = this._cont ?? (this._cont = this.appendChild(document.createElement('div')));
+    const plotter = this._plotter = Plotly;
     try {
-      if(this.src != src_attr) {
-        if(window._standalone) {
-          const buf = await PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.loadFileBuf(src_attr);
-          this.data = JSON.parse(buf);
-        } else {
-          var resp = await fetch(src_attr, { cache: 'no-store' });
-          this.data = await resp.json();
-        }
-        this.src = src_attr;
-      }
-
-      var w = presentation.toPixels(this.getAttribute('width'), 'width') || 0;
-      var h = presentation.toPixels(this.getAttribute('height'), 'height') || 0;
-      if(w) {
-        this.data.layout.width = w;
-      }
-      if(h) {
-        this.data.layout.height = h;
-      }
-
-      await Plotly.newPlot(this._cont, this.data);
-      this._finished_loading = true;
-    } catch(err) {
-      this._render_failed = true;
-      PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.logPresentationRenderError('plot-json:', err);
+      await plotter.newPlot(target, Array.isArray(this.data)
+        ? { data: this.data, layout }
+        : { ...this.data, layout });
+    } catch(error) {
+      if(!signal.aborted) this._disposeContent();
+      throw error;
+    } finally {
+      // A Plotly draw that settles after its container retired can recreate graph state.
+      if(signal.aborted && (target._fullLayout || target.data)) plotter.purge(target);
     }
   }
 }
@@ -2305,23 +2495,69 @@ class Scene3dJSON extends PRDC_JSLAB_PRESENTATION_ELEMENT {
   }
 
   /**
-   * Callback called when element is added to page
+   * Runs a renderer's animation loop only while its slide is active.
+   * @returns {void}
    */
-  connectedCallback() {
-    if(presentation._shouldRenderElementNow(this)) {
-      this._render();
-    }
-    this.is_connected = true;
+  _syncAnimation() {
+    const loop = this._scene_loop;
+    if(!loop) return;
+    const slide = this.closest('slide');
+    const active = this.isConnected && !presentation._lifetime.signal.aborted &&
+      (!slide || slide === presentation.slides[presentation.current_slide]);
+    const callback = active ? loop.callback : null;
+    if((loop.running ?? null) === callback) return;
+    const frame = (...args) => {
+      if(this._scene_loop === loop && loop.frame === frame) callback(...args);
+    };
+    loop.running = callback;
+    loop.frame = callback ? frame : null;
+    loop.set(loop.frame);
   }
 
+  /**
+   * Records scene setup callbacks so navigation can pause and resume them.
+   * @param {WebGLRenderer} renderer Renderer owned by this scene.
+   * @returns {void}
+   */
+  _configureAnimation(renderer) {
+    const loop = this._scene_loop = {
+      set: renderer.setAnimationLoop.bind(renderer),
+      callback: () => renderer.render(this.scene, this.camera)
+    };
+    renderer.setAnimationLoop = callback => {
+      if(this._scene_loop !== loop) return;
+      loop.callback = callback ?? null;
+      this._syncAnimation();
+    };
+    this._syncAnimation();
+  }
 
-
-
+  /**
+   * Stops drawing and releases the current renderer before it is replaced or detached.
+   * @returns {void}
+   */
+  _disposeContent() {
+    const renderer = this.renderer;
+    const loop = this._scene_loop;
+    this.renderer = undefined;
+    this.scene = undefined;
+    this.camera = undefined;
+    this._scene_loop = undefined;
+    if(!renderer) return;
+    try {
+      if(loop) loop.set(null);
+      else renderer.setAnimationLoop(null);
+    } finally {
+      renderer.dispose();
+    }
+  }
 
   /**
    * Renders element internals.
+   * @param {AbortSignal} signal Element render lifetime.
+   * @returns {Promise<void>}
    */
-  async _renderImpl() {
+  async _renderImpl(signal) {
     var src_attr = this.getAttribute('src');
     if(!src_attr) {
       return;
@@ -2329,20 +2565,25 @@ class Scene3dJSON extends PRDC_JSLAB_PRESENTATION_ELEMENT {
 
     try {
       if(this.src !== src_attr) {
+        let data;
         if(window._standalone) {
-          var buf  = await PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.loadFileBuf(src_attr);
-          this.data  = JSON.parse(buf);
+          var buf  = await PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.loadFileBuf(src_attr, signal);
+          data = JSON.parse(buf);
         } else {
-          var resp = await fetch(src_attr, { cache: 'no-store' });
-          this.data  = await resp.json();
+          var resp = await fetch(src_attr, { cache: 'no-store', signal });
+          data = await resp.json();
         }
+        if(signal.aborted) return;
+        this.data = data;
         this.src = src_attr;
       }
 
       var w = presentation.toPixels(this.getAttribute('width'), 'width')  || 640;
       var h = presentation.toPixels(this.getAttribute('height'), 'height') || 480;
 
-      if(!await presentation.ensureThree()) {
+      const hasThree = await presentation.ensureThree();
+      if(signal.aborted) return;
+      if(!hasThree) {
         var ph = this.querySelector('.scene-3d-error');
         if(!ph) {
           ph = document.createElement('div');
@@ -2363,14 +2604,13 @@ class Scene3dJSON extends PRDC_JSLAB_PRESENTATION_ELEMENT {
         return;
       }
 
+      this._disposeContent();
       var loader = new window.THREE.ObjectLoader();
       this.scene = loader.parse(this.data);
       this.camera = new window.THREE.PerspectiveCamera(45, w / h, 0.1, 1000);
       this.renderer = new window.THREE.WebGLRenderer({ canvas: this._canvas, alpha: true, antialias: true });
       this.renderer.setSize(w, h);
-      this.renderer.setAnimationLoop(() => {
-        this.renderer.render(this.scene, this.camera);
-      });
+      this._configureAnimation(this.renderer);
 
       var script = this.querySelector('script[type="x-scene-setup"]');
       if(script) {
@@ -2383,11 +2623,13 @@ class Scene3dJSON extends PRDC_JSLAB_PRESENTATION_ELEMENT {
         await fn(presentation);
       }
 
+      if(signal.aborted) return;
       this.renderer.render(this.scene, this.camera);
       this._finished_loading = true;
     } catch(err) {
-      this._render_failed = true;
-      PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.logPresentationRenderError('scene-3d-json:', err);
+      if(signal.aborted) return;
+      this._disposeContent();
+      throw err;
     }
   }
 }

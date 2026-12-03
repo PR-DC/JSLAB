@@ -21,6 +21,7 @@ class PRDC_JSLAB_DEV_BUILD_GIAC_WASM {
   /**
    * Compiles the pinned GeoGebra Giac sources into a lazy runtime factory.
    * Run from a shell with the Emscripten SDK activated.
+   * @returns {Promise<void>}
    */
   static async build() {
     const source = path.resolve(process.argv[2] || path.join(root, 'build', 'giac-source'));
@@ -52,34 +53,45 @@ class PRDC_JSLAB_DEV_BUILD_GIAC_WASM {
     const build = path.join(root, 'build');
     fs.mkdirSync(build, { recursive: true });
     const objects = fs.mkdtempSync(path.join(build, 'giac-objects-'));
-    const cpp = path.join(source, 'src', 'giac', 'cpp');
-    const js = path.join(source, 'src', 'giac.js');
-    const options = [
-      '-DIN_GIAC', '-DGIAC_GENERIC_CONSTANTS', '-DHAVE_CONFIG_H', '-fwasm-exceptions',
-      '-DVERSION="1.23.69823"', '-Dgammaf=tgammaf', '-Oz', '-DHAVE_UNISTD_H',
-      '-DGIAC_GGB', '-DTIMEOUT', '-DEMCC2', '-I' + path.join(source, 'src', 'giac', 'headers')
-    ];
-    const files = fs.readdirSync(cpp).filter(file => file.endsWith('.cc'));
     const output = path.join(build, 'wasm', 'giac');
-    const inputs = files.map(file => path.join(objects, file + '.o'));
-    let next = 0;
-    await Promise.all(Array.from({ length: Math.min(5, os.availableParallelism()) }, async () => {
-      while(next < files.length) {
-        const index = next++;
-        await compile([...options, '-c', path.join(cpp, files[index]), '-o', inputs[index]]);
+    try {
+      const cpp = path.join(source, 'src', 'giac', 'cpp');
+      const js = path.join(source, 'src', 'giac.js');
+      const options = [
+        '-DIN_GIAC', '-DGIAC_GENERIC_CONSTANTS', '-DHAVE_CONFIG_H', '-fwasm-exceptions',
+        '-DVERSION="1.23.69823"', '-Dgammaf=tgammaf', '-Oz', '-DHAVE_UNISTD_H',
+        '-DGIAC_GGB', '-DTIMEOUT', '-DEMCC2', '-I' + path.join(source, 'src', 'giac', 'headers')
+      ];
+      const files = fs.readdirSync(cpp).filter(file => file.endsWith('.cc'));
+      const inputs = files.map(file => path.join(objects, file + '.o'));
+      let next = 0, compile_error;
+      await Promise.all(Array.from({ length: Math.min(5, os.availableParallelism()) }, async () => {
+        while(!compile_error && next < files.length) {
+          const index = next++;
+          try {
+            await compile([...options, '-c', path.join(cpp, files[index]), '-o', inputs[index]]);
+          } catch(error) {
+            compile_error ??= error;
+          }
+        }
+      }));
+      if(compile_error) throw compile_error;
+      await compile([
+        ...inputs, path.join(js, 'prebuilt', 'libmpfr.a'), path.join(js, 'prebuilt', 'libgmp.a'),
+        '--js-library', path.join(js, 'js', 'time.js'), '-Oz', '-fwasm-exceptions',
+        '-sMODULARIZE=1', '-sEXPORT_NAME=createJslabGiac', '-sENVIRONMENT=web,worker',
+        '-sEXPORTED_FUNCTIONS=_caseval', '-sEXPORTED_RUNTIME_METHODS=cwrap',
+        '-sALLOW_MEMORY_GROWTH=1', '-sINITIAL_MEMORY=67108864',
+        '-o', path.join(objects, 'giac.js')
+      ]);
+      fs.mkdirSync(output, { recursive: true });
+      for(const file of ['giac.js', 'giac.wasm']) {
+        fs.copyFileSync(path.join(objects, file), path.join(output, file));
       }
-    }));
-    await compile([
-      ...inputs, path.join(js, 'prebuilt', 'libmpfr.a'), path.join(js, 'prebuilt', 'libgmp.a'),
-      '--js-library', path.join(js, 'js', 'time.js'), '-Oz', '-fwasm-exceptions',
-      '-sMODULARIZE=1', '-sEXPORT_NAME=createJslabGiac', '-sENVIRONMENT=web,worker',
-      '-sEXPORTED_FUNCTIONS=_caseval', '-sEXPORTED_RUNTIME_METHODS=cwrap',
-      '-sALLOW_MEMORY_GROWTH=1', '-sINITIAL_MEMORY=67108864',
-      '-o', path.join(objects, 'giac.js')
-    ]);
-    fs.mkdirSync(output, { recursive: true });
-    for(const file of ['giac.js', 'giac.wasm']) {
-      fs.copyFileSync(path.join(objects, file), path.join(output, file));
+    } finally {
+      if(path.dirname(path.resolve(objects)) === build) {
+        fs.rmSync(objects, { recursive: true, force: true, maxRetries: 3 });
+      }
     }
     console.log('Built Giac WebAssembly in ' + output);
   }

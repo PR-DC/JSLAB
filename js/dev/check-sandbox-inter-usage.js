@@ -16,6 +16,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_INTER_USAGE_HELPER {
 
   /**
    * Returns default protected modules.
+   * @returns {*}
    */
   static getDefaultProtectedModules() {
     const cfg = new PRDC_APP_CONFIG();
@@ -43,6 +44,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_INTER_USAGE_HELPER {
   /**
    * Parses args.
    * @param {*} argv Argv.
+   * @returns {*}
    */
   static parseArgs(argv) {
     const opts = {
@@ -101,6 +103,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_INTER_USAGE_HELPER {
 
   /**
    * Prints help.
+   * @returns {void}
    */
   static printHelp() {
     console.log("Sandbox jsl.inter usage checker");
@@ -119,6 +122,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_INTER_USAGE_HELPER {
   /**
    * Normalizes path.
    * @param {*} filePath File path.
+   * @returns {*}
    */
   static normalizePath(filePath) {
     return filePath.split(path.sep).join("/");
@@ -128,6 +132,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_INTER_USAGE_HELPER {
   /**
    * Parses file code.
    * @param {string} code Code.
+   * @returns {*}
    */
   static parseFileCode(code) {
     return parser.parse(code, {
@@ -154,6 +159,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_INTER_USAGE_HELPER {
   /**
    * Returns member property name.
    * @param {*} node Node.
+   * @returns {*}
    */
   static getMemberPropertyName(node) {
     if(!node) {
@@ -182,6 +188,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_INTER_USAGE_HELPER {
   /**
    * Checks whether jsl member.
    * @param {*} node Node.
+   * @returns {boolean}
    */
   static isJslMember(node) {
     if(!node) {
@@ -197,6 +204,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_INTER_USAGE_HELPER {
    * Handles analyze file.
    * @param {*} filePath File path.
    * @param {*} opts Opts.
+   * @returns {Object}
    */
   static analyzeFile(filePath, opts) {
     const code = fs.readFileSync(filePath, "utf8");
@@ -278,6 +286,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_INTER_USAGE_HELPER {
   /**
    * Handles summarize.
    * @param {*} findings Findings.
+   * @returns {Object}
    */
   static summarize(findings) {
     const byModule = new Map();
@@ -298,6 +307,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_INTER_USAGE_HELPER {
    * Prints text report.
    * @param {*} report Report.
    * @param {*} opts Opts.
+   * @returns {void}
    */
   static printTextReport(report, opts) {
     console.log(`Scanned files: ${report.filesScanned}`);
@@ -343,6 +353,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_INTER_USAGE_HELPER {
 
   /**
    * Runs the module entry point.
+   * @returns {void}
    */
   static main() {
     const opts = PRDC_JSLAB_DEV_CHECK_SANDBOX_INTER_USAGE_HELPER.parseArgs(process.argv.slice(2));

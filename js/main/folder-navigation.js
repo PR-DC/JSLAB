@@ -43,6 +43,7 @@ class PRDC_JSLAB_FOLDER_NAVIGATION {
       this.setSelectionRange(0, this.value.length);
     });
     $('#folder-navigation-container .open-folder').click(function() {
+      if(obj.win._closing) return;
       let options = {
         title: language.currentString(148),
         defaultPath: obj.current_path,
@@ -50,11 +51,11 @@ class PRDC_JSLAB_FOLDER_NAVIGATION {
         properties: ['openDirectory']
       };
       host.invoke('dialog', 'showOpenDialog', options).then(function(result) {
-        if(!result.canceled) {
+        if(!obj.win._closing && !result.canceled) {
           obj.setPath(result.filePaths[0]);
         }
       }).catch(function(err) {
-        obj.win.command_window.errorInternal(err);
+        if(!obj.win._closing) obj.win.command_window.errorInternal(err);
       });
     });
     $('#folder-navigation-container .up-folder').click(function() {
@@ -119,6 +120,7 @@ class PRDC_JSLAB_FOLDER_NAVIGATION {
   /**
    * Processes the input from the address line, navigating to the specified path if it is different from the current path.
    * @param {HTMLElement} e The HTML input element containing the path.
+   * @returns {void}
    */
   onPathInput(e) {
     const { pathEqual } = this.win.platform;
@@ -135,6 +137,7 @@ class PRDC_JSLAB_FOLDER_NAVIGATION {
    * @param {string} new_path The new path to set as the current directory.
    * @param {number} [i=undefined] Optional index for navigation through the path history.
    * @param {boolean} [inform_sandbox=true] Whether to inform the sandbox process of the path change.
+   * @returns {void}
    */
   setPath(new_path, i = undefined, inform_sandbox = true) {
     const { pathEqual, host } = this.win.platform;
@@ -183,6 +186,7 @@ class PRDC_JSLAB_FOLDER_NAVIGATION {
    * Saves the current path to the list of saved paths for quick access.
    * @param {string} new_path The path to save.
    * @param {boolean} [inform_sandbox=true] Whether to inform the sandbox process of the update.
+   * @returns {void}
    */
   savePath(new_path, inform_sandbox = true) {
     const { host } = this.win.platform;
@@ -200,6 +204,7 @@ class PRDC_JSLAB_FOLDER_NAVIGATION {
    * Removes a path from the list of saved paths.
    * @param {string} saved_path The path to remove.
    * @param {boolean} [inform_sandbox=true] Whether to inform the sandbox process of the update.
+   * @returns {void}
    */
   removePath(saved_path, inform_sandbox = true) {
     const { host } = this.win.platform;
@@ -215,6 +220,7 @@ class PRDC_JSLAB_FOLDER_NAVIGATION {
 
   /**
    * Toggles the current path between being saved and not saved, updating the UI and stored paths accordingly.
+   * @returns {void}
    */
   toggleSavePath() {
     var i = this.saved_paths.indexOf(this.current_path);
@@ -230,6 +236,7 @@ class PRDC_JSLAB_FOLDER_NAVIGATION {
 
   /**
    * Updates the UI to display the current path in the address line and navigation breadcrumbs.
+   * @returns {void}
    */
   showCurrentPath() {
     const { path } = this.win.platform;
@@ -273,6 +280,7 @@ class PRDC_JSLAB_FOLDER_NAVIGATION {
 
   /**
    * Updates the list of saved paths in the UI, allowing users to quickly navigate to frequently accessed directories.
+   * @returns {void}
    */
   updatePathsList() {
     const { pathEqual } = this.win.platform;
@@ -315,6 +323,7 @@ class PRDC_JSLAB_FOLDER_NAVIGATION {
 
   /**
    * Handles UI and state updates when a script directory is unknown, prompting the user for action.
+   * @returns {boolean}
    */
   unknownScriptDir() {
     const { path } = this.win.platform;

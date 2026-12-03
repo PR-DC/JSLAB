@@ -14,6 +14,7 @@ const { PRDC_JSLAB_TESTS } = require('../other-shared/tester');
  * Runs main and Editor entry points against the same isolated host contracts.
  */
 class PRDC_JSLAB_RENDERER_ENTRY_TEST_FIXTURE {
+
   /**
    * Runs one renderer entry without native windows or persistent settings.
    * @param {string} feature Window feature name.
@@ -29,9 +30,16 @@ class PRDC_JSLAB_RENDERER_ENTRY_TEST_FIXTURE {
       ready: callback => callback(), $: () => ({ ready: callback => callback() }),
       require: module_path => {
         if(module_path === '../js/backend-electron/renderer') {
-          return { PRDC_JSLAB_ELECTRON_RENDERER_ADAPTER: class {
+          return { PRDC_JSLAB_ELECTRON_RENDERER_ADAPTER:
+
+            /**
+             * Mocks the native renderer adapter shared by the main and Editor entry points.
+             */
+            class {
+
             /**
              * Captures the language initialization requested by the entry point.
+             * @returns {Object}
              */
             createLanguage() {
               records.language_ctor++;
@@ -52,7 +60,13 @@ class PRDC_JSLAB_RENDERER_ENTRY_TEST_FIXTURE {
           return {};
         }
         if(module_path === '../lib/PRDC_APP_LOGGER/PRDC_APP_LOGGER') {
-          return { PRDC_APP_LOGGER: class {
+          return { PRDC_APP_LOGGER:
+
+            /**
+             * Captures logger setup during renderer startup without writing external logs.
+             */
+            class {
+
             /**
              * Captures the renderer log destination.
              * @param {string} filename Log destination.
@@ -63,15 +77,23 @@ class PRDC_JSLAB_RENDERER_ENTRY_TEST_FIXTURE {
           } };
         }
         if(module_path === '../js/main/main' || module_path === '../js/editor/win-editor') {
-          return { [feature === 'main' ? 'PRDC_JSLAB_MAIN' : 'PRDC_JSLAB_WIN_EDITOR']: class {
+          return { [feature === 'main' ? 'PRDC_JSLAB_MAIN' : 'PRDC_JSLAB_WIN_EDITOR']:
+
+            /**
+             * Records how each feature controller is constructed by its renderer entry.
+             */
+            class {
+
             /**
              * Captures construction of the common window controller.
              */
             constructor() {
               records.win_ctor++;
             }
+
             /**
              * Captures document readiness notification.
+             * @returns {void}
              */
             onReady() {
               records.on_ready++;
@@ -79,7 +101,13 @@ class PRDC_JSLAB_RENDERER_ENTRY_TEST_FIXTURE {
           } };
         }
         if(module_path === '../js/other-shared/tester.js') {
-          return { PRDC_JSLAB_TESTER: class {
+          return { PRDC_JSLAB_TESTER:
+
+            /**
+             * Captures test execution requests during renderer startup.
+             */
+            class {
+
             /**
              * Captures the selected module test folder.
              * @param {string} folder Test folder.
@@ -88,6 +116,7 @@ class PRDC_JSLAB_RENDERER_ENTRY_TEST_FIXTURE {
               records.tester_ctor_arg = folder;
               records.tester_ctor_args.push(folder);
             }
+
             /**
              * Returns a completed module test run.
              * @returns {Promise<Object>} Test summary.

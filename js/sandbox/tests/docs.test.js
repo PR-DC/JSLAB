@@ -12,6 +12,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER {
 
   /**
    * Creates docs harness.
+   * @returns {Object}
    */
   static createDocsHarness() {
     var errors = [];
@@ -75,6 +76,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER {
     };
 
     var docs = new PRDC_JSLAB_LIB_DOCS(jsl);
+    jsl.inter.gui = new (require('../gui').PRDC_JSLAB_LIB_GUI)(jsl);
     return {
       docs,
       errors,
@@ -120,6 +122,46 @@ tests.add('documentationSearch filters by query text', function(assert) {
   assert.ok(out.hasOwnProperty('pathJoin'));
 }, { tags: ['unit', 'docs'] });
 
+tests.add('Unknown documentation libraries use the usual error path and lookups leave the index intact', async function(assert) {
+  const { docs, errors } = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
+  const original = docs.helpToJSON();
+  docs.help('path.pathJoin');
+  docs.helpSearch('display');
+  assert.equal(docs.helpToJSON(), original);
+  assert.equal(docs.help('unknown.fn'), undefined);
+  docs.source('unknown.fn');
+  await docs.docGraph('unknown.fn');
+  assert.equal(errors.length, 3);
+});
+
+tests.add('Documentation graph and source lookup use current method locations even when the index is stale', async function(assert) {
+  const { docs, jsl, editor_calls } = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
+  const parser = require('@babel/parser');
+  let parses = 0;
+  jsl.inter.env.babel_parser = { parse(source, options) { parses++; return parser.parse(source, options); } };
+  jsl.inter.env.recast = require('recast');
+  jsl.inter.env.readFileSync = () => 'class Commands {\n\n  async disp() { await this.helper(); }\n}';
+  let graph;
+  jsl.inter.windows = { showMermaidGraph: async value => {
+    graph = value;
+    return { document: { custom_style: { textContent: '' }, addEventListener() {} } };
+  } };
+  docs.source('disp');
+  assert.equal(editor_calls[0][1], 3);
+  await docs.docGraph('disp');
+  assert.ok(graph.includes('root --> id1["helper"]'));
+  assert.equal(parses, 1);
+  jsl.inter.env.readFileSync = () => '\nclass Commands {\n\n  async disp() { await this.updated(); }\n}';
+  await docs.docGraph('disp');
+  assert.ok(graph.includes('root --> id1["updated"]'));
+  docs.source('disp');
+  assert.equal(editor_calls[1][1], 4);
+  assert.equal(parses, 2);
+  jsl.inter.env.readFileSync = () => false;
+  await docs.docGraph('disp');
+  assert.equal(graph, 'graph TD\n  root["disp"]');
+});
+
 tests.add('source opens editor for known symbol and errors on missing symbol', function(assert) {
   var harness = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
 
@@ -134,6 +176,44 @@ tests.add('source opens editor for known symbol and errors on missing symbol', f
   harness.docs.source('missing_fn_name');
   assert.equal(harness.errors.length, 1);
   assert.ok(harness.errors[0].includes('@source:'));
+}, { tags: ['unit', 'docs'] });
+
+tests.add('documentation graph skips styling and click registration after the window closes', async function(assert) {
+  const { docs, jsl } = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
+  jsl.inter.env.readFileSync = () => false;
+  let open_window;
+  jsl.inter.windows = { showMermaidGraph: () => new Promise(resolve => { open_window = resolve; }) };
+  const context = { closed: false, get document() {
+    assert.fail('Documentation graph accessed a closed window');
+  } };
+
+  const opening = docs.docGraph('disp');
+  open_window(context);
+  context.closed = true;
+  await opening;
+}, { tags: ['unit', 'docs'] });
+
+tests.add('workspace cleanup removes documentation graph navigation', async function(assert) {
+  const { docs, jsl } = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
+  const rendered = [];
+  let listener, cleanup;
+  jsl.inter.env.readFileSync = () => false;
+  jsl.addForCleanup = (_target, release) => { cleanup = release; };
+  const document = {
+    custom_style: { textContent: '' },
+    addEventListener(_type, callback) { listener = callback; },
+    removeEventListener(_type, callback) { if(listener === callback) listener = undefined; }
+  };
+  jsl.inter.windows = { showMermaidGraph: async () => ({ document, showGraph: graph => rendered.push(graph) }) };
+  await docs.docGraph('disp');
+  const click = { target: { closest: () => ({ querySelector: () => ({ textContent: 'path.pathJoin' }) }) } };
+  const retired = listener;
+  listener(click);
+  assert.equal(rendered.length, 1);
+  cleanup?.();
+  assert.equal(typeof listener, 'undefined');
+  retired(click);
+  assert.equal(rendered.length, 1);
 }, { tags: ['unit', 'docs'] });
 
 tests.add('lookfor returns sorted display lines and updates output flags', function(assert) {

@@ -32,10 +32,12 @@ const { PRDC_JSLAB_SYMBOLIC_MATH } = require('./sym-math');
 const { folder: giac_folder } = require('../../config/giac.json');
 
 const { TraceMap, originalPositionFor } = require('@jridgewell/trace-mapping');
+
 /**
  * Class for web source map.
  */
 class PRDC_JSLAB_WEB_SOURCE_MAP {
+
   /**
    * Initializes the web source map instance.
    * @param {*} map Map.
@@ -43,15 +45,19 @@ class PRDC_JSLAB_WEB_SOURCE_MAP {
   constructor(map) {
     this.map = new TraceMap(map);
   }
+
   /**
    * Maps a generated source location to the original source.
    * @param {*} position Position.
+   * @returns {*}
    */
   originalPositionFor(position) {
     return originalPositionFor(this.map, position);
   }
+
   /**
    * Releases resources owned by the instance.
+   * @returns {void}
    */
   destroy() {}
 
@@ -109,17 +115,21 @@ class PRDC_JSLAB_ENV {
       getUserMedia: constraints => media.getUserMedia(constraints)
     } } : globalThis.navigator;
     if(media) {
-      this.onGamepadConnection = callback => this._bindUIEvent(globalThis.window, 'gamepadconnected', callback);
+      this._getGamepad = id => JSON.parse(this.bridge.getGamepad(id));
+      this.onGamepadEvent = (type, callback) => this._bindUIEvent(globalThis.window, type, callback);
+      this.onGamepadConnection = callback => this.onGamepadEvent('gamepadconnected', callback);
       this.createAudioContext = () => media.createAudioContext();
-      this.drawAudioWaveform = (analyser, context, width, height) => media.drawWaveform(analyser, context, width, height);
-      this.createVideoReader = async track => {
-        const reader = await media.openVideoReader(track);
-        return { read: () => this.jsl.inter.execution.web_ui.request({ kind: 'media-frame', reader }, false),
+      this.drawAudioWaveform = (analyser, context, width, height, stream) => media.drawWaveform(analyser, context, width, height, stream);
+      this.createVideoReader = track => {
+        const { id: reader, ready } = media.openVideoReader(track);
+        return { ready, read: () => this.jsl.inter.execution.web_ui.request({ kind: 'media-frame', reader }, false),
           cancel: () => media.closeVideoReader(reader), releaseLock: () => media.closeVideoReader(reader) };
       };
       this.isRecordingTypeSupported = type => media.isRecordingTypeSupported(type);
       this.createMediaRecorder = (stream, options) => media.createRecorder(stream, options);
+      this.startMediaRecorder = (recorder, timeslice) => media.startRecorder(recorder.jslab_recording_id, timeslice);
       this.stopMediaRecorder = recorder => media.stopRecorder(recorder.jslab_recording_id);
+      this.discardMediaRecording = recorder => media.discardRecording(recorder.jslab_recording_id);
       this.saveMediaRecording = (recorder, target, options) => media.saveRecording(recorder.jslab_recording_id, target, options);
     }
     this.web = Object.freeze(Object.assign({}, this.runtime_info));
@@ -163,42 +173,23 @@ class PRDC_JSLAB_ENV {
       ? new SpeechSynthesisUtterance()
       : { text: '' };
 
-    if(typeof this.context.requestAnimationFrame != 'function') {
+    const schedule = this.context.setTimeout.bind(this.context);
+    const cancel = this.context.clearTimeout.bind(this.context);
+    if(this.is_worker || typeof this.context.requestAnimationFrame !== 'function') {
       this.context.requestAnimationFrame = function(callback) {
-        return setTimeout(function() {
-          callback(Date.now());
-        }, 16);
+        return schedule(() => callback(performance.now()), 16);
       };
+      this.context.cancelAnimationFrame = cancel;
     }
-    if(typeof this.context.cancelAnimationFrame != 'function') {
-      this.context.cancelAnimationFrame = function(id) {
-        clearTimeout(id);
-      };
-    }
-    if(typeof this.context.requestIdleCallback != 'function') {
+    if(this.is_worker || typeof this.context.requestIdleCallback !== 'function') {
+      const budget = this.is_worker ? 5 : 0;
       this.context.requestIdleCallback = function(callback) {
-        return setTimeout(function() {
-          callback({
-            didTimeout: false,
-            timeRemaining: function() {
-              return 0;
-            }
-          });
-        }, 1);
+        return schedule(() => callback({ didTimeout: false, timeRemaining: () => budget }), 1);
       };
+      this.context.cancelIdleCallback = cancel;
     }
-    if(typeof this.context.cancelIdleCallback != 'function') {
-      this.context.cancelIdleCallback = function(id) {
-        clearTimeout(id);
-      };
-    }
-
-    this.setImmediate = function(callback) {
-      return setTimeout(callback, 0);
-    };
-    this.clearImmediate = function(id) {
-      clearTimeout(id);
-    };
+    this.setImmediate = (callback, ...args) => schedule(callback, 0, ...args);
+    this.clearImmediate = cancel;
   }
 
   /**
@@ -213,6 +204,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Opens Assistant when the browser host provides a secure server integration.
+   * @returns {*}
    */
   assistant() {
     if(this.bridge && typeof this.bridge.openAssistant == 'function') {
@@ -223,6 +215,9 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Opens Simulate when the browser host provides an integration.
+   * @param {*} filepath
+   * @param {Object} options Options for the operation.
+   * @returns {Promise<*>}
    */
   async simulate(filepath, options) {
     if(this.bridge && typeof this.bridge.openSimulate == 'function') {
@@ -255,11 +250,12 @@ class PRDC_JSLAB_ENV {
   /**
    * Resolves a model expression without beginning a second user execution.
    * @param {string} expression Workspace expression.
+   * @param {string} [request_id] Script operation that requested the expression.
    * @returns {Promise<Object>} Safe value or structured expression error.
    */
-  _resolveSimulateValue(expression) {
+  _resolveSimulateValue(expression, request_id) {
     return PRDC_JSLAB_SANDBOX_SIMULATE._resolveWorkspaceValue(this.jsl, expression,
-      async () => (await this._getSimulateValues()).safeWorkspaceValue);
+      async () => (await this._getSimulateValues()).safeWorkspaceValue, request_id);
   }
 
   /**
@@ -268,20 +264,26 @@ class PRDC_JSLAB_ENV {
    * @param {Array} time Simulation times.
    * @param {Object} variables Referenced simulation series.
    * @param {Object} [resources={}] Referenced CAD and material bytes.
+   * @param {AbortSignal} [signal] Cancels an abandoned animation setup.
    * @returns {Promise<Object>} Native scene instance.
    */
-  async _createSimulateScene(xml, time, variables, resources = {}) {
+  async _createSimulateScene(xml, time, variables, resources = {}, signal) {
     const module = await import(new URL('scene.js', PRDC_JSLAB_SIMULATE_ASSETS.getCodeRoot()).href);
+    signal?.throwIfAborted();
     // The sandbox workspace removes browser globals, including caches.
     // Keep persistence in the owning application rather than exposing it as a
     // workspace variable or downloading the same scene core in another worker.
     var owner = globalThis.parent && globalThis.parent.__JSLAB_WEB_BRIDGE__ ? globalThis.parent : globalThis;
     return module.PRDC_OMJSL_SCENE.create(xml, time, variables, resources,
-      { cacheStorage: owner.caches });
+      { cacheStorage: owner.caches, signal });
   }
 
   /**
    * Keeps component-owned window controls available after workspace interruption.
+   * @param {*} target
+   * @param {*} type
+   * @param {Function} callback
+   * @param {Object} options Options for the operation.
    * @returns {Function|undefined} Listener disposal callback when using the worker bridge.
    */
   _bindUIEvent(target, type, callback, options) {
@@ -301,6 +303,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Publishes a complete simulation result as one lossless workspace value.
+   * @param {...*} args
+   * @returns {*}
    */
   _publishSimulateResult(...args) {
     return this._getSimulate()._publishSimulateResult(...args);
@@ -308,6 +312,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Extracts moving MultiBody frame coordinates from the last simulation.
+   * @param {...*} args
+   * @returns {*}
    */
   _simulateAnimationData(...args) {
     return this._getSimulate()._simulateAnimationData(...args);
@@ -315,6 +321,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Copies only serializable numeric fields from Plotly's managed camera object.
+   * @param {...*} args
+   * @returns {*}
    */
   _simulateCameraSnapshot(...args) {
     return this._getSimulate()._simulateCameraSnapshot(...args);
@@ -322,6 +330,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Calculates a bounded orthographic scene scale for wheel zoom.
+   * @param {...*} args
+   * @returns {*}
    */
   _simulateZoomScale(...args) {
     return this._getSimulate()._simulateZoomScale(...args);
@@ -329,6 +339,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Opens a shared JSLAB 3D mechanism figure with a time slider.
+   * @param {...*} args
+   * @returns {*}
    */
   _openSimulateAnimation(...args) {
     return this._getSimulate()._openSimulateAnimation(...args);
@@ -336,6 +348,9 @@ class PRDC_JSLAB_ENV {
 
   /**
    * System terminals are available only in the desktop application.
+   * @param {*} action
+   * @param {*} data
+   * @returns {boolean}
    */
   terminal(action, data) {
     return false;
@@ -346,6 +361,7 @@ class PRDC_JSLAB_ENV {
    * @param {*} id Id.
    * @param {*} type Type.
    * @param {Function} callback Callback.
+   * @returns {boolean}
    */
   terminalOn(id, type, callback) {
     return false;
@@ -356,6 +372,7 @@ class PRDC_JSLAB_ENV {
    * @param {*} id Id.
    * @param {*} type Type.
    * @param {Function} callback Callback.
+   * @returns {boolean}
    */
   terminalOff(id, type, callback) {
     return false;
@@ -384,6 +401,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Resolves the application URL when running in a sandbox frame or worker.
+   * @returns {*}
    */
   _getAppLocation() {
     var app_location;
@@ -401,6 +419,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Initializes Giac from the web distribution on first use.
+   * @returns {Promise<*>}
    */
   async _loadGiac() {
     const folder = new URL('lib/' + giac_folder + '/', this._getAppLocation());
@@ -464,6 +483,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Handles disp.
    * @param {...*} args
+   * @returns {void}
    */
   disp(...args) {
     if(this.jsl && typeof this.jsl.emitRuntimeMessage == 'function') {
@@ -477,14 +497,17 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Writes text through the browser or worker UI clipboard bridge.
+   * @param {string} text
+   * @returns {Promise<*>}
    */
   async copyText(text) {
     var value = String(text);
     if(this.jsl.inter.execution?.web_ui) {
       return this.jsl.inter.execution.web_ui.request({ kind: 'clipboard-write', text: value });
     }
-    if(globalThis.navigator?.clipboard?.writeText) {
-      await globalThis.navigator.clipboard.writeText(value);
+    const clipboard = this.navigator?.clipboard;
+    if(clipboard?.writeText) {
+      await clipboard.writeText(value);
       return true;
     }
     throw new Error('Clipboard is not available in this context.');
@@ -493,6 +516,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Handles warn.
    * @param {...*} args
+   * @returns {void}
    */
   warn(...args) {
     if(this.jsl && typeof this.jsl.emitRuntimeMessage == 'function') {
@@ -503,6 +527,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Handles disp monospaced.
    * @param {string} text Text.
+   * @returns {void}
    */
   dispMonospaced(text) {
     if(this.jsl && typeof this.jsl.emitRuntimeMessage == 'function') {
@@ -513,6 +538,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Handles disp latex.
    * @param {string} text Text.
+   * @returns {void}
    */
   dispLatex(text) {
     if(this.jsl && typeof this.jsl.emitRuntimeMessage == 'function') {
@@ -522,8 +548,10 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Handles clc.
+   * @returns {void}
    */
   clc() {
+    this.jsl?.inter?.format?._clearConsoleObjects();
     if(this.jsl && typeof this.jsl.emitRuntimeMessage == 'function') {
       this.jsl.emitRuntimeMessage('', 'clear');
     }
@@ -531,6 +559,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Handles beep.
+   * @returns {boolean}
    */
   beep() {
     var context;
@@ -564,6 +593,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Handles show ans.
    * @param {string} text
+   * @returns {void}
    */
   showAns(text) {
     if(this.jsl && typeof this.jsl.emitRuntimeMessage == 'function') {
@@ -573,6 +603,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Sets workspace.
+   * @returns {void}
    */
   setWorkspace() {
     if(this.jsl && typeof this.jsl.onWorkspaceUpdated == 'function') {
@@ -583,6 +614,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Sets stats.
    * @param {*} stats Stats.
+   * @returns {void}
    */
   setStats(stats) {
     if(this.jsl && typeof this.jsl.onStatsUpdated == 'function') {
@@ -594,6 +626,7 @@ class PRDC_JSLAB_ENV {
    * Sets status.
    * @param {*} state State.
    * @param {*} txt Txt.
+   * @returns {void}
    */
   setStatus(state, txt) {
     if(this.jsl && typeof this.jsl.onStatusUpdated == 'function') {
@@ -603,19 +636,25 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Handles code evaluating.
+   * @returns {void}
    */
   codeEvaluating() {}
+
   /**
    * Handles code evaluated.
+   * @returns {void}
    */
   codeEvaluated() {}
+
   /**
    * Stops subprocesses.
+   * @returns {void}
    */
   stopSubprocesses() {}
 
   /**
    * Handles interrupt execution.
+   * @returns {void}
    */
   interruptExecution() {
     if(this.jsl.inter.execution.debugger_runtime) {
@@ -627,6 +666,9 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Applies debugger configuration from numerical worker scripts.
+   * @param {string} method
+   * @param {Object} [args]
+   * @returns {Object}
    */
   debugCommand(method, args = {}) {
     const debugger_runtime = this.jsl.inter.execution.debugger_runtime;
@@ -655,6 +697,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Adds path sep.
    * @param {*} path_in Path in.
+   * @returns {*}
    */
   addPathSep(path_in) {
     var out = String(path_in || '');
@@ -663,6 +706,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Requests a restart of the browser sandbox worker.
+   * @returns {void}
    */
   resetSandbox() {
     this._requestReset('sandbox');
@@ -670,6 +714,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Requests a reload of the browser application.
+   * @returns {void}
    */
   resetApp() {
     this._requestReset('app');
@@ -678,6 +723,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Routes a reset command to the browser host.
    * @param {string} action Requested reset scope.
+   * @returns {void}
    */
   _requestReset(action) {
     if(this.is_worker) {
@@ -690,6 +736,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Handles path is absolute.
    * @param {*} path_in Path in.
+   * @returns {*}
    */
   pathIsAbsolute(path_in) {
     return String(path_in || '').startsWith('/');
@@ -698,6 +745,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Handles path normalize.
    * @param {*} path_in Path in.
+   * @returns {*}
    */
   pathNormalize(path_in) {
     var path_value = String(path_in || '').replace(/\\/g, '/').replace(/\/+/g, '/');
@@ -723,6 +771,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Handles path join.
+   * @returns {*}
    */
   pathJoin() {
     return this.pathNormalize([].slice.call(arguments).join('/'));
@@ -730,6 +779,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Handles path sep.
+   * @returns {string}
    */
   pathSep() {
     return '/';
@@ -738,6 +788,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Handles path dir name.
    * @param {*} path_in Path in.
+   * @returns {*}
    */
   pathDirName(path_in) {
     var normalized = this.pathNormalize(path_in);
@@ -775,6 +826,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Handles path resolve.
    * @param {*} path_in Path in.
+   * @returns {*}
    */
   pathResolve(path_in) {
     var path_value = String(path_in || '');
@@ -794,6 +846,7 @@ class PRDC_JSLAB_ENV {
    * Handles path relative.
    * @param {*} from_path From path.
    * @param {*} to_path To path.
+   * @returns {*}
    */
   pathRelative(from_path, to_path) {
     return PRDC_JSLAB_WEB_NODE_PATH.relative(this.pathResolve(from_path), this.pathResolve(to_path));
@@ -802,6 +855,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Saves a directory in the application search paths.
    * @param {string} path Directory to save.
+   * @returns {void}
    */
   savePath(path) {
     const saved_paths = this.bridge?.updateWorkspaceSearchPath?.('add', this.pathResolve(path));
@@ -811,6 +865,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Removes a directory from the application search paths.
    * @param {string} path Directory to remove.
+   * @returns {void}
    */
   removePath(path) {
     const saved_paths = this.bridge?.updateWorkspaceSearchPath?.('remove', this.pathResolve(path));
@@ -821,6 +876,7 @@ class PRDC_JSLAB_ENV {
    * Sends diary control to the common Command Window.
    * @param {string} action Diary mode.
    * @param {string} [file_path] Workspace transcript path.
+   * @returns {void}
    */
   diary(action, file_path) {
     this.bridge?.sendMainWindow?.('diary', { action, file_path });
@@ -828,6 +884,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Clears storage.
+   * @returns {*}
    */
   clearStorage() {
     if(this.bridge && typeof this.bridge.clearWorkspaceStorage == 'function') {
@@ -843,6 +900,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Checks directory.
    * @param {*} path_in Path in.
+   * @returns {*}
    */
   checkDirectory(path_in) {
     var normalized = this.pathNormalize(this.pathResolve(path_in));
@@ -878,6 +936,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Handles cd.
    * @param {*} new_path New path.
+   * @returns {boolean}
    */
   cd(new_path) {
     if(this.jsl && typeof this.jsl.setPath == 'function') {
@@ -890,18 +949,16 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
-   * Provides the bundled examples in the workspace and optionally navigates to them.
-   * @param {boolean} show Whether to show the examples in the file browser.
+   * Provides the bundled examples in the workspace.
    * @returns {Promise<string>} Virtual examples path.
    */
-  async prepareExamples(show) {
-    const folder = await this.bridge.prepareExamples(show);
-    if(show) this.cd(folder);
-    return folder;
+  prepareExamples() {
+    return this.bridge.prepareExamples();
   }
 
   /**
    * Handles editor.
+   * @returns {*}
    */
   editor() {
     if(this.bridge && typeof this.bridge.openEditorFile == 'function') {
@@ -934,6 +991,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Handles info.
+   * @returns {*}
    */
   info() {
     if(this.bridge && typeof this.bridge.openMainDialog == 'function') {
@@ -945,6 +1003,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Handles settings.
+   * @returns {*}
    */
   settings() {
     if(this.bridge && typeof this.bridge.openMainDialog == 'function') {
@@ -956,6 +1015,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Handles cmd help.
+   * @returns {*}
    */
   cmd_help() {
     if(this.bridge && typeof this.bridge.openMainDialog == 'function') {
@@ -968,6 +1028,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Shows inspector.
    * @param {*} model Model.
+   * @returns {*}
    */
   showInspector(model) {
     if(this.bridge && typeof this.bridge.showInspector == 'function') {
@@ -979,6 +1040,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Opens sandbox dev tools.
+   * @returns {*}
    */
   openSandboxDevTools() {
     return this.reportUnavailable('Sandbox DevTools');
@@ -988,6 +1050,7 @@ class PRDC_JSLAB_ENV {
    * Handles error.
    * @param {Object} message Message.
    * @param {*} [throw_flag] Throw flag.
+   * @returns {(void|boolean)}
    */
   error(message, throw_flag = true) {
     if(!this._formatting_error && this.jsl?.inter?.execution?.current) {
@@ -1010,6 +1073,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Displays an internal error message.
    * @param {Object} message Message.
+   * @returns {void}
    */
   errorInternal(message) {
     if(this.jsl && typeof this.jsl.emitRuntimeMessage == 'function') {
@@ -1019,6 +1083,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Reads file sync.
+   * @returns {*}
    */
   readFileSync() {
     var file_path = this.pathNormalize(this.pathResolve(arguments[0]));
@@ -1050,6 +1115,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Copies file sync.
+   * @returns {*}
    */
   copyFileSync() {
     if(this._isAppAssetPath(this.pathNormalize(arguments[0]))) {
@@ -1058,13 +1124,28 @@ class PRDC_JSLAB_ENV {
     }
 
     if(this.bridge && typeof this.bridge.copyWorkspaceFileSync == 'function') {
-      return this.bridge.copyWorkspaceFileSync(arguments[0], arguments[1]);
+      return Boolean(this.bridge.copyWorkspaceFileSync(this.pathResolve(arguments[0]), this.pathResolve(arguments[1])));
     }
     return this.reportUnavailable('Direct filesystem copies');
     }
 
   /**
+   * Moves a browser workspace file through the host file service.
+   * @param {string} source Source workspace path.
+   * @param {string} destination Destination workspace path.
+   * @returns {boolean|undefined} Move result, or undefined when the shared fallback is needed.
+   */
+  moveFileSync(source, destination) {
+    source = this.pathResolve(source);
+    destination = this.pathResolve(destination);
+    if(this._isWorkspacePath(source) && this._isWorkspacePath(destination)) {
+      return this.bridge?.moveWorkspaceFileSync?.(source, destination);
+    }
+  }
+
+  /**
    * Writes file sync.
+   * @returns {*}
    */
   writeFileSync() {
     var file_path = this.pathNormalize(this.pathResolve(arguments[0]));
@@ -1076,8 +1157,8 @@ class PRDC_JSLAB_ENV {
         } else {
           this.bridge.writeWorkspaceBytesSync(file_path, data);
         }
-        if(this.jsl && typeof this.jsl.onWorkspaceUpdated == 'function') {
-          this.jsl.onWorkspaceUpdated();
+        if(this.jsl.ready && !this.jsl.no_stats) {
+          this.jsl._scheduleActivityWorkspaceRefresh();
         }
         return true;
       } catch(err) {
@@ -1098,15 +1179,17 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Handles rm sync.
+   * @returns {boolean}
    */
   rmSync() {
+    if(typeof arguments[0] !== 'string' || !arguments[0].trim()) return false;
     var file_path = this.pathNormalize(this.pathResolve(arguments[0]));
     if(this._isWorkspacePath(file_path) && this.bridge &&
         typeof this.bridge.removeWorkspacePathSync == 'function') {
       try {
         this.bridge.removeWorkspacePathSync(file_path);
-        if(this.jsl && typeof this.jsl.onWorkspaceUpdated == 'function') {
-          this.jsl.onWorkspaceUpdated();
+        if(this.jsl.ready && !this.jsl.no_stats) {
+          this.jsl._scheduleActivityWorkspaceRefresh();
         }
         return true;
       } catch(err) {
@@ -1118,6 +1201,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Reads dir.
+   * @returns {*}
    */
   readDir() {
     var dir_path = this.pathNormalize(this.pathResolve(arguments[0]));
@@ -1130,6 +1214,30 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
+   * Gets cached browser workspace metadata for one file or directory.
+   * @param {string} path Workspace path.
+   * @returns {Object|undefined} Path metadata, if available.
+   */
+  _lstatPath(path) {
+    const file_path = this.pathResolve(path);
+    if(!this._isWorkspacePath(file_path)) return;
+    const metadata = this.bridge?.getWorkspacePathMetadataSync?.(file_path, false);
+    if(metadata) return JSON.parse(String(metadata));
+  }
+
+  /**
+   * Gets all immediate child metadata in one browser bridge call.
+   * @param {string} path Workspace directory.
+   * @returns {Array<Object>|undefined} Cached entries, if available.
+   */
+  _readDirMetadata(path) {
+    const dir_path = this.pathResolve(path);
+    if(!this._isWorkspacePath(dir_path)) return;
+    const metadata = this.bridge?.getWorkspacePathMetadataSync?.(dir_path, true);
+    if(metadata) return JSON.parse(String(metadata));
+  }
+
+  /**
    * Lists the current workspace directory for the shared shell commands.
    * @returns {Array<string>} Entries in the current directory.
    */
@@ -1139,6 +1247,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Refreshes the shared file browser after workspace changes.
+   * @returns {void}
    */
   updateFileBrowser() {
     this.bridge?.sendMainWindow?.('update-file-browser');
@@ -1146,6 +1255,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Refreshes the shared workspace view.
+   * @returns {void}
    */
   updateWorkspace() {
     this.bridge?.sendMainWindow?.('update-workspace');
@@ -1153,6 +1263,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Checks file.
+   * @returns {*}
    */
   checkFile() {
     var file_path = this.pathNormalize(this.pathResolve(arguments[0]));
@@ -1169,14 +1280,26 @@ class PRDC_JSLAB_ENV {
   /**
    * Selects workspace paths using the host picker.
    * @param {Object} options Picker options.
+   * @param {AbortSignal} [signal] Lifetime of the selection.
    * @returns {Promise<Array<string>|false>} Selected paths or cancellation.
    */
-  async showOpenDialog(options) {
+  async showOpenDialog(options, signal = this.jsl.inter.execution?.signal()) {
     if(this.bridge && typeof this.bridge.showOpenDialog == 'function') {
-      const paths = await this.bridge.showOpenDialog(options);
+      if(signal?.aborted) return false;
+      const paths = await this.bridge.showOpenDialog(options, signal);
+      if(signal?.aborted) return false;
       return paths ? Array.from(paths) : false;
     }
     return false;
+  }
+
+  /**
+   * Releases a browser serial port owned by the retiring workspace or terminal.
+   * @param {PRDC_JSLAB_WEB_SERIAL_PORT} port Port being retired.
+   * @returns {Promise<boolean>} Whether the port was closed.
+   */
+  _closeSerialPort(port) {
+    return port.close({ abortWrite: true });
   }
 
   /**
@@ -1190,6 +1313,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Shows open dialog sync.
+   * @returns {boolean}
    */
   showOpenDialogSync() {
     return false;
@@ -1197,6 +1321,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Builds share link.
+   * @returns {*}
    */
   buildShareLink() {
     if(this.bridge && typeof this.bridge.buildShareLink == 'function') {
@@ -1206,44 +1331,60 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
-   * Shows save dialog.
+   * Shows a save dialog for the current workspace.
+   * @param {Object} options Picker settings.
+   * @param {AbortSignal} [signal] Lifetime of the save request.
+   * @returns {Promise<Object|false>} Selected target or cancellation.
    */
-  showSaveDialog() {
-    if(this.bridge && typeof this.bridge.showSaveDialog == 'function') {
-      return this.bridge.showSaveDialog(arguments[0]);
-    }
-    return false;
+  async showSaveDialog(options, signal = this.jsl.inter.execution?.signal()) {
+    if(signal?.aborted || !this.bridge?.showSaveDialog) return false;
+    const result = await PRDC_JSLAB_EXECUTION.waitForOperation(
+      this.bridge.showSaveDialog(options, signal), signal, this.jsl._Promise || Promise);
+    return signal?.aborted ? false : result;
   }
 
   /**
    * Shows save dialog sync.
+   * @returns {boolean}
    */
   showSaveDialogSync() {
     return false;
   }
 
   /**
-   * Saves local file.
+   * Saves a local file while its workspace still owns the write.
+   * @param {Object|string} target Selected save target.
+   * @param {*} data File contents.
+   * @param {Object} [options] File format settings.
+   * @param {AbortSignal} [signal] Lifetime of the write.
+   * @returns {Promise<boolean>} Whether the file was saved.
    */
-  saveLocalFile() {
-    if(this.bridge && typeof this.bridge.saveLocalFile == 'function') {
-      return this.bridge.saveLocalFile(arguments[0], arguments[1], arguments[2]);
-    }
-    return false;
+  async saveLocalFile(target, data, options, signal = this.jsl.inter.execution?.signal()) {
+    if(signal?.aborted || !this.bridge?.saveLocalFile) return false;
+    const result = await PRDC_JSLAB_EXECUTION.waitForOperation(
+      this.bridge.saveLocalFile(target, data, options, signal), signal, this.jsl._Promise || Promise);
+    return signal?.aborted ? false : result;
   }
 
   /**
-   * Handles svg to pdf.
+   * Converts SVG to PDF through the browser host.
+   * @param {string} data SVG source.
+   * @param {number} width PDF page width.
+   * @param {number} height PDF page height.
+   * @param {Array} fonts Font sources for the figure.
+   * @param {AbortSignal} [signal] Lifetime of the figure export.
+   * @returns {Promise<Uint8Array|false>|false} Converted bytes or an unavailable result.
    */
-  svgToPdf() {
+  svgToPdf(data, width, height, fonts, signal) {
     if(this.bridge && typeof this.bridge.svgToPdf == 'function') {
-      return this.bridge.svgToPdf(arguments[0], arguments[1], arguments[2], arguments[3]);
+      return this.bridge.svgToPdf(data, width, height, fonts, signal);
     }
     return false;
   }
 
   /**
    * Shows message box.
+   * @returns {*}
    */
   showMessageBox() {
     return this.reportUnavailable('Native message boxes');
@@ -1251,13 +1392,23 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Handles exec.
+   * @returns {*}
    */
   exec() {
     return this.reportUnavailable('Child process execution');
   }
 
   /**
+   * Reports that native executables are unavailable in the browser.
+   * @returns {boolean} Unavailable result.
+   */
+  _execFile() {
+    return this.reportUnavailable('Child process execution');
+  }
+
+  /**
    * Handles exec sync.
+   * @returns {*}
    */
   execSync() {
     return this.reportUnavailable('Child process execution');
@@ -1265,6 +1416,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Handles spawn.
+   * @returns {*}
    */
   spawn() {
     return this.reportUnavailable('Child process execution');
@@ -1272,6 +1424,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Handles spawn sync.
+   * @returns {*}
    */
   spawnSync() {
     return this.reportUnavailable('Child process execution');
@@ -1279,6 +1432,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Sends pty.
+   * @returns {*}
    */
   sendPty() {
     if(arguments[0] === 'killAll') {
@@ -1290,6 +1444,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Returns default path.
    * @param {*} type Type.
+   * @returns {string}
    */
   getDefaultPath(type) {
     if(type == 'root') {
@@ -1304,14 +1459,15 @@ class PRDC_JSLAB_ENV {
   /**
    * Creates directory.
    * @param {*} directory Directory.
+   * @returns {boolean}
    */
   makeDirectory(directory) {
     var dir_path = this.pathNormalize(this.pathResolve(directory));
     if(this._isWorkspacePath(dir_path) && this.bridge &&
         typeof this.bridge.makeWorkspaceDirectorySync == 'function') {
       this.bridge.makeWorkspaceDirectorySync(dir_path);
-      if(this.jsl && typeof this.jsl.onWorkspaceUpdated == 'function') {
-        this.jsl.onWorkspaceUpdated();
+      if(this.jsl.ready && !this.jsl.no_stats) {
+        this.jsl._scheduleActivityWorkspaceRefresh();
       }
       return true;
     }
@@ -1330,6 +1486,7 @@ class PRDC_JSLAB_ENV {
    * Opens window.
    * @param {*} wid Wid.
    * @param {*} [file] File.
+   * @returns {Array}
    */
   openWindow(wid, file = 'blank.html') {
     if(!this.bridge || typeof this.bridge.openManagedWindow != 'function') {
@@ -1344,6 +1501,10 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Registers a window method that returns its result to the sandbox worker.
+   * @param {*} target
+   * @param {*} name
+   * @param {string} method
+   * @returns {void}
    */
   _setRemoteMethod(target, name, method) {
     target[name] = method;
@@ -1357,8 +1518,7 @@ class PRDC_JSLAB_ENV {
    */
   closeWindow(wid) {
     if(wid === 'all') {
-      Object.keys(this.jsl.inter.windows.open_windows).forEach(id => this.closeWindow(id));
-      return true;
+      return this.jsl.inter.windows._closeAllWindows();
     }
     if(!Object.hasOwn(this.jsl.inter.windows.open_windows, wid) || !this.bridge) {
       return false;
@@ -1373,6 +1533,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Closes windows.
    * @param {*} wid Wid.
+   * @returns {*}
    */
   closeWindows(wid) {
     return this.closeWindow(wid);
@@ -1381,6 +1542,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Shows window.
    * @param {*} wid Wid.
+   * @returns {*}
    */
   showWindow(wid) {
     return this.bridge && typeof this.bridge.showWindow == 'function'
@@ -1391,6 +1553,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Hides window.
    * @param {*} wid Wid.
+   * @returns {*}
    */
   hideWindow(wid) {
     return this.bridge && typeof this.bridge.hideWindow == 'function'
@@ -1401,6 +1564,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Focuses window.
    * @param {*} wid Wid.
+   * @returns {*}
    */
   focusWindow(wid) {
     return this.bridge && typeof this.bridge.focusWindow == 'function'
@@ -1411,6 +1575,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Handles minimize window.
    * @param {*} wid Wid.
+   * @returns {*}
    */
   minimizeWindow(wid) {
     return this.bridge && typeof this.bridge.minimizeWindow == 'function'
@@ -1421,6 +1586,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Handles center window.
    * @param {*} wid Wid.
+   * @returns {*}
    */
   centerWindow(wid) {
     return this.bridge && typeof this.bridge.centerWindow == 'function'
@@ -1431,6 +1597,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Moves top window.
    * @param {*} wid Wid.
+   * @returns {*}
    */
   moveTopWindow(wid) {
     return this.bridge && typeof this.bridge.moveTopWindow == 'function'
@@ -1443,6 +1610,7 @@ class PRDC_JSLAB_ENV {
    * @param {*} wid Wid.
    * @param {number} width Width.
    * @param {number} height Height.
+   * @returns {*}
    */
   setWindowSize(wid, width, height) {
     return this.bridge && typeof this.bridge.setWindowSize == 'function'
@@ -1455,6 +1623,7 @@ class PRDC_JSLAB_ENV {
    * @param {*} wid Wid.
    * @param {*} left Left.
    * @param {*} top Top.
+   * @returns {*}
    */
   setWindowPos(wid, left, top) {
     return this.bridge && typeof this.bridge.setWindowPos == 'function'
@@ -1466,6 +1635,7 @@ class PRDC_JSLAB_ENV {
    * Sets window resizable.
    * @param {*} wid Wid.
    * @param {*} state State.
+   * @returns {*}
    */
   setWindowResizable(wid, state) {
     return this.bridge && typeof this.bridge.setWindowResizable == 'function'
@@ -1477,6 +1647,7 @@ class PRDC_JSLAB_ENV {
    * Sets window movable.
    * @param {*} wid Wid.
    * @param {*} state State.
+   * @returns {*}
    */
   setWindowMovable(wid, state) {
     return this.bridge && typeof this.bridge.setWindowMovable == 'function'
@@ -1488,6 +1659,7 @@ class PRDC_JSLAB_ENV {
    * Sets window aspect ratio.
    * @param {*} wid Wid.
    * @param {*} aspect_ratio Aspect ratio.
+   * @returns {*}
    */
   setWindowAspectRatio(wid, aspect_ratio) {
     return this.bridge && typeof this.bridge.setWindowAspectRatio == 'function'
@@ -1499,6 +1671,7 @@ class PRDC_JSLAB_ENV {
    * Sets window opacity.
    * @param {*} wid Wid.
    * @param {*} opacity Opacity.
+   * @returns {*}
    */
   setWindowOpacity(wid, opacity) {
     return this.bridge && typeof this.bridge.setWindowOpacity == 'function'
@@ -1510,6 +1683,7 @@ class PRDC_JSLAB_ENV {
    * Sets window fullscreen.
    * @param {*} wid Wid.
    * @param {*} state State.
+   * @returns {*}
    */
   setWindowFullscreen(wid, state) {
     return this.bridge && typeof this.bridge.setWindowFullscreen == 'function'
@@ -1521,6 +1695,7 @@ class PRDC_JSLAB_ENV {
    * Sets window title.
    * @param {*} wid Wid.
    * @param {string} title Title.
+   * @returns {*}
    */
   setWindowTitle(wid, title) {
     return this.bridge && typeof this.bridge.setWindowTitle == 'function'
@@ -1531,6 +1706,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Returns window size.
    * @param {*} wid Wid.
+   * @returns {*}
    */
   getWindowSize(wid) {
     return this.bridge && typeof this.bridge.getWindowSize == 'function'
@@ -1541,6 +1717,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Returns window pos.
    * @param {*} wid Wid.
+   * @returns {*}
    */
   getWindowPos(wid) {
     return this.bridge && typeof this.bridge.getWindowPos == 'function'
@@ -1550,6 +1727,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Opens window dev tools.
+   * @returns {*}
    */
   openWindowDevTools() {
     return this.reportUnavailable('Window DevTools', false);
@@ -1557,6 +1735,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Returns window media source id.
+   * @returns {boolean}
    */
   getWindowMediaSourceId() {
     return false;
@@ -1564,6 +1743,9 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Prints window to pdf.
+   * @param {number|string} wid Window identifier.
+   * @param {Object} options Options for the operation.
+   * @returns {*}
    */
   printWindowToPdf(wid, options) {
     const ui = this.jsl.inter.execution.web_ui;
@@ -1573,6 +1755,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Opens folder.
+   * @returns {*}
    */
   openFolder() {
     return this.reportUnavailable('Open folder in host system', false);
@@ -1580,6 +1763,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Opens dir.
+   * @returns {*}
    */
   openDir() {
     return this.reportUnavailable('Open directory in host system', false);
@@ -1587,6 +1771,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Shows file in folder.
+   * @returns {*}
    */
   showFileInFolder() {
     return this.reportUnavailable('Reveal file in host system', false);
@@ -1594,6 +1779,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Shows file in dir.
+   * @returns {*}
    */
   showFileInDir() {
     return this.reportUnavailable('Reveal file in host system', false);
@@ -1601,6 +1787,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Returns desktop sources.
+   * @returns {boolean}
    */
   getDesktopSources() {
     return false;
@@ -1609,6 +1796,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Checks whether workspace path.
    * @param {*} path_in Path in.
+   * @returns {*}
    */
   _isWorkspacePath(path_in) {
     return typeof path_in == 'string' &&
@@ -1618,6 +1806,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Checks whether app asset path.
    * @param {*} path_in Path in.
+   * @returns {*}
    */
   _isAppAssetPath(path_in) {
     return typeof path_in == 'string' &&
@@ -1634,6 +1823,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Returns app asset sync.
    * @param {*} path_in Path in.
+   * @returns {*}
    */
   _getAppAssetSync(path_in) {
     if(this.bridge && typeof this.bridge.getAppAssetSync == 'function') {
@@ -1645,6 +1835,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Converts to binary blob.
    * @param {*} bytes Bytes.
+   * @returns {*}
    */
   _toBinaryBlob(bytes) {
     if(typeof Buffer != 'undefined' && typeof Buffer.from == 'function') {
@@ -1656,12 +1847,17 @@ class PRDC_JSLAB_ENV {
     };
     return data;
   }
+
   /**
    * Returns the browser module adapter used before workspace require is installed.
    * @returns {Function} Module constructor.
    */
   _getModuleRuntime() {
     const env = this;
+
+    /**
+     * Provides the Module compatibility interface for the browser runtime.
+     */
     class PRDC_JSLAB_BROWSER_MODULE {}
     PRDC_JSLAB_BROWSER_MODULE.prototype.require = name => env.reportUnavailable('Module "' + name + '"');
     PRDC_JSLAB_BROWSER_MODULE._resolveFilename = name => {
@@ -1691,6 +1887,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Installs browser module loading until the worker workspace supplies require.
    * @param {Function} Module Module constructor.
+   * @returns {void}
    */
   _configureModuleRequire(Module) {
     Module.prototype.require = name => this.reportUnavailable('Module "' + name + '"');
@@ -1698,6 +1895,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Ensures the browser context has an explicit module-loading result.
+   * @returns {void}
    */
   _initializeContextRequire() {
     if(typeof this.context.require != 'function') {
@@ -1711,8 +1909,10 @@ class PRDC_JSLAB_ENV {
    * @returns {boolean} Whether the host owns this global.
    */
   _preserveContextGlobal(name) {
-    return this.is_worker && ['onmessage', 'onmessageerror', 'PRDC_JSLAB_NATIVE_MODULE_FACTORY',
-      'PRDC_JSLAB_ALPHA_SHAPE_3D_FACTORY'].includes(name);
+    return name.startsWith('__JSLAB_') || name.startsWith('__jsl_') ||
+      PRDC_JSLAB_SYMBOLIC_MATH._isTemporaryFactoryExport(name) ||
+      name === 'PRDC_JSLAB_NATIVE_MODULE_FACTORY' || name === 'PRDC_JSLAB_ALPHA_SHAPE_3D_FACTORY' ||
+      (this.is_worker && (name === 'onmessage' || name === 'onmessageerror'));
   }
 
   /**
@@ -1720,6 +1920,7 @@ class PRDC_JSLAB_ENV {
    * @param {Object} ast Source AST.
    * @param {string} identifier Runtime identifier.
    * @param {string} path Source path.
+   * @returns {void}
    */
   _instrumentDebug(ast, identifier, path) {
     if(this.jsl.inter.execution.debugger_runtime?.enabled) {
@@ -1795,10 +1996,29 @@ class PRDC_JSLAB_ENV {
   _createModuleWorker() {
     const source = '(function ' + PRDC_JSLAB_EXECUTION.initializeModuleWorker.toString() + ')(globalThis, require);';
     const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
-    const worker = new this.context.Worker(url);
+    let worker;
+    try {
+      worker = new this.context.Worker(url);
+    } catch(error) {
+      URL.revokeObjectURL(url);
+      throw error;
+    }
+    let retained = true;
+    const release = () => {
+      if(!retained) return;
+      retained = false;
+      URL.revokeObjectURL(url);
+      worker.removeEventListener('close', release);
+      worker.removeEventListener('error', onError);
+    };
+    const onError = () => {
+      if(worker.closed === true) release();
+    };
+    worker.addEventListener('close', release, { once: true });
+    worker.addEventListener('error', onError);
     const terminate = worker.terminate.bind(worker);
     worker.terminate = () => {
-      URL.revokeObjectURL(url);
+      release();
       return terminate();
     };
     return worker;

@@ -64,9 +64,14 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
 
   /**
    * Clears all messages from the command window.
+   * @param {boolean} [release_objects=false] Whether the sandbox still owns the output objects.
+   * @returns {void}
    */
-  clear() {
+  clear(release_objects = false) {
+    this.closeInspectorInputDialog?.(null);
     this.message_buffer.clearController(this);
+    this.applyConsoleFilter?.(true, false);
+    if(release_objects) this.win.platform.host.send('SandboxWindow', 'clear-console-objects');
   },
 
   /**
@@ -149,7 +154,6 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
    * @param {string} msg The error message to display.
    */
   error(msg) {
-    this.win.workspace.updateWorkspace();
     return this.addMessage('data-in', '<span class="error">' +
       this.prettyPrint(msg) + '<span>', msg instanceof Error ? msg.stack : msg);
   },
@@ -159,7 +163,6 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
    * @param {string} msg The warning message to display.
    */
   warn(msg) {
-    this.win.workspace.updateWorkspace();
     return this.addMessage('data-in', '<span class="warn">' +
       this.prettyPrint(msg) + '<span>', msg);
   },
@@ -204,7 +207,6 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
    * Binds lazy remote-object expansion in the command window.
    */
   initConsoleValueHandlers() {
-    const { host } = this.win.platform;
     var obj = this;
     $(document.body).on('click', '#command-window .jslab-console-toggle', async function(e) {
       e.preventDefault();
@@ -235,14 +237,15 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
         return;
       }
       children.textContent = '...';
-      var result = await host.invoke('get-console-properties', {
+      const reply = await obj._requestConsoleValue(children, 'get-console-properties', {
         object_id: value_el.dataset.objectId,
         offset: 0,
         limit: 100
       });
-      obj.renderConsolePropertyPage(children, result, false);
+      if(!reply?.isCurrent()) return;
+      obj.renderConsolePropertyPage(children, reply.result, false);
       obj.syncConsoleValueLog(value_el);
-      if(recursive) {
+      if(value_el.classList.contains('open') && value_el.dataset.consoleExpandPath) {
         obj.expandConsoleDescendants(value_el);
       }
     });
@@ -255,12 +258,17 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
       if(!children || !value_el) {
         return;
       }
-      button.disabled = true;
-      var result = await host.invoke('get-console-properties', {
+      const reply = await obj._requestConsoleValue(button, 'get-console-properties', {
         object_id: value_el.dataset.objectId,
         offset: Number(button.dataset.offset) || 0,
         limit: 100
       });
+      if(!reply?.isCurrent()) return;
+      const { result } = reply;
+      if(!result || result.success === false) {
+        button.textContent = result?.error || language.string(630);
+        return;
+      }
       button.remove();
       obj.renderConsolePropertyPage(children, result, true);
       obj.syncConsoleValueLog(value_el);
@@ -270,15 +278,15 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
       e.stopPropagation();
       var button = this;
       var value_el = button.closest('.jslab-console-value');
-      if(!value_el || button.dataset.loading === 'true') {
+      if(!value_el) {
         return;
       }
-      button.dataset.loading = 'true';
-      var result = await host.invoke('get-console-accessor', {
+      const reply = await obj._requestConsoleValue(button, 'get-console-accessor', {
         object_id: value_el.dataset.objectId,
         property: button.dataset.property
       });
-      button.dataset.loading = 'false';
+      if(!reply?.isCurrent()) return;
+      const { result } = reply;
       if(result && result.success) {
         button.replaceWith(obj.createConsoleValueElement(result.value));
       } else {
@@ -286,6 +294,29 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
       }
       obj.syncConsoleValueLog(value_el);
     });
+  },
+
+  /**
+   * Starts at most one request per visible preview control and ignores retired replies.
+   * @param {HTMLElement} target Control or property container that owns the reply.
+   * @param {string} channel Host request name.
+   * @param {Object} request Remote value identifier and parameters.
+   * @returns {Promise<Object|undefined>} Live reply, if this request still owns its target.
+   */
+  async _requestConsoleValue(target, channel, request) {
+    const pending = this._pending_console_requests ??= new WeakSet();
+    const root = [this.messages[0], this.console_preview].find(element => element?.contains(target));
+    const isCurrent = () => !this.message_buffer._destroyed && root?.isConnected && root.contains(target);
+    if(pending.has(target) || !isCurrent()) return;
+    pending.add(target);
+    try {
+      const result = await this.win.platform.host.invoke(channel, request);
+      if(isCurrent()) return { result, isCurrent };
+    } catch(error) {
+      if(isCurrent()) return { result: { success: false, error: String(error?.message || error) }, isCurrent };
+    } finally {
+      pending.delete(target);
+    }
   },
 
   /**
@@ -338,14 +369,7 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
     }
     var label = document.createElement('span');
     label.className = 'jslab-console-description';
-    var description = value.description || '';
-    if(value.preview && value.preview.properties && value.preview.properties.length) {
-      var left = value.subtype === 'array' || value.subtype === 'typedarray' ? ' [' : ' {';
-      var right = value.subtype === 'array' || value.subtype === 'typedarray' ? ']' : '}';
-      description += left + value.preview.properties.join(', ') +
-        (value.preview.overflow ? ', …' : '') + right;
-    }
-    label.textContent = description;
+    label.textContent = this._consoleValueLabel(value);
     root.appendChild(label);
     if(value.object_id) {
       var children = document.createElement('span');
@@ -356,13 +380,26 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
   },
 
   /**
+   * Formats the text shown beside a console value's expand control.
+   * @param {Object} value Remote console value descriptor.
+   * @returns {string} Value description and optional property summary.
+   */
+  _consoleValueLabel(value) {
+    const description = value.description || '';
+    const properties = value.preview?.properties;
+    if(!properties?.length) return description;
+    const array = value.subtype === 'array' || value.subtype === 'typedarray';
+    return description + (array ? ' [' : ' {') + properties.join(', ') +
+      (value.preview.overflow ? ', …' : '') + (array ? ']' : '}');
+  },
+
+  /**
    * Appends a lazy property page without evaluating accessors.
    */
   renderConsolePropertyPage(container, result, append) {
     if(!append) {
       container.replaceChildren();
     }
-    container.dataset.loaded = 'true';
     if(!result || result.success === false) {
       var error = document.createElement('span');
       error.className = 'jslab-console-error';
@@ -370,6 +407,7 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
       container.appendChild(error);
       return;
     }
+    container.dataset.loaded = 'true';
     var items = result.properties || result.entries || [];
     items.forEach((property) => {
       var row = document.createElement('span');
@@ -579,7 +617,6 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
    * @param {string} raw Raw message to log.
    */
   message(msg, raw) {
-    this.win.workspace.updateWorkspace();
     if(msg && msg.__jslab_console_value__) {
       var remote_el = this.addMessage('data-in', '', msg.description);
       if(remote_el && remote_el.length) {
@@ -597,7 +634,6 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
    * @param {string} raw Raw message to log.
    */
   messageMonospaced(msg, raw) {
-    this.win.workspace.updateWorkspace();
     return this.addMessage('data-in', '<div class="monospaced">' + this.prettyPrint(msg) + "</div>", raw === undefined ? msg : raw);
   },
 
@@ -606,15 +642,69 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
    * @param {string} msg The message to display.
    */
   messageLatex(msg) {
-    this.win.workspace.updateWorkspace();
     var el = this.addMessage('data-in', '\\(' + msg + '\\)', msg);
-    if(this.log.length) {
-      this.log[this.log.length - 1].needs_mathjax = true;
-    }
-    if(el && el.length) {
-      Promise.resolve(this.typesetMath(Array.from(el))).then(() => this.syncLogEntryHtmlFromElement(el)).catch(error => console.warn(error));
+    const entry = this.log.at(-1);
+    if(entry && !entry.needs_mathjax) {
+      entry.needs_mathjax = true;
+      if(el && el.length) this._queueConsoleMath(Array.from(el));
     }
     return el;
+  },
+
+  /**
+   * Schedules math rendering for the visible console output.
+   * @param {HTMLElement[]} elements Rendered output nodes that contain math.
+   * @param {boolean} [replace=false] Whether the visible output window has been replaced.
+   * @returns {void}
+   */
+  _queueConsoleMath(elements, replace = false) {
+    const pending = this._pending_console_math ??= new Set();
+    if(replace) pending.clear();
+    for(const element of elements) pending.add(element);
+    if(this._console_math_running || !pending.size) return;
+    this._console_math_running = true;
+    void Promise.resolve().then(() => this._flushConsoleMath());
+  },
+
+  /**
+   * Releases MathJax entries belonging to outgoing console rows.
+   * @param {Iterable<HTMLElement>} elements Console rows being retired.
+   * @returns {void}
+   */
+  _retireConsoleMath(elements) {
+    const rows = Array.from(elements);
+    for(const row of rows) this._pending_console_math?.delete(row);
+    const typeset = rows.filter(row => this._console_math_nodes?.has(row));
+    if(typeset.length) this.win.platform.clearTypesetMath?.(typeset);
+  },
+
+  /**
+   * Typesets one batch at a time and skips nodes replaced while waiting.
+   * @returns {Promise<void>} Completion of all currently queued math rendering.
+   */
+  async _flushConsoleMath() {
+    const pending = this._pending_console_math;
+    const root = this.messages[0];
+    try {
+      while(pending.size && root?.isConnected && !this.message_buffer._destroyed) {
+        const elements = Array.from(pending).filter(element => root.contains(element));
+        pending.clear();
+        if(!elements.length) continue;
+        try {
+          const nodes = this._console_math_nodes ??= new WeakSet();
+          for(const element of elements) nodes.add(element);
+          await this.typesetMath(elements);
+        } catch(error) {
+          if(root.isConnected && !this.message_buffer._destroyed) console.warn(error);
+        } finally {
+          this._retireConsoleMath(elements.filter(element =>
+            this.message_buffer._destroyed || !root.isConnected || !root.contains(element)));
+        }
+      }
+    } finally {
+      pending.clear();
+      this._console_math_running = false;
+    }
   },
 
   /**
@@ -685,9 +775,7 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_MESSAGES.prototype, {
       this.log[this.log.length - 1].timestamp :
       this.getTimestamp();
     this.writeDiaryEntry(msg_class, raw, entry_timestamp);
-    if(typeof this.applyConsoleFilter === 'function') {
-      this.applyConsoleFilter();
-    }
+    this._scheduleConsoleFilter?.();
     return el ? $(el) : $();
   },
 

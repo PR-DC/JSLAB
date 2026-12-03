@@ -32,6 +32,7 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Connects controls for component property editing.
+   * @returns {void}
    */
   _bindPropertiesEvents() {
 
@@ -79,6 +80,8 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Translate property help by its source meaning rather than ambiguous field names.
+   * @param {*} property
+   * @returns {*}
    */
   propertyLabel(property) {
     return translatedPropertyDescription(property, language.lang);
@@ -86,6 +89,9 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Keep imported enumeration labels in their original language.
+   * @param {*} property
+   * @param {*} choice
+   * @returns {*}
    */
   propertyChoiceLabel(property, choice) {
     var obj = this;
@@ -98,6 +104,9 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Builds an unambiguous key for a block property binding.
+   * @param {*} component
+   * @param {*} property
+   * @returns {*}
    */
   componentBindingKey(component, property) {
     return component + '\u0000' + property;
@@ -105,6 +114,8 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Restores stored block property expressions into the binding map.
+   * @param {*} source
+   * @returns {void}
    */
   loadComponentBindings(source) {
     var obj = this;
@@ -120,6 +131,8 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Collects explicit block property expressions for project persistence.
+   * @param {*} source
+   * @returns {*}
    */
   storeComponentBindings(source) {
     var obj = this;
@@ -137,6 +150,7 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Closes the block properties dialog and clears its draft.
+   * @returns {void}
    */
   hideComponentProperties() {
     var obj = this;
@@ -148,6 +162,10 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Converts a compiler value to the expression displayed in a property control.
+   * @param {*} value
+   * @param {*} initialization
+   * @param {*} property
+   * @returns {*}
    */
   modelicaValueToJSLAB(value, initialization, property) {
     var obj = this;
@@ -159,6 +177,8 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Converts a resolved workspace value to an editable expression.
+   * @param {*} value
+   * @returns {*}
    */
   valueToJSLABExpression(value) {
     return workspaceValueExpression(value);
@@ -166,6 +186,7 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Renders filtered block properties, choices, units and record fields.
+   * @returns {void}
    */
   renderComponentProperties() {
     var obj = this;
@@ -413,6 +434,12 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Add typed record fields while keeping one binding path per editable leaf.
+   * @param {*} properties
+   * @param {*} component
+   * @param {*} explicit
+   * @param {*} [parent]
+   * @param {Array} [ancestry]
+   * @returns {Promise<*>}
    */
   async expandRecordProperties(properties, component, explicit, parent = null, ancestry = []) {
     var obj = this;
@@ -459,6 +486,8 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Loads the selected block schema and opens its translated properties dialog.
+   * @param {*} component
+   * @returns {Promise<void>}
    */
   async showComponentProperties(component) {
     var obj = this;
@@ -546,6 +575,9 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Creates source edits for changed block property modifiers.
+   * @param {*} component
+   * @param {*} changes
+   * @returns {*}
    */
   componentSourcePatches(component, changes) {
     return componentModifierPatches(component, changes.map(function(change) {
@@ -560,6 +592,9 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Applies source edits in reverse order to preserve their offsets.
+   * @param {*} source
+   * @param {*} patches
+   * @returns {*}
    */
   applySourcePatches(source, patches) {
     patches.sort(function(a, b) {
@@ -572,6 +607,7 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Validates and saves the block name, property values and bindings.
+   * @returns {void}
    */
   applyComponentProperties() {
     var obj = this;
@@ -637,6 +673,10 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Renames an identifier without changing comments or string literals.
+   * @param {*} source
+   * @param {*} old_name
+   * @param {*} new_name
+   * @returns {*}
    */
   replaceModelicaIdentifier(source, old_name, new_name) {
     var output = '';
@@ -678,6 +718,7 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Opens the simulation settings overlay after closing other dialogs.
+   * @returns {void}
    */
   showSimulationSettings() {
     var obj = this;
@@ -688,6 +729,7 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
 
   /**
    * Closes the simulation settings overlay.
+   * @returns {void}
    */
   hideSimulationSettings() {
     document.getElementById('simulate-simulation-dialog').hidden = true;

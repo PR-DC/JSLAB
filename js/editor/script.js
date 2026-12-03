@@ -154,6 +154,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
   /**
    * Loads the code from the specified script path into the editor.
    * @param {string} script_path The path to the script file to be loaded.
+   * @returns {void}
    */
   loadCode(script_path) {
     const { fs } = this.win.platform;
@@ -168,6 +169,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
 
   /**
    * Displays the editor for this script, focusing it and hiding other scripts' editors.
+   * @returns {void}
    */
   show() {
     $(".CodeMirror").hide();
@@ -184,6 +186,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
 
   /**
    * Updates the editor's stored code value based on the current content in the editor.
+   * @returns {void}
    */
   update() {
     this.code = this.code_editor.getValue();
@@ -224,9 +227,6 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
    */
   async saveAs() {
     const platform = this.win.platform;
-    if(this.isActive()) {
-      this.update();
-    }
     const options = {
       title: language.currentString(144),
       defaultPath: this.path || 'script.jsl',
@@ -234,26 +234,30 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
       filters: [{ name: language.currentString(345), extensions: ['*'] }]
     };
     const target = await platform.chooseSaveTarget(options);
-    if(!target) {
+    if(!target || !this.tab.isConnected) {
       return false;
     }
     if(target.path && target.path != this.path && this.script_manager.checkScriptOpenByPath(target.path)) {
       this.win.editor.errorInternal(language.string(130));
       return false;
     }
+    this.update();
+    const written_code = this.code;
     try {
-      await platform.writeSaveTarget(target, this.code);
+      await platform.writeSaveTarget(target, written_code);
     } catch(error) {
-      this.win.editor.errorInternal(error.stack || String(error));
+      if(this.tab.isConnected) this.win.editor.errorInternal(error.stack || String(error));
       return false;
     }
+    if(!this.tab.isConnected) return false;
     if(target.path) {
       this.path = target.path;
       this.name = platform.path.basename(this.path);
       this.tab.setAttribute('title', this.path);
       this.tab.querySelector('.tab-title').textContent = this.name;
-      this.saved_code = this.code;
-      this.tab.classList.remove('changed');
+      this.update();
+      this.saved_code = written_code;
+      this.tab.classList.toggle('changed', this.code !== this.saved_code);
       this.updateEditorMode();
     }
     return true;
@@ -282,6 +286,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
 
   /**
    * Removes the code editor associated with this script from the DOM.
+   * @returns {void}
    */
   removeCodeEditor() {
     if(this.section_refresh_timer) {
@@ -310,6 +315,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
 
   /**
    * Activates this script's tab in the UI, showing its editor and hiding others.
+   * @returns {void}
    */
   activate() {
     if(!this.isActive()) {
@@ -322,6 +328,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
    * Sets the cursor in the code editor to the specified line number.
    * @param {number} lineno - The line number to navigate to (1-based index).
    * @param {number} charpos - The char position to navigate to in the newly created script.
+   * @returns {void}
    */
   setLine(lineno, charpos = 0) {
     if(isFinite(lineno)) {
@@ -372,6 +379,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
 
   /**
    * Marks the script as having unsaved changes, updating the UI accordingly.
+   * @returns {void}
    */
   codeChanged() {
     this.tab.classList.add("changed");
@@ -379,6 +387,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
 
   /**
    * Toggles the comment state of the currently selected lines in the code editor.
+   * @returns {void}
    */
   toggleComment() {
     this.code_editor.execCommand('toggleComment');
@@ -387,6 +396,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
   /**
    * Inserts text at the current cursor or selection in the code editor.
    * @param {string} text Text to insert.
+   * @returns {void}
    */
   insertText(text) {
     PRDC_JSLAB_CODE_EDITOR.insertText(this.code_editor, text);
@@ -394,6 +404,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
 
   /**
    * Update editor mode based on script extension
+   * @returns {void}
    */
   updateEditorMode() {
     const { path } = this.win.platform;
@@ -413,6 +424,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
 
   /**
    * Opens search dialog in the code editor.
+   * @returns {void}
    */
   openSearchDialog() {
     this.code_editor.execCommand('showSearchDialog');
@@ -420,6 +432,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
 
   /**
    * Compiles arduino code.
+   * @returns {void}
    */
   compileArduino() {
     const { path, host } = this.win.platform;
@@ -432,6 +445,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
 
   /**
    * Uploads arduino code.
+   * @returns {void}
    */
   uploadArduino() {
     const { path, host } = this.win.platform;
@@ -536,6 +550,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
 
   /**
    * Schedules section marker styling refresh (debounced).
+   * @returns {void}
    */
   scheduleSectionDecorationsRefresh() {
     if(this.section_refresh_timer) {
@@ -550,6 +565,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
 
   /**
    * Applies visual styling to section marker lines.
+   * @returns {void}
    */
   refreshSectionDecorations() {
     if(!this.code_editor) {

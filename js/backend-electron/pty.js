@@ -6,11 +6,10 @@
  */
 
 const pty = require('@lydell/node-pty');
-const { webContents } = require("electron");
-const { execSync } = require("child_process");
+const { execFileSync } = require('node:child_process');
 
 /**
- * Class for flight control app.
+ * Owns native shell sessions for Electron renderers.
  */
 class PRDC_JSLAB_PTY {
 
@@ -18,7 +17,6 @@ class PRDC_JSLAB_PTY {
    * Creates the PTY manager instance.
    */
   constructor() {
-    var obj = this;
     this.sessions = new Map();
     this.s_id = 0;
   }
@@ -27,85 +25,140 @@ class PRDC_JSLAB_PTY {
    * Creates a new PTY session bound to the calling renderer.
    * @param {Object} event - IPC invoke event.
    * @param {Array} args - Arguments forwarded to pty.spawn(...).
-   * @returns {Object} Result object: { id, pid }.
+   * @returns {number|false} PTY session ID, or false when the shell cannot start.
    */
   create(event, args) {
-    const wc = event.sender;
+    const wc = event?.sender;
+    if(!wc || wc.isDestroyed() || wc.isCrashed() || !Array.isArray(args)) return false;
     this.s_id += 1;
     const id = this.s_id;
 
-    const term = pty.spawn(...args);
-
-    const session = {
-      id,
-      pid: term.pid,
-      term,
-      ownerWcId: wc.id,
-    };
-
+    const session = { id, owner: wc, release: [], output: '' };
     this.sessions.set(id, session);
-
-    const onData = (data) => {
-      const owner = webContents.fromId(session.ownerWcId);
-      if(!owner) {
-        return;
-      }
-      owner.send('pty', { type: 'data', id, buffer: Buffer.from(data, "utf8").toString("base64") });
+    const isCurrent = () => this.sessions.get(id) === session;
+    const canDeliver = () => isCurrent() && !wc.isDestroyed() && !wc.isCrashed();
+    const retire = () => this._kill(session);
+    const navigate = details => {
+      if(details.isMainFrame && !details.isSameDocument) retire();
     };
-
-    if(typeof term.onData === "function") {
-      term.onData(onData);
-    } else {
-      term.on("data", onData);
-    }
-
-    const onExit = (e) => {
-      const owner = webContents.fromId(session.ownerWcId);
-      if(owner) {
-        owner.send('pty', { type: 'exit', id, ...e });
-      }
-      this._dispose(undefined, { id: id });
+    const subscribe = (target, subscription, event, callback) => {
+      if(!isCurrent()) return;
+      const release = this._listen(target, subscription, event, callback);
+      if(isCurrent()) session.release.push(release);
+      else release();
     };
+    const send = payload => {
+      try {
+        wc.send('pty', payload);
+      } catch(error) {
+        if(canDeliver()) throw error;
+        if(payload.type === 'data') retire();
+      }
+    };
+    const flushOutput = () => {
+      clearImmediate(session.output_flush);
+      session.output_flush = undefined;
+      const output = session.output;
+      session.output = '';
+      if(output && canDeliver()) send({ type: 'data', id, buffer: Buffer.from(output, 'utf8').toString('base64') });
+    };
+    const onData = data => {
+      if(!data || !canDeliver()) return;
+      session.output += data;
+      if(session.output.length >= 64 * 1024) flushOutput();
+      else session.output_flush ??= setImmediate(flushOutput);
+    };
+    const onExit = event => {
+      try {
+        flushOutput();
+        if(canDeliver()) send({ type: 'exit', id, ...event });
+      } finally {
+        this._dispose(session);
+      }
+    };
+    try {
+      subscribe(wc, undefined, 'destroyed', retire);
+      subscribe(wc, undefined, 'render-process-gone', retire);
+      subscribe(wc, undefined, 'did-start-navigation', navigate);
+      if(!canDeliver()) {
+        retire();
+        return false;
+      }
+      const [shell, shell_args, options] = args;
+      const term = pty.spawn(shell, shell_args, process.platform === 'win32'
+        ? { ...options, useConptyDll: true } : options);
+      if(!isCurrent()) {
+        this._stopTerminal(term, session.kill_tree);
+        return false;
+      }
+      session.term = term;
+      if(canDeliver()) {
+        subscribe(term, 'onData', 'data', onData);
+        subscribe(term, 'onExit', 'exit', onExit);
+      }
+      if(canDeliver()) return id;
+    } catch{}
+    retire();
+    return false;
+  }
 
-    if(typeof term.onExit === "function") {
-      term.onExit(onExit);
-    } else {
-      term.on("exit", onExit);
+  /**
+   * Dispatches supported renderer requests, keeping internal cleanup private.
+   * @param {Object} event Electron IPC event.
+   * @param {Object} [request] Command and optional arguments.
+   * @returns {*} The command result, or false for an unavailable renderer or command.
+   */
+  dispatch(event, request) {
+    const owner = event?.sender;
+    if(!owner || owner.isDestroyed() || owner.isCrashed()) return false;
+    const action = request?.action;
+    if(!['create', 'write', 'resize', 'kill', 'listSessions', 'killAll'].includes(action)) return false;
+    return this[action](event, request.data);
+  }
+
+  /**
+   * Adds a terminal listener and returns its matching unsubscribe operation.
+   * @param {Object} term Native terminal.
+   * @param {string} subscription PTY subscription method.
+   * @param {string} event EventEmitter fallback event.
+   * @param {Function} callback Listener.
+   * @returns {Function} Unsubscribe callback.
+   */
+  _listen(term, subscription, event, callback) {
+    if(subscription && typeof term[subscription] === 'function') {
+      const listener = term[subscription](callback);
+      return () => listener?.dispose();
     }
-
-    wc.once("destroyed", () => {
-      this.kill(event, {id: id});
-    });
-
-    return id;
+    term.on(event, callback);
+    return () => term.removeListener(event, callback);
   }
 
   /**
    * Writes input to an existing PTY session (as if typed in terminal).
-   * @param {string} id - Session id returned by {@link create}.
-   * @param {string} data - Text to write to the PTY stdin.
+   * @param {Object} event Electron IPC event.
+   * @param {Object} [data] Session ID and base64 input.
    * @returns {boolean} True if the session existed and the write was issued.
    */
   write(event, data) {
-    const s = this.sessions.get(data.id);
-    if(!s) {
+    const session = this.sessions.get(data?.id);
+    if(!session || session.owner !== event?.sender || typeof data.buffer !== 'string') return false;
+    try {
+      session.term.write(Buffer.from(data.buffer, 'base64').toString('utf8'));
+      return true;
+    } catch {
       return false;
     }
-    var str = Buffer.from(data.buffer, "base64").toString("utf8");
-    s.term.write(str);
-    return true;
   }
 
   /**
    * Resizes the PTY terminal dimensions.
-   * @param {string} id - Session id returned by {@link create}.
-   * @param {number} cols - Terminal column count.
-   * @param {number} rows - Terminal row count.
+   * @param {Object} event Electron IPC event.
+   * @param {Object} [data] Session ID and requested character dimensions.
    * @returns {boolean} True if the session existed and resize succeeded.
    */
   resize(event, data) {
-    const s = this.sessions.get(data.id);
-    if(!s) {
+    const s = this.sessions.get(data?.id);
+    if(!s || s.owner !== event?.sender) {
       return false;
     }
     try {
@@ -117,83 +170,92 @@ class PRDC_JSLAB_PTY {
   }
 
   /**
-   * Lists currently active PTY sessions.
-   * @returns {Array} Array of objects: [{ id, pid }, ...]
+   * Lists the renderer's active PTYs or all active PTYs for the application.
+   * @param {Object} [event] Renderer requesting the list.
+   * @param {*} [data] Reserved command arguments.
+   * @returns {Array<Object>} Sessions with their current shell PID, which is zero during Windows startup.
    */
   listSessions(event, data) {
-    return Array.from(this.sessions.values()).map((s) => ({ id: s.id, pid: s.pid }));
+    return Array.from(this.sessions.values())
+      .filter(session => session.term && (!event || session.owner === event.sender))
+      .map(session => ({ id: session.id, pid: session.term.pid }));
   }
 
   /**
    * Terminates a PTY session and removes it from the registry.
-   * @param {string} id - Session id returned by {@link create}.
+   * @param {Object} event Electron IPC event.
+   * @param {Object} [data] Session ID.
    * @returns {boolean} True if a session existed and was disposed.
    */
   kill(event, data) {
-    const s = this.sessions.get(data.id);
-    if(!s) {
-      return false;
-    }
-    if(process.platform === 'win32') {
-      try {
-        execSync('taskkill /pid ' + s.pid + ' /T /F');
-      } catch(error) {}
-    }
-    try {
-      s.term.kill();
-    } catch{}
-    this._dispose(undefined, {id: data.id});
+    const session = this.sessions.get(data?.id);
+    return session && session.owner === event?.sender ? this._kill(session) : false;
+  }
+
+  /**
+   * Retires the session before killing its process so exit events cannot reuse its ID.
+   * @param {Object} session Exact session to terminate.
+   * @param {boolean} [kill_tree=true] Kill descendant processes on Windows.
+   * @returns {boolean} Whether the session was retired.
+   */
+  _kill(session, kill_tree = true) {
+    if(!this._dispose(session)) return false;
+    session.kill_tree = kill_tree;
+    if(session.term) this._stopTerminal(session.term, kill_tree);
     return true;
   }
 
   /**
-   * Terminates all PTY sessions and clears the registry.
-   * @param {Object} event - IPC invoke event.
-   * @param {Object} data - Optional data (unused).
+   * Stops a shell, including its descendants when the host supports tree termination.
+   * @param {Object} term Native terminal.
+   * @param {boolean} kill_tree Whether to stop descendant processes on Windows.
+   * @returns {void}
+   */
+  _stopTerminal(term, kill_tree) {
+    const pid = term.pid;
+    if(kill_tree && process.platform === 'win32' && Number.isInteger(pid) && pid > 0) {
+      try {
+        execFileSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      } catch {}
+    }
+    try {
+      term.kill();
+    } catch{}
+  }
+
+  /**
+   * Terminates the renderer's sessions, or all sessions on application shutdown.
+   * @param {Object} [event] Electron IPC event, omitted for application shutdown.
+   * @param {Object} [data] Options for stopping Windows descendant processes.
    * @returns {number} Number of sessions that were disposed.
    */
   killAll(event, data) {
-    const ids = Array.from(this.sessions.keys());
+    const sessions = Array.from(this.sessions.values());
     let killed = 0;
     const kill_tree = !data || data.tree !== false;
 
-    for(const id of ids) {
-      const s = this.sessions.get(id);
-      if(!s) {
-        continue;
-      }
-
-      if(kill_tree && process.platform === 'win32') {
-        try {
-          execSync('taskkill /pid ' + s.pid + ' /T /F');
-        } catch(error) {}
-      }
-
-      try {
-        s.term.kill();
-      } catch{}
-      this._dispose(undefined, { id });
-      killed++;
+    for(const session of sessions) {
+      if((!event || session.owner === event.sender) && this._kill(session, kill_tree)) killed++;
     }
 
-    this.s_id = 0;
     return killed;
   }
 
   /**
-   * Disposes session resources without throwing.
-   * @param {string} id - Session id to dispose.
-   * @returns {void}
+   * Removes an exact session and detaches its owner and terminal listeners.
+   * @param {Object} session Session to retire.
+   * @returns {boolean} Whether the session was still registered.
    */
-  _dispose(event, data) {
-    const s = this.sessions.get(data.id);
-    if(!s) {
-      return;
+  _dispose(session) {
+    if(this.sessions.get(session.id) !== session) return false;
+    this.sessions.delete(session.id);
+    clearImmediate(session.output_flush);
+    session.output_flush = undefined;
+    session.output = '';
+    for(const release of session.release.splice(0)) {
+      try { release(); } catch {}
     }
-    try {
-      s.term.removeAllListeners();
-    } catch{}
-    this.sessions.delete(data.id);
+    return true;
   }
 }
 

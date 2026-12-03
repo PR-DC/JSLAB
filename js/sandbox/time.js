@@ -40,8 +40,8 @@ class PRDC_JSLAB_LIB_TIME {
   }
 
   /**
-   * Records the current wall-clock time to measure elapsed time.
-   * @returns {number} The current wall-clock time in milliseconds.
+   * Records the current monotonic time to measure elapsed time.
+   * @returns {number} The monotonic timestamp in seconds.
    */
   _tic() {
     this.jsl.context.last_tic = performance.now() / 1000; // [s]
@@ -49,8 +49,8 @@ class PRDC_JSLAB_LIB_TIME {
   }
 
   /**
-   * Calculates the wall-clock time elapsed since a specified start time or the last call to `tic()`, in seconds.
-   * @param {number} [tic] - The start time in milliseconds from which to calculate elapsed time. If omitted, uses the last time recorded by `tic()`.
+   * Calculates elapsed time since a specified timestamp or the last read of `tic`.
+   * @param {number} [tic] Start timestamp in seconds.
    * @returns {number} The elapsed time in seconds.
    */
   toc(tic) {
@@ -63,8 +63,8 @@ class PRDC_JSLAB_LIB_TIME {
   }
 
   /**
-   * Calculates the wall-clock time elapsed since a specified start time or the last call to `tic()`, in seconds.
-   * @param {number} [tic] - The start time in milliseconds from which to calculate elapsed time. If omitted, uses the last time recorded by `tic()`.
+   * Calculates elapsed time since a specified timestamp or the last read of `tic`.
+   * @param {number} [tic] Start timestamp in seconds.
    * @returns {number} The elapsed time in milliseconds.
    */
   tocms(tic) {
@@ -75,11 +75,11 @@ class PRDC_JSLAB_LIB_TIME {
   }
 
   /**
-   * Gets the current Unix timestamp adjusted for a specified timezone.
+   * Gets the current Unix timestamp in milliseconds.
    * @returns {number} The current Unix timestamp as an integer.
    */
   getTimestamp() {
-    return this.jsl.inter.luxon.DateTime.now().setZone(this.timezone).toMillis();
+    return this.jsl.inter.luxon.DateTime.now().toMillis();
   }
 
   /**
@@ -133,6 +133,7 @@ class PRDC_JSLAB_LIB_TIME {
   /**
    * Sets the timezone to be used for time calculations and formatting. This method allows the application to adjust displayed times according to a specific timezone.
    * @param {String} tz The timezone identifier (e.g., "America/New_York", "Europe/Paris") to be set for all time-related operations.
+   * @returns {void}
    */
   setTimezone(tz) {
     this.timezone = tz;

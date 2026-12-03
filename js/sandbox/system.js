@@ -5,6 +5,8 @@
  * info@pr-dc.com
  */
 
+const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
+
 /**
  * Class for JSLAB system submodule.
  */
@@ -32,7 +34,8 @@ class PRDC_JSLAB_LIB_SYSTEM {
    */
   system(...args) {
     try {
-      return this.jsl.inter.env.execSync(...args).toString();
+      const output = this.jsl.inter.env.execSync(...args);
+      return output === false ? false : output.toString();
     } catch(err) {
       this.jsl.inter.env.error('@system: ' + err);
       return false;
@@ -42,6 +45,7 @@ class PRDC_JSLAB_LIB_SYSTEM {
   /**
    * Executes a system command.
    * @param {...*} args Command arguments.
+   * @returns {*}
    */
   exec(...args) {
     try {
@@ -55,6 +59,7 @@ class PRDC_JSLAB_LIB_SYSTEM {
   /**
    * Executes a system command.
    * @param {...*} args Command arguments.
+   * @returns {*}
    */
   spawn(...args) {
     try {
@@ -68,24 +73,33 @@ class PRDC_JSLAB_LIB_SYSTEM {
   /**
    * Spawns a new PTY-backed terminal session and registers it locally.
    * @param {Array} args - Arguments forwarded to PTY spawn (e.g. [file, argv, options]).
-   * @param {Function} onData - Callback invoked on terminal output (string).
-   * @param {Function} onExit - Callback invoked when the terminal exits.
-   * @returns {PRDC_JSLAB_SYSTEM_TERMINAL} Terminal wrapper instance.
+   * @param {Function} [onData] - Callback invoked on terminal output (string).
+   * @param {Function} [onExit] - Callback invoked when the terminal exits.
+   * @returns {PRDC_JSLAB_SYSTEM_TERMINAL|false} Terminal wrapper or false if startup failed.
    */
   spawnTerminal(args, onData, onExit) {
-    var id = this.jsl.inter.env.sendPty('create', args);
-    var terminal = new PRDC_JSLAB_SYSTEM_TERMINAL(this.jsl, id, onData, onExit);
+    const { env, execution } = this.jsl.inter;
+    const generation = execution?.generation;
+    const terminals = this.open_terminals;
+    const id = env.sendPty('create', args);
+    if(!Number.isSafeInteger(id) || id <= 0) return false;
+    if(terminals !== this.open_terminals || generation !== execution?.generation) {
+      env.sendPty('kill', { id });
+      return false;
+    }
+    var terminal = new PRDC_JSLAB_SYSTEM_TERMINAL(this, id, onData, onExit);
     this.open_terminals[id] = terminal;
     return terminal;
   }
 
   /**
    * Retrieves a list of all running tasks on the system.
-   * @returns {Array} An array containing the tasklist output or [false, []] if an error occurred.
+   * @returns {string|false} The task list output, or false on failure.
    */
   getTaskList() {
     try {
-      return this.jsl.inter.env.execSync('tasklist').toString();
+      const output = this.jsl.inter.env.execSync('tasklist');
+      return output === false ? false : output.toString();
     } catch(err) {
       this.jsl.inter.env.error('@getTaskList: ' + err);
       return false;
@@ -100,30 +114,18 @@ class PRDC_JSLAB_LIB_SYSTEM {
    */
   isProgramRunning(program_name) {
     try {
-      // Execute the tasklist command and get the output
-      const output = this.jsl.inter.env.execSync('tasklist').toString();
-
-      // Convert the output to lowercase for case-insensitive comparison
-      const output_lower = output.toLowerCase();
-      const program_nameLower = program_name.toLowerCase();
-
-      // Split the output into lines and filter the ones containing the program name
-      const lines = output_lower.split('\n');
-      const matching_lines = lines.filter(function(line) {
-        return line.includes(program_nameLower);
-      });
-
-      // Extract PIDs from the matching lines
-      const pids = matching_lines.map(line => {
-        // Split the line by spaces and filter out empty elements
-        const columns = line.trim().split(/\s+/);
-        return parseInt(columns[1], 10); // PID is the second column
-      }).filter(function(pid) {
-        return !isNaN(pid);
-      }); // Filter out NaN values (if any)
-
-      const is_running = pids.length > 0;
-      return [is_running, pids];
+      const name = program_name.trim().toLowerCase();
+      if(!name) return [false, []];
+      const executable = name.endsWith('.exe') ? name : name + '.exe';
+      const output = this.jsl.inter.env.execSync('tasklist /fo csv /nh').toString();
+      const pids = [];
+      for(const line of output.split('\n')) {
+        const match = /^"([^"]+)","(\d+)",/.exec(line.trim());
+        if(!match) continue;
+        const image = match[1].toLowerCase();
+        if(image === name || image === executable) pids.push(Number(match[2]));
+      }
+      return [pids.length > 0, pids];
     } catch(err) {
       this.jsl.inter.env.error('@isProgramRunning: ' + err);
       return [false, []];
@@ -132,13 +134,15 @@ class PRDC_JSLAB_LIB_SYSTEM {
 
   /**
    * Attempts to kill a process by its process ID.
-   * @param {number} pid - The process ID of the process to kill.
+   * @param {number|string} pid Positive process ID as an integer or decimal string.
    * @returns {string|boolean} The output of the kill command as a string, or false if an error occurred.
    */
   killProcess(pid) {
+    if(typeof pid === 'string' && /^\d+$/.test(pid.trim())) pid = Number(pid);
+    if(!Number.isSafeInteger(pid) || pid <= 0) return false;
     try {
-      // Execute the tasklist command and get the output
-      return this.jsl.inter.env.execSync('taskkill /pid ' + pid + ' /T /F').toString();
+      const output = this.jsl.inter.env.execSync('taskkill /pid ' + pid + ' /T /F');
+      return output === false ? false : output.toString();
     } catch(err) {
       this.jsl.inter.env.error('@killProcess: ' + err);
       return false;
@@ -148,12 +152,13 @@ class PRDC_JSLAB_LIB_SYSTEM {
   /**
    * Callback called on new pty data
    * @param {Object} data - Data from pty.
+   * @returns {void}
    */
   _onPtyData(data) {
+    if(!Number.isSafeInteger(data?.id)) return;
     const terminal = this.open_terminals[data.id];
     if(!terminal) return;
     if(data.type == 'exit') {
-      delete this.open_terminals[data.id];
       terminal.onExit();
     } else if(data.type == 'data') {
       terminal.onData(data.buffer);
@@ -162,11 +167,22 @@ class PRDC_JSLAB_LIB_SYSTEM {
 
   /**
    * Closes the PTY sessions opened by this sandbox system module.
+   * @returns {void}
    */
   _clear() {
     const terminals = Object.values(this.open_terminals);
     this.open_terminals = {};
-    for(const terminal of terminals) terminal.kill();
+    const errors = [];
+    for(const terminal of terminals) {
+      try {
+        terminal.kill();
+      } catch(error) {
+        errors.push(error);
+      } finally {
+        terminal._retire?.();
+      }
+    }
+    if(errors.length) throw new AggregateError(errors, errors.map(error => String(error?.message || error)).join('\n'));
   }
 }
 
@@ -179,16 +195,21 @@ class PRDC_JSLAB_SYSTEM_TERMINAL {
 
   /**
    * Creates a terminal wrapper instance.
-   * @param {Object} jsl Reference to the main JSLAB object.
+   * @param {Object} system System submodule owning the terminal.
    * @param {string} id - PTY session id.
-   * @param {Function} onData - Callback invoked on terminal output (string).
-   * @param {Function} onExit - Callback invoked when the terminal exits.
+   * @param {Function} [onData] - Callback invoked on terminal output (string).
+   * @param {Function} [onExit] - Callback invoked when the terminal exits.
    */
-  constructor(jsl, id, onData, onExit) {
-    this.jsl = jsl;
+  constructor(system, id, onData, onExit) {
+    this.jsl = system.jsl;
+    Object.defineProperty(this, '_system', { value: system });
     this.id = id;
+    this._generation = this.jsl.inter.execution?.generation;
     this._onData = onData;
     this._onExit = onExit;
+    this._ownsExit = () => this._generation === this.jsl.inter.execution?.generation;
+    this._ownsData = () => this._ownsExit() && !this._closed;
+    this._observedDataPromise = PRDC_JSLAB_EXECUTION.createCallbackPromiseObserver(this.jsl);
   }
 
   /**
@@ -197,6 +218,7 @@ class PRDC_JSLAB_SYSTEM_TERMINAL {
    * @returns {*} Synchronous IPC result from the main process.
    */
   write(str) {
+    if(this._system.open_terminals[this.id] !== this) return false;
     var buf = Buffer.from(str, "utf8").toString("base64");
     return this.jsl.inter.env.sendPty('write', {id: this.id, buffer: buf});
   }
@@ -208,8 +230,13 @@ class PRDC_JSLAB_SYSTEM_TERMINAL {
    */
   onData(buffer) {
     if(this.jsl.inter.format.isFunction(this._onData)) {
-      var str = Buffer.from(buffer, "base64").toString("utf8");
-      this._onData(str);
+      try {
+        const str = Buffer.from(buffer, "base64").toString("utf8");
+        PRDC_JSLAB_EXECUTION.invokeActivityCallback(this.jsl, this._onData, this, [str], this._ownsData,
+          this._observedDataPromise);
+      } catch(error) {
+        void PRDC_JSLAB_EXECUTION.reportCallbackError(this.jsl, error, this._ownsData);
+      }
     }
   }
 
@@ -218,8 +245,10 @@ class PRDC_JSLAB_SYSTEM_TERMINAL {
    * @returns {void}
    */
   onExit() {
-    if(this.jsl.inter.format.isFunction(this._onExit)) {
-      this._onExit();
+    const callback = this._onExit;
+    this._retire();
+    if(this.jsl.inter.format.isFunction(callback)) {
+      PRDC_JSLAB_EXECUTION.invokeActivityCallback(this.jsl, callback, undefined, [], this._ownsExit);
     }
   }
 
@@ -228,6 +257,20 @@ class PRDC_JSLAB_SYSTEM_TERMINAL {
    * @returns {*} Synchronous IPC result from the main process.
    */
   kill() {
-    return this.jsl.inter.env.sendPty('kill', {id: this.id});
+    if(this._closed) return false;
+    const stopped = this.jsl.inter.env.sendPty('kill', {id: this.id});
+    this._retire();
+    return stopped;
+  }
+
+  /**
+   * Releases callbacks and removes this exact terminal from the workspace.
+   * @returns {void}
+   */
+  _retire() {
+    this._closed = true;
+    const terminals = this._system.open_terminals;
+    if(terminals[this.id] === this) delete terminals[this.id];
+    this._onData = this._onExit = undefined;
   }
 }

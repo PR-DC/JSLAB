@@ -28,6 +28,7 @@ class PRDC_JSLAB_WEB_LATEX_EDITOR_HOST extends PRDC_JSLAB_WEB_LATEX {
   /**
    * Delivers an open request after the editor has installed its event handler.
    * @param {Object} project Project path and optional main document.
+   * @returns {void}
    */
   queue(project) {
     this.pending = project;
@@ -40,6 +41,7 @@ class PRDC_JSLAB_WEB_LATEX_EDITOR_HOST extends PRDC_JSLAB_WEB_LATEX {
   /**
    * Registers the controller's project-open listener.
    * @param {Function} listener Project open callback.
+   * @returns {void}
    */
   onOpen(listener) {
     this.open_listener = listener;
@@ -49,6 +51,7 @@ class PRDC_JSLAB_WEB_LATEX_EDITOR_HOST extends PRDC_JSLAB_WEB_LATEX {
   /**
    * Registers the controller's unsaved-changes close listener.
    * @param {Function} listener Close callback.
+   * @returns {void}
    */
   onClose(listener) {
     this.close_listener = listener;
@@ -68,7 +71,18 @@ class PRDC_JSLAB_WEB_LATEX_EDITOR_HOST extends PRDC_JSLAB_WEB_LATEX {
   }
 
   /**
+   * Invalidates any unpublished WebAssembly build when the editor closes.
+   * @returns {void}
+   */
+  dispose() {
+    this.wasm_build.clear();
+  }
+
+  /**
    * Invalidates the old build after a project is opened successfully.
+   * @param {*} target
+   * @param {*} source
+   * @returns {Promise<*>}
    */
   async open(target, source) {
     const project = await super.open(target, source);

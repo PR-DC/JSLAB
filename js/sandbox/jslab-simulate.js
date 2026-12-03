@@ -5,10 +5,14 @@
  * info@pr-dc.com
  */
 
+const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
+
 /**
  * Class for Simulate data and animation within a JSLAB sandbox.
  */
 class PRDC_JSLAB_SANDBOX_SIMULATE {
+
+  static #active_requests = new Map();
 
   /**
    * Copies a script's simulation options and converts workspace parameters for transport.
@@ -25,31 +29,49 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
   }
 
   /**
+   * Checks whether a script still owns a request in this workspace.
+   * @param {Object} jsl Active JSLAB runtime.
+   * @param {string|undefined} id Script request identifier, absent for manual operations.
+   * @returns {boolean} Whether the operation can use this workspace.
+   */
+  static _ownsRequest(jsl, id) {
+    if(id == null) return true;
+    const request = this.#active_requests.get(id);
+    return Boolean(request && request.jsl === jsl && !request.workspace?.aborted);
+  }
+
+  /**
    * Binds an outstanding simulation request to sandbox interruption.
    * @param {Object} jsl Active JSLAB runtime.
    * @param {Object} options Script options.
    * @param {Function} sanitize Converts parameters for the receiving host.
    * @param {Function} run Starts the host request with an identifier.
    * @param {Function} cancel Cancels the identified host request.
-   * @returns {Promise<*>} Host response or false if interrupted before sending.
+   * @returns {Promise<*>} Host response or false if the workspace has cancelled the request.
    */
   static async _runRequest(jsl, options, sanitize, run, cancel) {
     const id = crypto.randomUUID();
-    const owner = {};
-    let cancelled = false;
+    const owner = new AbortController();
+    const signal = owner.signal;
+    const workspace = jsl.inter?.execution?.signal?.();
+    if(workspace?.aborted) return false;
+    const NativePromise = jsl._Promise || Promise;
     let sent = false;
-    jsl.addForCleanup(owner, () => {
-      cancelled = true;
+    const unregister = jsl.addForCleanup(owner, () => {
+      this.#active_requests.delete(id);
+      owner.abort();
       if(sent) return cancel(id);
     });
     try {
-      const request = await this._requestOptions(options, sanitize);
-      if(cancelled) return false;
+      const request = await PRDC_JSLAB_EXECUTION.waitForOperation(this._requestOptions(options, sanitize), signal, NativePromise);
+      if(signal.aborted || workspace?.aborted) return false;
       sent = true;
-      return await run(request, id);
+      this.#active_requests.set(id, { jsl, workspace, signal });
+      const result = await PRDC_JSLAB_EXECUTION.waitForOperation(run(request, id), signal, NativePromise);
+      return signal.aborted || workspace?.aborted ? false : result;
     } finally {
-      const index = jsl.cleanup_registry.findIndex(entry => entry.obj === owner);
-      if(index >= 0) jsl.cleanup_registry.splice(index, 1);
+      this.#active_requests.delete(id);
+      unregister();
     }
   }
 
@@ -58,12 +80,23 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
    * @param {Object} jsl Active JSLAB runtime.
    * @param {string} expression Workspace expression.
    * @param {Function} getSanitizer Loads the host value conversion function.
+   * @param {string} [request_id] Script operation that requested this binding.
    * @returns {Promise<Object>} Safe value or structured error.
    */
-  static async _resolveWorkspaceValue(jsl, expression, getSanitizer) {
+  static async _resolveWorkspaceValue(jsl, expression, getSanitizer, request_id) {
+    const signal = jsl.inter.execution?.signal?.();
+    const NativePromise = jsl._Promise || Promise;
+    const ensureActive = () => {
+      if(!this._ownsRequest(jsl, request_id)) throw Error(jsl.inter.lang?.currentString?.(675) || 'Simulate request cancelled.'); /* lang-fixed */
+      signal?.throwIfAborted();
+    };
     try {
-      const sanitize = await getSanitizer();
-      const value = await jsl.inter.eval.evalString('(' + String(expression || '') + ')');
+      ensureActive();
+      const sanitize = await PRDC_JSLAB_EXECUTION.waitForOperation(getSanitizer(), signal, NativePromise);
+      ensureActive();
+      const pending = jsl.inter.eval.evalString('(' + String(expression || '') + ')');
+      const value = await PRDC_JSLAB_EXECUTION.waitForOperation(pending, signal, NativePromise);
+      ensureActive();
       return { success: true, js_value: sanitize(value) };
     } catch(error) {
       return { success: false, error: String(error?.message || error),
@@ -83,8 +116,11 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
 
   /**
    * Publishes a complete simulation result as one lossless workspace value.
+   * @param {*} data
+   * @returns {*}
    */
   _publishSimulateResult(data) {
+    if(!PRDC_JSLAB_SANDBOX_SIMULATE._ownsRequest(this.jsl, data?.request_id)) return false;
     var result = data && data.result || {};
     var columns = Array.isArray(result.columns) ? result.columns.map(String) : [];
     if(!columns.length) {
@@ -130,6 +166,8 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
 
   /**
    * Extracts moving MultiBody frame coordinates from the last simulation.
+   * @param {*} diagram
+   * @returns {(null|Object)}
    */
   _simulateAnimationData(diagram) {
     var simulation = this.context.simulation;
@@ -145,6 +183,8 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
 
   /**
    * Copies only serializable numeric fields from Plotly's managed camera object.
+   * @param {*} camera
+   * @returns {(null|Object)}
    */
   _simulateCameraSnapshot(camera) {
     if(!camera || typeof camera != 'object') {
@@ -164,6 +204,9 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
 
   /**
    * Calculates a bounded orthographic scene scale for wheel zoom.
+   * @param {*} scale
+   * @param {*} delta
+   * @returns {*}
    */
   _simulateZoomScale(scale, delta) {
     scale = Number(scale);
@@ -177,15 +220,97 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
 
   /**
    * Opens a shared JSLAB 3D mechanism figure with a time slider.
+   * @param {Object} [diagram] Diagram identity and playback options.
+   * @param {AbortSignal} [owner_signal] Lifetime of the request that asked to open the figure.
+   * @returns {Promise<number|false>} Figure ID or false when setup cannot complete.
    */
-  async _openSimulateAnimation(diagram = {}) {
+  async _openSimulateAnimation(diagram = {}, owner_signal) {
+    const request_id = diagram.request_id;
+    if(!PRDC_JSLAB_SANDBOX_SIMULATE._ownsRequest(this.jsl, request_id)) return false;
+    const request_signal = PRDC_JSLAB_SANDBOX_SIMULATE.#active_requests.get(request_id)?.signal;
+    const workspace_signal = this.jsl.inter.execution.signal();
+    const signals = [workspace_signal, owner_signal, request_signal].filter(Boolean);
+    const signal = signals.length > 1 ? AbortSignal.any(signals) : workspace_signal;
+    if(signal.aborted) return false;
     var animation_options = diagram.options || {};
     var animation = this._simulateAnimationData(diagram);
     if(!animation || !animation.length) {
       this._env.error(this.jsl.inter.lang.string(677), false);
       return false;
     }
-    var scene = await this._env._createSimulateScene(animation.xml, animation.time, animation.variables, animation.resources);
+    const NativePromise = this.jsl._Promise || Promise;
+    const figures = this.jsl.inter.figures;
+    let finish;
+    const stopped = new NativePromise(resolve => { finish = resolve; });
+    let scene, figure, release_view;
+    var disposed = false;
+    var dispose = () => {
+      if(disposed) return;
+      disposed = true;
+      try {
+        release_view?.();
+      } finally {
+        scene?.dispose();
+      }
+    };
+    const closeFigure = () => {
+      if(figure && figures.getFigure(figure.fid) === figure) return figure.close();
+    };
+    const report = error => this._env.error(String(error), false);
+    const cancel = () => {
+      finish(false);
+      try { dispose(); } catch(error) { report(error); }
+      try { void NativePromise.resolve(closeFigure()).catch(report); } catch(error) { report(error); }
+    };
+    const prepare = async () => {
+      try {
+        const loaded = await this._env._createSimulateScene(animation.xml, animation.time, animation.variables,
+          animation.resources, signal);
+        if(disposed || signal.aborted) {
+          loaded?.dispose();
+          return false;
+        }
+        scene = loaded;
+        const plot = this._createSimulateAnimationPlot(scene);
+        figure = figures.getFigure(plot.fid);
+        figure._disposeAnimation = () => {
+          if(!disposed) finish?.(false);
+          dispose();
+        };
+        await plot.ready;
+        if(disposed) return false;
+        if(diagram.file_name) await figure.setTitle(String(diagram.file_name));
+        if(disposed) return false;
+        if(figure.dom?.body) {
+          const fid = await this._configureSimulateAnimation(scene, figure, plot, animation, animation_options,
+            () => !disposed, release => { release_view = release; });
+          if(fid || disposed) return fid;
+        }
+        dispose();
+        await closeFigure();
+        return false;
+      } catch(error) {
+        if(disposed) return false;
+        try { dispose(); } catch(cleanup_error) { report(cleanup_error); }
+        try { await closeFigure(); } catch(cleanup_error) { report(cleanup_error); }
+        throw error;
+      }
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      return await NativePromise.race([prepare(), stopped]);
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      finish = undefined;
+    }
+  }
+
+  /**
+   * Creates the initial mesh plot for a simulation scene.
+   * @param {Object} scene Simulation scene and bounds.
+   * @returns {Object} Plot handle.
+   */
+  _createSimulateAnimationPlot(scene) {
     var maximum_span = Math.max(...scene.bounds.map(function(range) {
       return range[1] - range[0];
     }), 1e-6);
@@ -193,13 +318,7 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
       var center = (range[0] + range[1]) / 2;
       return [center - maximum_span * 0.62, center + maximum_span * 0.62];
     });
-    var geometry = function(index) {
-      return scene.rigid ? scene.partFrame(index) : scene.frame(index);
-    };
-    var initial = geometry(0);
-    var materials = new Map(initial.map(batch => [batch.id, {
-      color: batch.color, facecolor: batch.facecolor, lighting: batch.lighting
-    }]));
+    var initial = scene.rigid ? scene.partFrame(0) : scene.frame(0);
     var used_figure_ids = Object.keys(this.jsl.inter.figures.open_figures).map(Number)
       .filter(Number.isFinite);
     var animation_figure_id = used_figure_ids.length ? Math.max.apply(null, used_figure_ids) + 1 : 1;
@@ -215,43 +334,68 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
     plot.ylabel('y'); /* lang-fixed */
     plot.zlabel('z'); /* lang-fixed */
     plot.axis('equal');
-    try {
-      await plot.ready;
-    } catch(error) {
-      scene.dispose();
-      throw error;
-    }
-    if(diagram.file_name) {
-      await this.jsl.inter.figures.setFigureTitle(plot.fid, String(diagram.file_name));
-    }
-    var figure = this.jsl.inter.figures.open_figures[plot.fid];
-    var doc = figure && figure.dom;
-    if(!doc || !doc.body) {
-      scene.dispose();
-      return plot.fid;
-    }
-    if(doc.defaultView) {
-      doc.defaultView.addEventListener('beforeunload', function() {
-        scene.dispose();
-      }, { once: true });
-    }
+    return plot;
+  }
+
+  /**
+   * Installs camera and playback controls for a live Simulate figure.
+   * @param {Object} scene Simulation scene.
+   * @param {Object} figure Owning figure.
+   * @param {Object} plot Mesh plot.
+   * @param {Object} animation Simulation samples.
+   * @param {Object} animation_options Playback options.
+   * @param {Function} isOpen Reports whether the scene is still owned by the figure.
+   * @param {Function} setRelease Registers release of view resources.
+   * @returns {Promise<number|false>} Figure ID or false if it closed during setup.
+   */
+  async _configureSimulateAnimation(scene, figure, plot, animation, animation_options, isOpen, setRelease) {
+    var doc = figure.dom;
+    var view = doc.defaultView;
+    var listeners = new AbortController();
+    var frames = new Set();
+    var releaseRelayout;
+    let pending_camera, camera_frame = null;
+    setRelease(() => {
+      listeners.abort();
+      // The renderer can already be gone when the sandbox receives the close notification.
+      for(const id of frames) {
+        try { view.cancelAnimationFrame(id); } catch {}
+      }
+      frames.clear();
+      pending_camera = undefined;
+      try { releaseRelayout?.(); } catch {}
+    });
+    view?.addEventListener('beforeunload', figure._disposeAnimation, { signal: listeners.signal, once: true });
+    var scheduleFrame = callback => {
+      if(!isOpen() || !view) return null;
+      var id = view.requestAnimationFrame(() => {
+        frames.delete(id);
+        if(isOpen()) callback();
+      });
+      frames.add(id);
+      return id;
+    };
+    var geometry = index => scene.rigid ? scene.partFrame(index) : scene.frame(index);
+    var materials = new Map(plot.traces.map(batch => [batch.id, {
+      color: batch.color, facecolor: batch.facecolor, lighting: batch.lighting
+    }]));
     var plot_context = figure.context && figure.context.plot;
     var animation_index = 0;
     var rigid_playback = scene.rigid && plot_context &&
-      plot_context.initMeshAnimation(() => geometry(animation_index));
+      plot_context.initMeshAnimation(() => isOpen() ? geometry(animation_index) : []);
     var plot_container = plot_context && plot_context.plot_cont;
     var camera_zoom = 1.35;
     var base_aspect = null;
     var camera_drag = null;
     var cameraSnapshot = this._simulateCameraSnapshot.bind(this);
     var zoomScale = this._simulateZoomScale.bind(this);
-    var applyCameraZoom = function() {
+    var applyCameraZoom = async function() {
       var scene = plot_container && plot_container._fullLayout &&
         plot_container._fullLayout.scene && plot_container._fullLayout.scene._scene;
       var glplot = scene && scene.glplot;
       if(!glplot || typeof glplot.getAspectratio != 'function' ||
           !plot_context || typeof plot_context.relayout != 'function') {
-        return Promise.resolve();
+        return;
       }
       glplot.clipToBounds = false;
       if(!base_aspect) {
@@ -267,23 +411,23 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
           Math.abs(layout.aspectratio.x - aspect.x) < 1e-9 &&
           Math.abs(layout.aspectratio.y - aspect.y) < 1e-9 &&
           Math.abs(layout.aspectratio.z - aspect.z) < 1e-9) {
-        return Promise.resolve();
+        return;
       }
       return plot_context.relayout({
         'scene.aspectmode': 'manual',
         'scene.aspectratio': aspect
       });
     };
-    applyCameraZoom();
     var zoom_pending = false;
     var layout_frame = null;
     var layout_busy = false;
     var queueZoomLayout = function() {
+      if(!isOpen()) return;
       zoom_pending = true;
-      if(layout_frame !== null || layout_busy || !doc.defaultView) {
+      if(layout_frame !== null || layout_busy) {
         return;
       }
-      layout_frame = doc.defaultView.requestAnimationFrame(function() {
+      layout_frame = scheduleFrame(function() {
         layout_frame = null;
         zoom_pending = false;
         layout_busy = true;
@@ -295,6 +439,7 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
         });
       });
     };
+    queueZoomLayout();
     var updateCameraView = function(camera) {
       var scene_layout = plot_container && plot_container._fullLayout &&
         plot_container._fullLayout.scene;
@@ -323,12 +468,22 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
         scene.glplot.redraw();
       }
     };
+    const queueCameraView = camera => {
+      pending_camera = camera;
+      if(camera_frame !== null) return;
+      camera_frame = scheduleFrame(() => {
+        camera_frame = null;
+        const latest = pending_camera;
+        pending_camera = undefined;
+        updateCameraView(latest);
+      });
+    };
     var beginCameraInteraction = function(event) {
       if(!plot_container || event.target !== plot_container &&
           !plot_container.contains(event.target) || ![0, 1, 2].includes(event.button)) {
         return;
       }
-      var camera = cameraSnapshot(plot_container._fullLayout.scene.camera);
+      var camera = cameraSnapshot(pending_camera || plot_container._fullLayout.scene.camera);
       if(!camera) {
         return;
       }
@@ -409,7 +564,7 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
           camera_drag.camera.eye[key] = camera_drag.initial.center[key] + direction[key];
         }
       }
-      updateCameraView(camera_drag.camera);
+      queueCameraView(camera_drag.camera);
       event.preventDefault();
       event.stopImmediatePropagation();
     };
@@ -417,13 +572,11 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
       if(!camera_drag || event.pointerId != null && event.pointerId !== camera_drag.pointer) {
         return;
       }
-      var camera = camera_drag.camera;
       var target = camera_drag.target;
       if(typeof target.hasPointerCapture == 'function' && target.hasPointerCapture(camera_drag.pointer)) {
         target.releasePointerCapture(camera_drag.pointer);
       }
       camera_drag = null;
-      updateCameraView(camera);
       event.preventDefault();
       event.stopImmediatePropagation();
     };
@@ -444,7 +597,7 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
       if(event.deltaMode == 1) {
         delta *= 16;
       } else if(event.deltaMode == 2) {
-        delta *= doc.defaultView.innerHeight || 600;
+        delta *= view?.innerHeight || 600;
       }
       var zoom = zoomScale(camera_zoom, delta);
       if(zoom === null || zoom == camera_zoom) {
@@ -456,53 +609,61 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
       event.stopImmediatePropagation();
     };
     if(plot_container && doc) {
+      var restore_zoom_pending = false;
       var preserveZoomAfterClick = function(event) {
-        if(event.target !== plot_container && !plot_container.contains(event.target) ||
-            !doc.defaultView) {
+        if(restore_zoom_pending || !isOpen() ||
+            (event.target !== plot_container && !plot_container.contains(event.target))) {
           return;
         }
-        doc.defaultView.requestAnimationFrame(function() {
-          doc.defaultView.requestAnimationFrame(queueZoomLayout);
-        });
+        restore_zoom_pending = true;
+        scheduleFrame(() => scheduleFrame(() => {
+          restore_zoom_pending = false;
+          queueZoomLayout();
+        }));
       };
-      doc.addEventListener('pointerdown', beginCameraInteraction, true);
-      doc.addEventListener('pointermove', moveCameraInteraction, true);
-      doc.addEventListener('pointerup', endCameraInteraction, true);
-      doc.addEventListener('pointercancel', endCameraInteraction, true);
-      doc.addEventListener('mousedown', blockNativeCameraMouse, true);
-      doc.addEventListener('mousemove', blockNativeCameraMouse, true);
-      doc.addEventListener('mouseup', blockNativeCameraMouse, true);
+      var capture = { capture: true, signal: listeners.signal };
+      doc.addEventListener('pointerdown', beginCameraInteraction, capture);
+      doc.addEventListener('pointermove', moveCameraInteraction, capture);
+      doc.addEventListener('pointerup', endCameraInteraction, capture);
+      doc.addEventListener('pointercancel', endCameraInteraction, capture);
+      doc.addEventListener('lostpointercapture', event => {
+        if(camera_drag && camera_drag.pointer === event.pointerId && camera_drag.target === event.target) {
+          camera_drag = null;
+        }
+      }, capture);
+      doc.addEventListener('mousedown', blockNativeCameraMouse, capture);
+      doc.addEventListener('mousemove', blockNativeCameraMouse, capture);
+      doc.addEventListener('mouseup', blockNativeCameraMouse, capture);
       doc.addEventListener('wheel', zoomCameraInteraction,
-        { capture: true, passive: false });
-      doc.addEventListener('click', preserveZoomAfterClick, true);
+        { ...capture, passive: false });
+      doc.addEventListener('click', preserveZoomAfterClick, capture);
       doc.addEventListener('contextmenu', function(event) {
         if(event.target === plot_container || plot_container.contains(event.target)) {
           event.preventDefault();
         }
-      }, true);
-      doc.addEventListener('dblclick', preserveZoomAfterClick, true);
+      }, capture);
+      doc.addEventListener('dblclick', preserveZoomAfterClick, capture);
     }
     if(plot_container && typeof plot_container.on == 'function') {
-      plot_container.on('plotly_relayout', function() {
+      var onRelayout = function() {
         if(camera_zoom != 1) {
           queueZoomLayout();
         }
-      });
+      };
+      plot_container.on('plotly_relayout', onRelayout);
+      releaseRelayout = () => plot_container.removeListener?.('plotly_relayout', onRelayout);
     }
-    if(doc.defaultView) {
-      doc.defaultView.addEventListener('resize', function() {
-        queueZoomLayout();
-      });
-    }
-    await this.jsl.inter.gui.animationControls(plot.fid, Object.assign({}, animation_options, {
+    view?.addEventListener('resize', queueZoomLayout, { signal: listeners.signal });
+    var controls = await this.jsl.inter.gui.animationControls(plot.fid, Object.assign({}, animation_options, {
       time: animation.time,
       play: !!(animation_options.play || animation_options.loop),
       onFrame: function(index) {
+        if(!isOpen()) return;
         animation_index = index;
         if(rigid_playback) {
           plot_context.updateMeshTransforms(scene.transforms(index));
         } else {
-          plot.updateById(geometry(index).map(function(batch) {
+          return plot.updateById(geometry(index).map(function(batch) {
             if(scene.fixed_topology) {
               delete batch.i;
               delete batch.j;
@@ -527,7 +688,11 @@ class PRDC_JSLAB_SANDBOX_SIMULATE {
         }
       }
     }));
-    return plot.fid;
+    if(!isOpen()) {
+      controls?.dispose?.();
+      return false;
+    }
+    return controls ? plot.fid : false;
   }
 }
 

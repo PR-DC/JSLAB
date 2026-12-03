@@ -10,6 +10,7 @@ const { PRDC_JSLAB_EDITOR_DEBUGGER_PANE_VIEW } = require("./debugger-pane-view")
  * Reuses the host's panel implementation without moving execution or variables.
  */
 class PRDC_JSLAB_EDITOR_DEBUGGER_PANE {
+
   /**
    * Initializes the editor debugger pane instance.
    * @param {*} document Document.
@@ -34,6 +35,7 @@ class PRDC_JSLAB_EDITOR_DEBUGGER_PANE {
   /**
    * Updates.
    * @param {*} state State.
+   * @returns {void}
    */
   update(state) {
     const old = this.view.state;
@@ -55,6 +57,7 @@ class PRDC_JSLAB_EDITOR_DEBUGGER_PANE {
   /**
    * Shows.
    * @param {*} [automatic] Automatic.
+   * @returns {void}
    */
   show(automatic = false) {
     this.visible = true;
@@ -66,6 +69,7 @@ class PRDC_JSLAB_EDITOR_DEBUGGER_PANE {
   /**
    * Hides.
    * @param {*} [manual] Manual.
+   * @returns {void}
    */
   hide(manual = true) {
     this.view.menu.close();
@@ -79,6 +83,7 @@ class PRDC_JSLAB_EDITOR_DEBUGGER_PANE {
 
   /**
    * Toggles.
+   * @returns {void}
    */
   toggle() {
     if(this.visible) {
@@ -90,6 +95,7 @@ class PRDC_JSLAB_EDITOR_DEBUGGER_PANE {
 
   /**
    * Restores source space when hidden and preserves the splitter ratio.
+   * @returns {void}
    */
   _layout() {
     this.element.hidden = !this.visible;

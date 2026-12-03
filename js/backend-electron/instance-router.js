@@ -127,6 +127,7 @@ class PRDC_JSLAB_INSTANCE_ROUTER {
 
   /**
    * Starts local server for receiving file-open requests.
+   * @returns {void}
    */
   start() {
     var obj = this;
@@ -161,6 +162,7 @@ class PRDC_JSLAB_INSTANCE_ROUTER {
 
   /**
    * Stops local file-open request server and clears stale state.
+   * @returns {void}
    */
   stop() {
     if(this.open_request_server) {
@@ -181,6 +183,7 @@ class PRDC_JSLAB_INSTANCE_ROUTER {
 
   /**
    * Writes the current instance as the last active one.
+   * @returns {void}
    */
   markAsLastActive() {
     try {
@@ -195,6 +198,7 @@ class PRDC_JSLAB_INSTANCE_ROUTER {
   /**
    * Tracks focus/show events so this instance becomes the last active one.
    * @param {BrowserWindow} win - Window to track.
+   * @returns {void}
    */
   trackWindowActivity(win) {
     var obj = this;
@@ -212,6 +216,7 @@ class PRDC_JSLAB_INSTANCE_ROUTER {
   /**
    * Handles an incoming file-open message.
    * @param {string} message - JSON message.
+   * @returns {void}
    */
   _handleOpenRequestMessage(message) {
     var payload;
@@ -248,6 +253,7 @@ class PRDC_JSLAB_INSTANCE_ROUTER {
   /**
    * Clears the last-active record if it targets the specified endpoint.
    * @param {string} endpoint - Endpoint to clear.
+   * @returns {void}
    */
   _clearLastActiveInstance(endpoint) {
     var state = this._readLastActiveInstance();
@@ -260,6 +266,7 @@ class PRDC_JSLAB_INSTANCE_ROUTER {
 
   /**
    * Clears the last-active record when it belongs to this process.
+   * @returns {void}
    */
   _clearLastActiveInstanceIfCurrent() {
     this._clearLastActiveInstance(this.instance_endpoint);

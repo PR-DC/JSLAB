@@ -10,11 +10,13 @@ const path = require('path');
 const http = require('http');
 const os = require('os');
 const cp = require('child_process');
+const { pipeline } = require('node:stream');
 
 /**
  * Adapts native files, HTTP previews and the standalone module compiler.
  */
 class PRDC_JSLAB_ELECTRON_PRESENTATION_TRANSPORT {
+
   /**
    * Connects the presentation controller to native resources.
    * @param {Object} presentation Shared presentation controller.
@@ -40,6 +42,7 @@ class PRDC_JSLAB_ELECTRON_PRESENTATION_TRANSPORT {
   /**
    * Runs the standalone module compiler with the prepared shared arguments.
    * @param {Array<string>} args Compiler arguments.
+   * @returns {void}
    */
   bundle(args) {
     cp.execFileSync(this._getEsbuildExecutable(), args, { windowsHide: true });
@@ -48,53 +51,75 @@ class PRDC_JSLAB_ELECTRON_PRESENTATION_TRANSPORT {
   /**
    * Starts or reuses the internal HTTP server that serves the presentation.
    * @param {String} file_path - Absolute path to the presentation directory.
+   * @param {AbortSignal} [signal] Lifetime of the window using the server.
    * @returns {Promise<String>} Resolves to the presentation URL.
    */
-  _startPresentation(file_path) {
-    var key = path.resolve(file_path);
-    var cached = this.presentation_servers.get(key);
-    if(cached) {
-      if(cached.url) {
-        return Promise.resolve(cached.url);
-      }
-      if(cached.promise) {
-        return cached.promise;
-      }
+  _startPresentation(file_path, signal) {
+    if(signal?.aborted) return (this.jsl._Promise || Promise).reject(signal.reason);
+    const key = path.resolve(file_path);
+    const entry = this.presentation_servers.get(key) ?? this._listenForPresentation(key);
+    if(signal) {
+      entry.owners++;
+      signal.addEventListener('abort', () => {
+        if(--entry.owners === 0 && this.presentation_servers.get(key) === entry) {
+          this._stopPresentationServer(key);
+        }
+      }, { once: true });
     }
+    return entry.promise;
+  }
 
-    var promise = new Promise((resolve, reject) => {
-      var server = http.createServer(this._handlePresentationRequest.bind(this, key));
-      server.once('error', (err) => {
-        this.presentation_servers.delete(key);
-        reject(err);
-      });
-      server.listen(0, '127.0.0.1', () => {
-        var address = server.address();
-        var url = 'http://127.0.0.1:' + address.port + '/';
-        this.presentation_servers.set(key, {
-          root_path: key,
-          server: server,
-          url: url
+  /**
+   * Starts a loopback listener for a presentation directory.
+   * @param {string} key Resolved presentation directory.
+   * @returns {Object} Server and startup promise.
+   */
+  _listenForPresentation(key) {
+    const NativePromise = this.jsl._Promise || Promise;
+    const server = http.createServer(this._handlePresentationRequest.bind(this, key));
+    const entry = { server, owners: 0 };
+    const isCurrent = () => this.presentation_servers.get(key) === entry;
+    this.presentation_servers.set(key, entry);
+    entry.promise = new NativePromise((resolve, reject) => {
+      entry.rejectReady = reject;
+      const fail = error => {
+        if(isCurrent()) this.presentation_servers.delete(key);
+        entry.rejectReady = undefined;
+        reject(error);
+      };
+      server.once('error', fail);
+      try {
+        server.listen(0, '127.0.0.1', () => {
+          if(!isCurrent()) {
+            if(server.listening) server.close();
+            return;
+          }
+          entry.rejectReady = undefined;
+          resolve('http://127.0.0.1:' + server.address().port + '/');
         });
-        resolve(url);
-      });
+      } catch(error) {
+        fail(error);
+      }
     });
-
-    this.presentation_servers.set(key, { promise: promise });
-    return promise;
+    return entry;
   }
 
   /**
    * Stops the internal HTTP server for one presentation.
    * @param {String} file_path - Absolute or relative path to the presentation directory.
+   * @returns {void}
    */
   _stopPresentationServer(file_path) {
-    var key = path.resolve(file_path);
-    var cached = this.presentation_servers.get(key);
-    if(cached && cached.server) {
-      cached.server.close();
-    }
+    const key = path.resolve(file_path);
+    const cached = this.presentation_servers.get(key);
+    if(!cached) return;
     this.presentation_servers.delete(key);
+    cached.rejectReady?.(Object.assign(Error('Presentation server startup cancelled.'), { name: 'AbortError' }));
+    cached.rejectReady = undefined;
+    if(cached.server.listening) {
+      cached.server.close();
+      cached.server.closeAllConnections();
+    }
   }
 
   /**
@@ -102,6 +127,7 @@ class PRDC_JSLAB_ELECTRON_PRESENTATION_TRANSPORT {
    * @param {String} root_path - Absolute path to the presentation directory.
    * @param {Object} req
    * @param {Object} res
+   * @returns {void}
    */
   _handlePresentationRequest(root_path, req, res) {
     if(req.method != 'GET' && req.method != 'HEAD') {
@@ -153,9 +179,11 @@ class PRDC_JSLAB_ELECTRON_PRESENTATION_TRANSPORT {
    * @param {Object} res
    * @param {String} root_path
    * @param {String} file_path
+   * @returns {void}
    */
   _servePresentationPath(req, res, root_path, file_path) {
     fs.stat(file_path, (err, stats) => {
+      if(res.destroyed) return;
       if(err) {
         res.writeHead(404);
         res.end();
@@ -213,14 +241,9 @@ class PRDC_JSLAB_ELECTRON_PRESENTATION_TRANSPORT {
         return;
       }
 
-      var stream = fs.createReadStream(file_path, { start: start, end: end });
-      stream.on('error', function() {
-        if(!res.headersSent) {
-          res.writeHead(500);
-        }
-        res.end();
-      });
-      stream.pipe(res);
+      const stream = fs.createReadStream(file_path, { start, end });
+      // The response owns the file stream, including when the client disconnects.
+      pipeline(stream, res, () => {});
     });
   }
 
@@ -272,79 +295,95 @@ class PRDC_JSLAB_ELECTRON_PRESENTATION_TRANSPORT {
     }
     return path.join(pkg_dir, 'bin', 'esbuild');
   }
+
   /**
    * Opens a native file preview or a served presentation in its managed window.
    * @param {string} file_path Presentation directory.
    * @param {string} type Optional mode override.
-   * @returns {Promise<Window>} Preview context.
+   * @param {AbortSignal} [signal] Lifetime of the workspace opening the preview.
+   * @returns {Promise<Window|false>} Preview context or false when opening is cancelled.
    */
-  async open(file_path, type) {
-    var obj = this;
-    var presentation_type = type || this.presentation._getPresentationMode(file_path);
-    if(presentation_type == 'standalone') {
-      var url = this.jsl.inter.env.pathJoin(file_path, 'index.html');
-      var wid = this.jsl.inter.windows.openWindow(url);
-    } else {
-      var url = await this.presentation._startPresentation(file_path);
-      var wid = this.jsl.inter.windows.openWindow('url.html');
-    }
-    await this.jsl.inter.windows.open_windows[wid].ready;
-    var context = this.jsl.inter.windows.open_windows[wid].context;
-    var fullscreen = false;
-    if(presentation_type == 'standalone') {
-      while(typeof context.presentation == 'undefined') {
-        await this.jsl.inter.non_blocking.waitMSeconds(1);
+  async open(file_path, type, signal) {
+    const windows = this.jsl.inter.windows;
+    const standalone = (type || this.presentation._getPresentationMode(file_path)) === 'standalone';
+    const wid = windows.openWindow(standalone ? this.jsl.inter.env.pathJoin(file_path, 'index.html') : 'url.html');
+    const win = windows.open_windows[wid];
+    const isCurrent = () => windows._isWindowCurrent(wid, win);
+    let url;
+    try {
+      await this.presentation._waitForCapture(win.ready, signal);
+      if(signal?.aborted) return false;
+      windows._requireCurrentWindow(wid, win);
+      if(standalone) {
+        await this.presentation._waitForCapture(
+          windows._waitForWindowCondition(wid, () => !!win.context.presentation), signal);
+      } else {
+        url = await this.presentation._waitForCapture(this.presentation._startPresentation(file_path, win._closedSignal()), signal);
       }
-      context.document.addEventListener('keydown', (event) => {
-        if(event.key == 'F11') {
-          fullscreen = !fullscreen;
-          obj.jsl.inter.windows.open_windows[wid].setFullscreen(fullscreen);
-        }
-      });
-    } else {
-      context.document.getElementById('webview').src = url;
-      context.document.addEventListener('keydown', function(event) {
-        var key = event.key ? event.key.toLowerCase() : '';
-        if(event.ctrlKey && !event.altKey && !event.shiftKey &&
-            key === 's') {
-          event.preventDefault();
-          context.webview.send('data', { toggle_slide_nav: true });
-        } else if(!event.ctrlKey && !event.altKey && !event.shiftKey &&
-            event.key == 'F9') {
-          event.preventDefault();
-          context.webview.send('data', { toggle_stopwatch: true });
-        }
-      });
-      context.webview.addEventListener('ipc-message', (e) => {
-        if(e.args[0].key !== undefined) {
-          if(e.args[0].key == 'F11') {
+      if(signal?.aborted) return false;
+      windows._requireCurrentWindow(wid, win);
+      const context = win.context;
+      var fullscreen = false;
+      if(standalone) {
+        context.document.addEventListener('keydown', (event) => {
+          if(event.key == 'F11' && isCurrent()) {
             fullscreen = !fullscreen;
-            obj.jsl.inter.windows.open_windows[wid].setFullscreen(fullscreen);
+            win.setFullscreen(fullscreen);
           }
-        }
-      });
+        });
+      } else {
+        context.document.getElementById('webview').src = url;
+        context.document.addEventListener('keydown', function(event) {
+          if(!isCurrent()) return;
+          var key = event.key ? event.key.toLowerCase() : '';
+          if(event.ctrlKey && !event.altKey && !event.shiftKey &&
+              key === 's') {
+            event.preventDefault();
+            context.webview.send('data', { toggle_slide_nav: true });
+          } else if(!event.ctrlKey && !event.altKey && !event.shiftKey &&
+              event.key == 'F9') {
+            event.preventDefault();
+            context.webview.send('data', { toggle_stopwatch: true });
+          }
+        });
+        context.webview.addEventListener('ipc-message', (e) => {
+          if(isCurrent() && e.args?.[0]?.key === 'F11') {
+            fullscreen = !fullscreen;
+            win.setFullscreen(fullscreen);
+          }
+        });
+      }
+      var presentation_title = this.jsl.inter.lang.currentString(514);
+      await this.presentation._waitForCapture(win.setTitle(file_path + ' - ' + presentation_title), signal);
+      if(signal?.aborted) return false;
+      windows._requireCurrentWindow(wid, win);
+      return context;
+    } catch(error) {
+      if(!signal?.aborted && isCurrent()) await win.close();
+      throw error;
+    } finally {
+      if(signal?.aborted && isCurrent()) await win.close();
     }
-    var presentation_title = this.jsl.inter.lang.currentString(514);
-    this.jsl.inter.windows.open_windows[wid].setTitle(file_path + ' - ' + presentation_title);
-    return context;
-}
+  }
 
   /**
    * Resolves the URL accepted by the native editor preview element.
    * @param {string} file_path Presentation directory.
    * @param {string} type Optional mode override.
+   * @param {AbortSignal} signal Lifetime of the editor using the server.
    * @returns {Promise<string>} File path or loopback URL.
    */
-  async editorLocation(file_path, type) {
+  async editorLocation(file_path, type, signal) {
     return (type || this.presentation._getPresentationMode(file_path)) === 'standalone'
       ? this.jsl.inter.env.pathJoin(file_path, 'index.html')
-      : this.presentation._startPresentation(file_path);
+      : this.presentation._startPresentation(file_path, signal);
   }
 
   /**
    * Relays fullscreen requests from the native embedded preview.
    * @param {Window} context Editor context.
    * @param {Function} toggle Toggle fullscreen.
+   * @returns {void}
    */
   bindEditor(context, toggle) {
     context.preview.addEventListener('ipc-message', event => {

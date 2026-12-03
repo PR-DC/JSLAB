@@ -12,6 +12,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_OPTIM_TEST_HELPER {
 
   /**
    * Creates optim harness.
+   * @returns {Object}
    */
   static createOptimHarness() {
     var calls = [];
@@ -40,6 +41,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_OPTIM_TEST_HELPER {
 
     var jsl = {
       inter: {
+        lang: { string: () => 'Invalid minimization bounds or tolerance' },
         array: {
           shuffleIndices: function(arr) {
             return arr.map(function(_value, i) {
@@ -86,6 +88,24 @@ tests.add('optimPowell reduces value of a smooth convex objective', function(ass
   assert.ok(Math.abs(result.x[1] + 2) < 0.25);
 }, { tags: ['unit', 'optim'] });
 
+tests.add('optimPowell rejects iteration limits that cannot stop a nonconverging search', function(assert) {
+  const { optim } = PRDC_JSLAB_SANDBOX_TESTS_OPTIM_TEST_HELPER.createOptimHarness();
+  const objective = () => assert.fail('Minimizer evaluated an unbounded search');
+  for(const maxIterations of [Infinity, NaN, -1, 1.5]) {
+    assert.throws(() => optim.optimPowell(objective, [0], { maxIterations }),
+      error => error instanceof RangeError);
+  }
+  assert.deepEqual(optim.optimPowell(([x]) => x * x, [3], { maxIterations: 0 }), { x: [3], fx: 9 });
+}, { tags: ['unit', 'optim'] });
+
+tests.add('optimPowell does not move small parameters when the gradient is zero', function(assert) {
+  const { optim } = PRDC_JSLAB_SANDBOX_TESTS_OPTIM_TEST_HELPER.createOptimHarness();
+  const start = [1e-24, -1e-24];
+  const result = optim.optimPowell(() => 1, start);
+  assert.deepEqual(result.x, start);
+  assert.equal(result.fx, 1);
+}, { tags: ['unit', 'optim'] });
+
 tests.add('fminbnd locates minimum in 1D interval', function(assert) {
   var harness = PRDC_JSLAB_SANDBOX_TESTS_OPTIM_TEST_HELPER.createOptimHarness();
   var result = harness.optim.fminbnd(function(x) {
@@ -94,6 +114,29 @@ tests.add('fminbnd locates minimum in 1D interval', function(assert) {
 
   assert.approx(result.x, 2, 1e-3);
   assert.approx(result.fx, 1, 1e-6);
+}, { tags: ['unit', 'optim'] });
+
+tests.add('fminbnd keeps its absolute tolerance when the search interval is shifted', function(assert) {
+  const { optim } = PRDC_JSLAB_SANDBOX_TESTS_OPTIM_TEST_HELPER.createOptimHarness();
+  for(const start of [-1e6, 1e6]) {
+    const target = start + 2;
+    const result = optim.fminbnd(x => (x - target) ** 2, start, start + 20, 1e-5);
+    assert.approx(result.x - start, 2, 1e-5);
+    assert.ok(result.fx < 1e-10);
+  }
+}, { tags: ['unit', 'optim'] });
+
+tests.add('fminbnd rejects invalid bounds and stops when adjacent floating-point values cannot be split', function(assert) {
+  const { optim } = PRDC_JSLAB_SANDBOX_TESTS_OPTIM_TEST_HELPER.createOptimHarness();
+  assert.throws(() => optim.fminbnd(x => x, 0, 1, -1), RangeError);
+  assert.throws(() => optim.fminbnd(x => x, 1, 0), RangeError);
+  assert.throws(() => optim.fminbnd(x => x, -Number.MAX_VALUE, Number.MAX_VALUE), RangeError);
+  let calls = 0;
+  const result = optim.fminbnd(x => {
+    assert.ok(++calls <= 4);
+    return x;
+  }, 1, 1 + Number.EPSILON, Number.MIN_VALUE);
+  assert.ok(result.x >= 1 && result.x <= 1 + Number.EPSILON);
 }, { tags: ['unit', 'optim'] });
 
 tests.add('fmin wrappers forward to underlying fmin implementations', function(assert) {

@@ -17,6 +17,7 @@ class PRDC_JSLAB_COMPONENT_TEST_UTILS {
    * @param {string} name Behavior under test.
    * @param {string[]} selectors Controls whose behavior is asserted.
    * @param {Function} callback Test body.
+   * @returns {void}
    */
   static guiTest(tests, type, name, selectors, callback) {
     selectors.forEach(selector => coverage[type].add(selector));
@@ -53,6 +54,7 @@ class PRDC_JSLAB_COMPONENT_TEST_UTILS {
    * @param {string} key Shortcut key.
    * @param {Object} options Modifier keys.
    * @param {string} action Expected host action.
+   * @returns {void}
    */
   static shortcut(assert, fixture, key, options, action) {
     fixture.key(null, key, options);

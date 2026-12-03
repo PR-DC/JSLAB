@@ -29,6 +29,7 @@ const { PRDC_JSLAB_SIMULATE_COMPILER } = require('../simulate/compiler');
 const { safeWorkspaceValue, modelicaLiteral } = PRDC_JSLAB_SIMULATE_COMPILER.getValues();
 
 const { PRDC_JSLAB_SANDBOX_SIMULATE } = require('./jslab-simulate');
+const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
 const fs = require("fs");
 const os = require('os');
 const net = require('net');
@@ -38,7 +39,6 @@ const path = require("path");
 const { pathToFileURL } = require('url');
 const { PRDC_JSLAB_SYMBOLIC_MATH } = require('./sym-math');
 const { folder: giac_folder } = require('../../config/giac.json');
-const window_timers = require('timers');
 const tcpPortUsed = require('tcp-port-used');
 const { pathEqual } = require('path-equal');
 const { Readable, Writable } = require('stream');
@@ -51,7 +51,14 @@ const { PolynomialRegression } = require('ml-regression-polynomial');
 const recast = require('recast');
 const babel_parser = require('@babel/parser');
 var SourceMapConsumer = require("source-map").SourceMapConsumer;
+if(RUNTIME_SCOPE.window === RUNTIME_SCOPE) {
+  // source-map uses its browser loader in Electron windows and its Node loader in workers.
+  const mappings = fs.readFileSync(require.resolve('source-map/lib/mappings.wasm'));
+  SourceMapConsumer.initialize({ 'lib/mappings.wasm': Uint8Array.from(mappings).buffer });
+}
 var { SerialPort } = require('serialport');
+const { errorMonitor, once } = require('node:events');
+const { types: util_types } = require('node:util');
 const jsdoc = require('jsdoc-api');
 var egm96 = require('egm96-universal');
 
@@ -59,6 +66,15 @@ var egm96 = require('egm96-universal');
  * Class for JSLAB electron environment.
  */
 class PRDC_JSLAB_ENV {
+
+  /**
+   * Initializes the source-map cache with native Promises before workspace tracking starts.
+   * @returns {Promise<void>} Source-map initialization.
+   */
+  static async initializeSourceMaps() {
+    const consumer = await new SourceMapConsumer({ version: 3, sources: [], names: [], mappings: '' });
+    consumer.destroy();
+  }
 
   /**
    * Constructs a electron environment submodule object with access to JSLAB's electron environment functions.
@@ -71,9 +87,9 @@ class PRDC_JSLAB_ENV {
     this.runtime_scope = RUNTIME_SCOPE;
     this.is_worker = IS_WORKER_CONTEXT;
     this._subprocesses = new Set();
+    this._subprocess_stops = new WeakMap();
     this._terminal_listeners = new Map();
     this._automation = this.is_worker ? null : new PRDC_JSLAB_SANDBOX_AUTOMATION(this.jsl);
-    const internal_app_path = this.jsl.app_path;
     const wasm = getWasmModules();
 
     if(!this.is_worker) {
@@ -102,16 +118,13 @@ class PRDC_JSLAB_ENV {
         if(!listeners) {
           return;
         }
+        if(data.closed) listeners.release();
         var callbacks = data.type === 'data' ? listeners.data :
           data.type === 'exit' ? listeners.exit : listeners.state;
         if(callbacks) {
-          callbacks.forEach(function(callback) {
-            try {
-              callback(data.type === 'data' ? data.data : data);
-            } catch(error) {
-              obj.error(error);
-            }
-          });
+          for(const callback of Array.from(callbacks)) {
+            if(callbacks.has(callback)) callback(data.type === 'data' ? data.data : data);
+          }
         }
       });
     } else {
@@ -143,10 +156,8 @@ class PRDC_JSLAB_ENV {
     this.recast = recast;
     this.babel_parser = babel_parser;
     this.SourceMapConsumer = SourceMapConsumer;
-    this.SourceMapConsumer.initialize({
-      "lib/mappings.wasm": internal_app_path + '/node_modules/source-map/lib/mappings.wasm',
-    });
     this.SerialPort = SerialPort;
+    this.serial_port_error_monitor = errorMonitor;
     this.jsdoc = jsdoc;
     this.loadPyodide = this._loadPyodide.bind(this);
 
@@ -172,42 +183,68 @@ class PRDC_JSLAB_ENV {
             obj.jsl.inter.eval.evalCodeFromMain(...data);
             break;
           case "simulate-result":
-          case "simulate-animation":
-            Promise.resolve().then(() => action === "simulate-result" ?
-              Boolean(obj._publishSimulateResult(data.data)) : obj._openSimulateAnimation(data.data))
-              .then(value => ipcRenderer.send('JSLAB_SIMULATE_WORKSPACE_RESULT', { id: data.id, success: true, value }),
-                error => ipcRenderer.send('JSLAB_SIMULATE_WORKSPACE_RESULT', {
-                  id: data.id, success: false, error: String(error.message || error)
-                }));
+          case "simulate-animation": {
+            const NativePromise = obj.jsl._Promise || Promise;
+            const execution = obj.jsl.inter.execution;
+            const generation = execution?.generation;
+            const requests = obj._simulate_animation_requests ||= new Map();
+            const owner = action === 'simulate-animation' ? new AbortController() : null;
+            if(owner) requests.set(data.id, owner);
+            const reply = result => {
+              if(owner) requests.delete(data.id);
+              if(!owner?.signal.aborted) ipcRenderer.send('JSLAB_SIMULATE_WORKSPACE_RESULT', { id: data.id, ...result });
+            };
+            // The Simulate window still needs a reply when a workspace clear stops the operation.
+            NativePromise.resolve().then(() => {
+              if(owner?.signal.aborted || generation !== execution?.generation) return false;
+              return action === "simulate-result" ? Boolean(obj._publishSimulateResult(data.data)) :
+                obj._openSimulateAnimation(data.data, owner.signal);
+            }).then(value => reply({ success: true, value }),
+              error => reply({ success: false, error: String(error.message || error) }));
+            break;
+          }
+          case "simulate-animation-cancel":
+            obj._simulate_animation_requests?.get(data.id)?.abort();
             break;
           case "simulate-resolve":
-            return PRDC_JSLAB_SANDBOX_SIMULATE._resolveWorkspaceValue(obj.jsl, data.expression, () => safeWorkspaceValue)
+            return PRDC_JSLAB_SANDBOX_SIMULATE._resolveWorkspaceValue(obj.jsl, data.expression, () => safeWorkspaceValue, data.request_id)
               .then(result => ipcRenderer.send('JSLAB_SIMULATE_WORKSPACE_RESULT', { id: data.id, ...result }));
           case "get-completions":
-            ipcRenderer.send("completions-" + data.request_id,
+            ipcRenderer.send("JSLAB_CONSOLE_RESULT", data.request_id,
               obj.jsl.inter.basic.getCompletions(data.data));
             break;
           case "get-console-properties":
-            ipcRenderer.send("console-properties-" + data.request_id,
+            ipcRenderer.send("JSLAB_CONSOLE_RESULT", data.request_id,
               obj.jsl.inter.format._consoleProperties(data.object_id, data.offset, data.limit));
             break;
+          case "clear-console-objects":
+            obj.jsl.inter.format._clearConsoleObjects();
+            break;
           case "get-console-accessor":
-            ipcRenderer.send("console-accessor-" + data.request_id,
+            ipcRenderer.send("JSLAB_CONSOLE_RESULT", data.request_id,
               obj.jsl.inter.format._consoleAccessor(data.object_id, data.property));
             break;
           case "get-console-preview":
-            ipcRenderer.send("console-preview-" + data.request_id,
+            ipcRenderer.send("JSLAB_CONSOLE_RESULT", data.request_id,
               obj.jsl.inter.basic._getConsolePreview(data.expression));
             break;
           case "is-console-expression-complete":
-            ipcRenderer.send("console-expression-complete-" + data.request_id,
+            ipcRenderer.send("JSLAB_CONSOLE_RESULT", data.request_id,
               obj.jsl.inter.basic._isConsoleExpressionComplete(data.code));
             break;
           case "run-last-script":
             obj.jsl.inter.eval.runLast();
             break;
           case "window-closed":
-            obj.jsl.inter.windows._closedWindow(data);
+            try {
+              if(data?.load_failed) {
+                obj.jsl.inter.windows._closedWindow(data.wid, new Error('@openWindow: ' + obj.jsl.inter.lang.string(174)));
+              } else {
+                obj.jsl.inter.windows._closedWindow(data);
+              }
+            } catch(error) {
+              void obj.jsl.inter.eval.reportAsyncError(error);
+            }
             break;
           case "set-current-path":
             obj.jsl.setPath(data);
@@ -237,128 +274,91 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Opens a window based on the provided ID.
-   * @param {number} id - The ID of the window to open.
-   * @returns {(boolean|BrowserWindow)} - The opened window or false if the window does not exist.
+   * @param {number|string} wid Window identifier.
+   * @param {string} [file] URL of the document to load.
+   * @returns {Array|undefined} Window context and its document readiness promise.
    */
   openWindow(wid, file = "blank.html") {
     if(!this.is_worker) {
       var obj = this;
+      const windows = this.jsl.inter.windows;
+      const win = windows.open_windows[wid];
+      const isCurrent = () => {
+        const current = windows.open_windows[wid];
+        return Boolean(win && (current === win || (win._lifecycle_token && current?._lifecycle_token === win._lifecycle_token)));
+      };
       var sub_context = this.context.open(file, wid);
-      sub_context.addEventListener("error", function(err) {
-        if(err && err.hasOwnProperty('error')) {
-          obj.error(err.error.stack);
-        } else {
-          obj.error(err.message);
+      if(!sub_context) throw new Error('@openWindow: ' + this.jsl.inter.lang.string(174));
+      sub_context.addEventListener('error', async function(event) {
+        event.preventDefault?.();
+        if(!isCurrent() || sub_context.closed) return;
+        const error = event.error ?? new Error(event.message || 'Script error');
+        const source = event.filename ? { path: event.filename, line: event.lineno, column: event.colno } : undefined;
+        try {
+          await obj.jsl.inter.eval.reportAsyncError(error, source);
+        } catch(report_error) {
+          if(isCurrent() && !sub_context.closed) obj.jsl._console.error(report_error);
         }
       });
 
-      var onDocumentReady;
-      var loadCheckInterval = window_timers.setInterval(function() {
-        try {
-          if(sub_context.closed || !obj.jsl.inter.windows.open_windows.hasOwnProperty(wid)) {
-            window_timers.clearInterval(loadCheckInterval);
-            return;
-          }
-          if(onDocumentReady) {
-            onDocumentReady();
-          }
-        } catch{
-          sub_context.close();
-          obj.jsl.inter.windows._closedWindow(wid);
-          window_timers.clearInterval(loadCheckInterval);
-          obj.error('@openWindow: ' + obj.jsl.inter.lang.string(174));
-        }
-      }, 10);
-
-      return [sub_context, new Promise(function(resolve) {
-        var ready_finished = false;
-        onDocumentReady = function() {
-          if(ready_finished || sub_context.closed ||
-              !obj.jsl.inter.windows.open_windows.hasOwnProperty(wid) ||
-              sub_context.location.href === 'about:blank' ||
-              sub_context.document.readyState === 'loading') {
-            return;
-          }
-          ready_finished = true;
-          window_timers.clearInterval(loadCheckInterval);
-          sub_context.wid = wid;
-
-          sub_context.show = function() {
-            return obj.jsl.inter.windows.open_windows[wid].show();
-          };
-          sub_context.hide = function() {
-            return obj.jsl.inter.windows.open_windows[wid].hide();
-          };
-          sub_context.focus = function() {
-            return obj.jsl.inter.windows.open_windows[wid].focus();
-          };
-          sub_context.minimize = function() {
-            return obj.jsl.inter.windows.open_windows[wid].minimize();
-          };
-          sub_context.center = function() {
-            return obj.jsl.inter.windows.open_windows[wid].center();
-          };
-          sub_context.moveTop = function() {
-            return obj.jsl.inter.windows.open_windows[wid].moveTop();
-          };
-
-
-          sub_context.setSize = function(width, height) {
-            return obj.jsl.inter.windows.open_windows[wid].setSize(width, height);
-          };
-          sub_context.setPos = function(left, top) {
-            return obj.jsl.inter.windows.open_windows[wid].setPos(left, top);
-          };
-          sub_context.setResizable = function(state) {
-            return obj.jsl.inter.windows.open_windows[wid].setResizable(state);
-          };
-          sub_context.setMovable = function(state) {
-            return obj.jsl.inter.windows.open_windows[wid].setMovable(state);
-          };
-          sub_context.setAspectRatio = function(aspect_ratio) {
-            return obj.jsl.inter.windows.open_windows[wid].setMovable(aspect_ratio);
-          };
-          sub_context.setOpacity = function(opacity) {
-            return obj.jsl.inter.windows.open_windows[wid].setOpacity(opacity);
-          };
-          sub_context.setFullscreen = function(state) {
-            return obj.jsl.inter.windows.open_windows[wid].setFullscreen(state);
-          };
-          sub_context.setTitle = function(title) {
-            return obj.jsl.inter.windows.open_windows[wid].setTitle(title);
-          };
-
-          sub_context.getSize = function() {
-            return obj.jsl.inter.windows.open_windows[wid].getSize();
-          };
-          sub_context.getPos = function() {
-            return obj.jsl.inter.windows.open_windows[wid].getPos();
-          };
-
-          sub_context.openDevTools = function() {
-            return obj.jsl.inter.windows.open_windows[wid].openDevTools();
-          };
-
-          sub_context.printToPdf = function(options) {
-            return obj.jsl.inter.windows.open_windows[wid].printToPdf(options);
-          };
-
-          sub_context.document.addEventListener("keydown", function(e) {
-            if(e.key == 'F12') {
-              sub_context.openDevTools();
-            } else if(e.ctrlKey && e.key.toLowerCase() == 'c') {
-              if(obj.getWinSelectionText(sub_context) == "") {
-                // No selected text
-                obj.interruptExecution();
-                e.stopPropagation();
-                e.preventDefault();
-              }
-            }
-          });
-          resolve(sub_context);
+      const NativePromise = this.jsl._Promise || Promise;
+      const ready = new NativePromise((resolve, reject) => {
+        let interval;
+        let finished = false;
+        const finish = error => {
+          if(finished) return;
+          finished = true;
+          this.jsl._clearInterval(interval);
+          try { sub_context.removeEventListener?.('DOMContentLoaded', checkReady); } catch {}
+          if(error) reject(error);
+          else resolve(sub_context);
         };
-        sub_context.addEventListener("DOMContentLoaded", onDocumentReady, false);
-      })];
+        const checkReady = () => {
+          if(finished) return;
+          if(!isCurrent() || sub_context.closed) {
+            finish(new Error(obj.jsl.inter.lang.string(785)));
+            return;
+          }
+          try {
+            if(sub_context.location.href === 'about:blank' || sub_context.document.readyState === 'loading') return;
+            sub_context.wid = wid;
+
+            const methods = ['show', 'hide', 'focus', 'minimize', 'center', 'moveTop', 'setSize', 'setPos',
+              'setResizable', 'setMovable', 'setAspectRatio', 'setOpacity', 'setFullscreen', 'setTitle',
+              'getSize', 'getPos', 'openDevTools', 'printToPdf'];
+            for(const method of methods) {
+              sub_context[method] = (...args) => isCurrent() && !sub_context.closed ?
+                win[method](...args) : NativePromise.resolve(false);
+            }
+
+            sub_context.document.addEventListener("keydown", function(e) {
+              if(!isCurrent() || sub_context.closed) return;
+              if(e.key == 'F12') {
+                sub_context.openDevTools();
+              } else if(e.ctrlKey && e.key.toLowerCase() == 'c') {
+                if(obj.getWinSelectionText(sub_context) == "") {
+                  // No selected text
+                  obj.interruptExecution();
+                  e.stopPropagation();
+                  e.preventDefault();
+                }
+              }
+            });
+            finish();
+          } catch {
+            const error = new Error('@openWindow: ' + obj.jsl.inter.lang.string(174));
+            finish(error);
+            if(!isCurrent()) return;
+            try { if(!sub_context.closed) sub_context.close(); } catch {}
+            if(isCurrent()) windows._closedWindow(wid, error);
+          }
+        };
+        win?.ready?.catch(finish);
+        sub_context.addEventListener('DOMContentLoaded', checkReady);
+        // A replacement document can miss the opener's event. Poll on the renderer's event loop.
+        interval = this.jsl._setInterval(checkReady, 10);
+      });
+      return [sub_context, ready];
     }
   }
 
@@ -378,25 +378,37 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
-   * Closes a window or all windows based on the provided ID.
-   * @param {number} id - The ID of the window to close, or "all" to close all windows.
+   * Requests native window closure and retires the window after the host accepts.
+   * @param {number|string} wid Window identifier or "all" for all windows.
+   * @returns {boolean} Whether the close request was accepted or the close-all pass finished.
    */
   closeWindow(wid) {
-    if(!this.is_worker) {
-      var obj = this;
-      if(wid == "all") {
-        Object.keys(this.jsl.inter.windows.open_windows).forEach(function(key) {
-          obj.jsl.inter.windows.open_windows[key].context.close();
-          obj.jsl.inter.windows._closedWindow(key);
-        });
-        return true;
-      } else if(this.jsl.inter.windows.open_windows.hasOwnProperty(wid)) {
-        obj.jsl.inter.windows.open_windows[wid].context.close();
-        obj.jsl.inter.windows._closedWindow(wid);
-        return true;
-      }
+    if(this.is_worker) return false;
+    const windows = this.jsl.inter.windows;
+    if(wid === 'all') return windows._closeAllWindows();
+    if(!Object.hasOwn(windows.open_windows, wid)) return false;
+    const win = windows.open_windows[wid];
+    const token = win._lifecycle_token || win;
+    if(!ipcRenderer.sendSync("sync-message", "close-sub-window", wid)) return false;
+    const current = windows.open_windows[wid];
+    if(current && (current._lifecycle_token || current) === token) windows._closedWindow(wid);
+    return true;
+  }
+
+  /**
+   * Closes a managed window and waits until its opener sees native destruction.
+   * @param {number|string} wid Window identifier.
+   * @returns {Promise<boolean>} Whether the native window closed.
+   */
+  async _closeWindowAndWait(wid) {
+    if(this.is_worker) return false;
+    const context = this.jsl.inter.windows.open_windows[wid]?.context;
+    if(!this.closeWindow(wid)) return false;
+    const deadline = performance.now() + 5000;
+    while(context && !context.closed && performance.now() < deadline) {
+      await new this.jsl._Promise(resolve => this.jsl._setTimeout(resolve, 20));
     }
-    return false;
+    return !context || context.closed;
   }
 
   /**
@@ -687,6 +699,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Opens the developer tools for the sandbox environment.
+   * @returns {void}
    */
   openSandboxDevTools() {
     ipcRenderer.send("MainProcess", "show-sandbox-dev-tools");
@@ -694,6 +707,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Clears local storage.
+   * @returns {void}
    */
   clearStorage() {
     if(!this.is_worker) {
@@ -708,15 +722,11 @@ class PRDC_JSLAB_ENV {
    */
   makeDirectory(directory) {
     try {
-      fs.mkdirSync(directory, { recursive: true });
+      fs.mkdirSync(this._resolveFsPath(directory), { recursive: true });
       return true;
     } catch(err) {
       this.jsl._console.log(err);
-      if(err.code === 'EEXIST') {
-        return true;
-      } else {
-        return false;
-      }
+      return false;
     }
   }
 
@@ -726,7 +736,7 @@ class PRDC_JSLAB_ENV {
    * @returns {boolean} - True if the directory exists, false otherwise.
    */
   checkDirectory(directory) {
-    var lstat = fs.lstatSync(directory, {throwIfNoEntry: false});
+    var lstat = this._lstatPath(directory);
     if(lstat != undefined && lstat.isDirectory()) {
       return true;
     } else {
@@ -740,12 +750,30 @@ class PRDC_JSLAB_ENV {
    * @returns {boolean} - True if the file exists, false otherwise.
    */
   checkFile(file_path) {
-    var lstat = fs.lstatSync(file_path, {throwIfNoEntry: false});
+    var lstat = this._lstatPath(file_path);
     if(lstat != undefined && lstat.isFile()) {
       return true;
     } else {
       return false;
     }
+  }
+
+  /**
+   * Checks whether a workspace path is occupied, including links whose target is missing.
+   * @param {string} file_path Path to check.
+   * @returns {boolean} Whether the directory entry exists.
+   */
+  _pathEntryExists(file_path) {
+    return this._lstatPath(file_path) !== undefined;
+  }
+
+  /**
+   * Gets metadata for a workspace path without following links.
+   * @param {string} file_path Path to inspect.
+   * @returns {fs.Stats|undefined} Metadata for the entry, if it exists.
+   */
+  _lstatPath(file_path) {
+    return fs.lstatSync(this._resolveFsPath(file_path), { throwIfNoEntry: false });
   }
 
   /**
@@ -764,6 +792,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Joins all given path segments together using the platform-specific separator as a delimiter.
    * @param {...string} paths The path segments to join.
+   * @param {...*} arg
    * @returns {string} The combined path.
    */
   pathJoin(...arg) {
@@ -781,6 +810,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Extracts the basename of a path, possibly removing the specified extension.
    * @param {...string} paths The path to extract the basename from, followed by an optional extension to remove.
+   * @param {...*} arg
    * @returns {string} The basename of the path.
    */
   pathBaseName(...arg) {
@@ -799,6 +829,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Extracts the directory of file.
    * @param {String} path The filesystem path from which to extract the directory.
+   * @param {string} file_path
    * @returns {String} The directory from the given path.
    */
   pathDirName(file_path) {
@@ -830,12 +861,13 @@ class PRDC_JSLAB_ENV {
    * @returns {string} - The relative path from the `from` path to the `to` path.
    */
   pathRelative(from, to) {
-    return path.relative(from, to);
+    return path.relative(this._resolveFsPath(from), this._resolveFsPath(to));
   }
 
   /**
    * Normalizes a given path, resolving '..' and '.' segments.
    * @param {string} path - The path to normalize.
+   * @param {*} path_in
    * @returns {string} - The normalized path.
    */
   pathNormalize(path_in) {
@@ -845,6 +877,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Parses a file path into its component parts.
    * @param {string} path - The file path to parse.
+   * @param {*} path_in
    * @returns {Object} An object containing properties like `root`, `dir`, `base`, `ext`, and `name`.
    */
   pathParse(path_in) {
@@ -854,6 +887,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Reads the content of a file synchronously.
    * @param {string} file_path The path to the file.
+   * @param {...*} arg
    * @returns {(Buffer|string|false)} The file content or false in case of an error.
    */
   readFileSync(...arg) {
@@ -868,14 +902,37 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Copies a file synchronously with the given arguments.
-   * @param {...any} arg - Arguments to pass to fs.copyFileSync.
+   * @param {*} source Source file or native filesystem path.
+   * @param {*} destination Destination file or native filesystem path.
+   * @param {number} [mode] Node file copying flags.
    * @returns {boolean} - Returns true if the copy was successful, false otherwise.
    */
-  copyFileSync(...arg) {
+  copyFileSync(source, destination, mode) {
     try {
-      return fs.copyFileSync(...arg);
+      fs.copyFileSync(this._resolveFsPath(source), this._resolveFsPath(destination), mode);
+      return true;
     } catch(err) {
       this.jsl._console.log(err);
+      return false;
+    }
+  }
+
+  /**
+   * Renames an ordinary file atomically on the same filesystem.
+   * @param {*} source Source file.
+   * @param {*} destination Destination file.
+   * @returns {boolean|undefined} Rename result or undefined if the shared copy fallback is needed.
+   */
+  moveFileSync(source, destination) {
+    source = this._resolveFsPath(source);
+    destination = this._resolveFsPath(destination);
+    try {
+      if(!fs.lstatSync(source).isFile()) return undefined;
+      fs.renameSync(source, destination);
+      return true;
+    } catch(error) {
+      if(error.code === 'EXDEV') return undefined;
+      this.jsl._console.log(error);
       return false;
     }
   }
@@ -889,7 +946,8 @@ class PRDC_JSLAB_ENV {
    */
   writeFileSync(file_path, data, throw_flag) {
     try {
-      return fs.writeFileSync(this._resolveFsPath(file_path), data);
+      fs.writeFileSync(this._resolveFsPath(file_path), data);
+      return true;
     } catch(err) {
       this.jsl._console.log(err);
       if(throw_flag) {
@@ -907,7 +965,7 @@ class PRDC_JSLAB_ENV {
    * @returns {*} Absolute file name or the original handle.
    */
   _resolveFsPath(file_path) {
-    if(typeof file_path === 'string' && !path.isAbsolute(file_path) &&
+    if(typeof file_path === 'string' && file_path.length && !path.isAbsolute(file_path) &&
         typeof this.jsl.current_path === 'string' && this.jsl.current_path.length) {
       return path.resolve(this.jsl.current_path, file_path);
     }
@@ -915,14 +973,37 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
+   * Resolves existing ancestors so directory copies can detect junctions back into their source.
+   * @param {string} file_path Source or destination directory.
+   * @returns {string} Physical directory path including any uncreated destination components.
+   */
+  _pathForDirectoryCopy(file_path) {
+    let current = path.resolve(this._resolveFsPath(file_path));
+    const missing = [];
+    while(true) {
+      try {
+        return path.join(fs.realpathSync.native(current), ...missing);
+      } catch(error) {
+        const parent = path.dirname(current);
+        if(!['ENOENT', 'ENOTDIR'].includes(error.code) || parent === current) throw error;
+        missing.unshift(path.basename(current));
+        current = parent;
+      }
+    }
+  }
+
+  /**
    * Removes a file or directory synchronously.
    * @param {string} path - The path to remove.
    * @param {boolean} [throw_flag=true] - Whether to throw an error on failure.
+   * @param {*} path_in
    * @returns {boolean} - Returns true if the removal was successful, false otherwise.
    */
   rmSync(path_in, throw_flag = true) {
+    if(path_in === '') return false;
     try {
-      return fs.rmSync(path_in, { recursive: true, force: true });
+      fs.rmSync(this._resolveFsPath(path_in), { recursive: true, force: true });
+      return true;
     } catch(err) {
       this.jsl._console.log(err);
       if(throw_flag) {
@@ -935,11 +1016,12 @@ class PRDC_JSLAB_ENV {
   /**
    * Reads the contents of a directory synchronously.
    * @param {string} folder The path to the directory.
+   * @param {...*} args
    * @returns {string[]|false} An array of filenames or false in case of an error.
    */
-  readDir(...args) {
+  readDir(folder, ...args) {
     try {
-      return fs.readdirSync(...args);
+      return fs.readdirSync(this._resolveFsPath(folder), ...args);
     } catch(err) {
       this.jsl._console.log(err);
       this.error('@readDir: ' + err);
@@ -985,6 +1067,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Builds share link.
+   * @returns {boolean}
    */
   buildShareLink() {
     this.error('Web share links are not available in Electron.', false);
@@ -1017,6 +1100,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Requests debugger-backed interruption from the main process.
+   * @returns {void}
    */
   interruptExecution() {
     if(!this.is_worker) {
@@ -1026,6 +1110,10 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Runs a native task in a separately owned scientific process.
+   * @param {*} id
+   * @param {*} source
+   * @param {*} args
+   * @returns {*}
    */
   runInterruptibleTask(id, source, args) {
     if(this.is_worker) {
@@ -1036,6 +1124,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Waits for the owned native process tree to stop.
+   * @param {*} id
+   * @returns {*}
    */
   cancelInterruptibleTask(id) {
     return ipcRenderer.invoke('JSLAB_TASK_CANCEL', id);
@@ -1043,6 +1133,9 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Configures the host debugger from running scripts without bypassing its controller.
+   * @param {string} method
+   * @param {Object} [args]
+   * @returns {Promise<*>}
    */
   async debugCommand(method, args = {}) {
     const result = await ipcRenderer.invoke('JSLAB_DEBUGGER', method, args);
@@ -1054,6 +1147,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Registers source mappings and breakpoints before evaluation begins.
+   * @param {*} source
+   * @returns {*}
    */
   registerDebugSource(source) {
     if(!this.is_worker) {
@@ -1063,6 +1158,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Resolves native CommonJS wrapper columns through the debugger's compiled source.
+   * @param {*} frame
+   * @returns {*}
    */
   resolveModulePosition(frame) {
     if(!this.is_worker && frame.line === 1 && this.pathIsAbsolute(frame.path)) {
@@ -1075,6 +1172,7 @@ class PRDC_JSLAB_ENV {
    * Opens the editor window and optionally loads a script.
    * @param {string} filename - The path to the script file to open.
    * @param {number} lineno - Line number to highlight.
+   * @returns {void}
    */
   editor(filename, lineno) {
     if(!this.is_worker) {
@@ -1090,8 +1188,15 @@ class PRDC_JSLAB_ENV {
    * @param {string} file TeX source path.
    * @returns {Promise<Object|boolean>} Build result.
    */
-  compileLatex(file) {
-    return this._latexRequest('compile', file);
+  async compileLatex(file) {
+    if(this.is_worker || typeof file !== 'string' || !file.trim()) return false;
+    const id = RUNTIME_SCOPE.crypto.randomUUID();
+    const unregister = this.jsl.addForCleanup({ id }, () => ipcRenderer.invoke('JSLAB_LATEX_SCRIPT', 'cancel-compile', id));
+    try {
+      return await this._latexRequest('compile', file, id);
+    } finally {
+      unregister();
+    }
   }
 
   /**
@@ -1108,7 +1213,7 @@ class PRDC_JSLAB_ENV {
    * Resolves a workspace path and sends a LaTeX request to the host.
    * @param {string} action LaTeX request name.
    * @param {string} [file] Project or source path.
-   * @param {string} [main] Main source file under the project folder.
+   * @param {string} [main] Main source file for an editor request or build ID for compilation.
    * @returns {Promise<Object|boolean>} Desktop request result.
    */
   _latexRequest(action, file, main) {
@@ -1120,6 +1225,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Opens the Assistant chat window.
+   * @returns {void}
    */
   assistant() {
     if(!this.is_worker) {
@@ -1129,6 +1235,9 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Opens the Simulate GUI and optionally loads a model file.
+   * @param {*} filepath
+   * @param {Object} options Options for the operation.
+   * @returns {Promise<*>}
    */
   async simulate(filepath, options) {
     if(this.is_worker) {
@@ -1145,14 +1254,16 @@ class PRDC_JSLAB_ENV {
    * @param {Array} time Simulation times.
    * @param {Object} variables Referenced simulation series.
    * @param {Object} [resources={}] Referenced CAD and material bytes.
+   * @param {AbortSignal} [signal] Cancels an abandoned animation setup.
    * @returns {Promise<Object>} Figure-owned native scene.
    */
-  async _createSimulateScene(xml, time, variables, resources = {}) {
+  async _createSimulateScene(xml, time, variables, resources = {}, signal) {
     const { pathToFileURL } = require('url');
     // A module script guarantees Chromium's loader rather than Node's
     // unsupported dynamic import from a non-isolated CommonJS renderer.
     if(!this._scene_module) {
-      this._scene_module = new Promise((resolve, reject) => {
+      const NativePromise = this.jsl._Promise || Promise;
+      this._scene_module = new NativePromise((resolve, reject) => {
         var script = document.createElement('script');
         script.id = 'jslab-simulate-scene-loader';
         script.type = 'module';
@@ -1187,7 +1298,8 @@ class PRDC_JSLAB_ENV {
       });
     }
     const module = await this._scene_module;
-    return module.PRDC_OMJSL_SCENE.create(xml, time, variables, resources);
+    signal?.throwIfAborted();
+    return module.PRDC_OMJSL_SCENE.create(xml, time, variables, resources, { signal });
   }
 
   /**
@@ -1203,6 +1315,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Publishes a complete simulation result as one lossless workspace value.
+   * @param {...*} args
+   * @returns {*}
    */
   _publishSimulateResult(...args) {
     return this._getSimulate()._publishSimulateResult(...args);
@@ -1210,6 +1324,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Converts a JSLAB value into a safe Modelica literal expression.
+   * @param {*} value
+   * @returns {*}
    */
   _modelicaLiteral(value) {
     return modelicaLiteral(value);
@@ -1217,6 +1333,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Extracts moving MultiBody frame coordinates from the last simulation.
+   * @param {...*} args
+   * @returns {*}
    */
   _simulateAnimationData(...args) {
     return this._getSimulate()._simulateAnimationData(...args);
@@ -1224,6 +1342,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Copies only serializable numeric fields from Plotly's managed camera object.
+   * @param {...*} args
+   * @returns {*}
    */
   _simulateCameraSnapshot(...args) {
     return this._getSimulate()._simulateCameraSnapshot(...args);
@@ -1231,6 +1351,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Calculates a bounded orthographic scene scale for wheel zoom.
+   * @param {...*} args
+   * @returns {*}
    */
   _simulateZoomScale(...args) {
     return this._getSimulate()._simulateZoomScale(...args);
@@ -1238,6 +1360,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Opens a shared JSLAB 3D mechanism figure with a time slider.
+   * @param {...*} args
+   * @returns {*}
    */
   _openSimulateAnimation(...args) {
     return this._getSimulate()._openSimulateAnimation(...args);
@@ -1245,6 +1369,9 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Creates or controls PTY-backed system Terminal windows.
+   * @param {*} action
+   * @param {*} data
+   * @returns {*}
    */
   terminal(action, data) {
     if(!this.is_worker) {
@@ -1257,38 +1384,61 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
+   * Waits for the native serial driver to release the port.
+   * @param {SerialPort} port Open native serial port.
+   * @returns {Promise<void>} Completion of the driver's close callback.
+   */
+  _closeSerialPort(port) {
+    const NativePromise = this.jsl._Promise || Promise;
+    return new NativePromise((resolve, reject) => {
+      port.close(error => error ? reject(error) : resolve());
+    });
+  }
+
+  /**
    * Registers a live event listener for a Terminal window.
+   * @param {*} id
+   * @param {*} type
+   * @param {Function} callback
+   * @returns {*}
    */
   terminalOn(id, type, callback) {
-    if(this.is_worker || typeof callback !== 'function') {
+    if(this.is_worker || typeof callback !== 'function' || !['data', 'exit', 'state'].includes(type)) {
       return false;
     }
     id = Number(id);
     var listeners = this._terminal_listeners.get(id);
     if(!listeners) {
+      if(!this.terminal('is-open', { id })) return false;
       listeners = { data: new Set(), exit: new Set(), state: new Set() };
+      const unregister = this.jsl.addForCleanup(listeners, () => listeners.release());
+      listeners.release = () => {
+        if(this._terminal_listeners.get(id) === listeners) this._terminal_listeners.delete(id);
+        unregister();
+      };
       this._terminal_listeners.set(id, listeners);
     }
-    var set = listeners[type];
-    if(!set) {
-      return false;
-    }
-    var wrapped = this.jsl.inter.execution.wrap(callback);
-    set.add(wrapped);
+    const wrapped = this._observeHostCallback(callback, () => listeners[type].has(wrapped) &&
+      (type !== 'data' || this._terminal_listeners.get(id) === listeners));
+    listeners[type].add(wrapped);
     return wrapped;
   }
 
   /**
    * Removes a previously registered Terminal window listener.
+   * @param {*} id
+   * @param {*} type
+   * @param {Function} callback
+   * @returns {*}
    */
   terminalOff(id, type, callback) {
     var listeners = this._terminal_listeners.get(Number(id));
-    if(!listeners || !listeners[type]) {
+    if(!listeners || !['data', 'exit', 'state'].includes(type)) {
       return false;
     }
     var removed = listeners[type].delete(callback);
     if(!listeners.data.size && !listeners.exit.size && !listeners.state.size) {
-      this._terminal_listeners.delete(Number(id));
+      listeners.release();
     }
     return removed;
   }
@@ -1296,6 +1446,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Sends a message to display in the main window of the application.
    * @param {...any} args - The messages to send for display in the main window.
+   * @returns {void}
    */
   disp(...args) {
     if(this._automation_output) {
@@ -1313,6 +1464,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Writes text to the native clipboard.
+   * @param {string} text
+   * @returns {Promise<boolean>}
    */
   async copyText(text) {
     if(this.is_worker || !clipboard) {
@@ -1325,6 +1478,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Sends structured inspector payload to be rendered in the main window.
    * @param {Object} payload Inspector model payload.
+   * @returns {void}
    */
   showInspector(payload) {
     if(!this.is_worker) {
@@ -1335,6 +1489,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Sends a message to display in the main window of the application with monospaced font.
    * @param {...any} args - The messages to send for display in the main window with monospaced font.
+   * @returns {void}
    */
   dispMonospaced(...args) {
     if(this._automation_output) {
@@ -1351,6 +1506,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Sends a message to display latex in the main window of the application.
    * @param {string} expr The expression to be displayed.
+   * @returns {void}
    */
   dispLatex(expr) {
     if(this._automation_output) {
@@ -1363,6 +1519,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Triggers the display of CMD help content in the main window.
+   * @returns {void}
    */
   cmd_help() {
     if(!this.is_worker) {
@@ -1372,6 +1529,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Triggers the display of informational content in the main window.
+   * @returns {void}
    */
   info() {
     if(!this.is_worker) {
@@ -1381,6 +1539,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Opens the settings interface in the main window.
+   * @returns {void}
    */
   settings() {
     if(!this.is_worker) {
@@ -1403,6 +1562,8 @@ class PRDC_JSLAB_ENV {
   /**
    * Sends an error message to be displayed in the main window.
    * @param {string} msg The error message to be displayed.
+   * @param {boolean} [throw_flag]
+   * @returns {void}
    */
   error(msg, throw_flag = true) {
     if(!this._formatting_error && this.jsl?.inter?.execution?.current) {
@@ -1417,8 +1578,10 @@ class PRDC_JSLAB_ENV {
       this._automation_output('error', [msg]);
     }
     if(!this.is_worker) {
-      this.jsl.no_ans = true;
-      this.jsl.ignore_output = true;
+      if(!this._detached_error) {
+        this.jsl.no_ans = true;
+        this.jsl.ignore_output = true;
+      }
       if(throw_flag) {
         throw new Error(msg);
       } else {
@@ -1430,6 +1593,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Sends an internal error message to be displayed, indicating an error within the application's internals.
    * @param {string} msg The internal error message.
+   * @returns {void}
    */
   errorInternal(msg) {
     if(this._automation_output) {
@@ -1443,6 +1607,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Sends a warning message to be displayed in the main window.
    * @param {string} msg The warning message.
+   * @returns {void}
    */
   warn(msg) {
     if(this._automation_output) {
@@ -1455,8 +1620,10 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Clears the command window, removing all current content.
+   * @returns {void}
    */
   clc() {
+    this.jsl.inter.format?._clearConsoleObjects();
     if(!this.is_worker) {
       ipcRenderer.send("MainWindow", "clear");
     }
@@ -1466,6 +1633,7 @@ class PRDC_JSLAB_ENV {
    * Controls command-window diary logging in the main window.
    * @param {string} [action='toggle'] Diary action (`on`, `off`, `toggle`).
    * @param {string} [file_path] Optional absolute output file path.
+   * @returns {void}
    */
   diary(action = 'toggle', file_path) {
     if(!this.is_worker) {
@@ -1493,67 +1661,98 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
-   * Handles track subprocess.
-   * @private Tracks only processes launched through the JSLAB environment.
+   * Tracks a launched subprocess and stops it if its workspace retired during launch.
+   * @param {ChildProcess} child Launched child process.
+   * @param {number} [generation] Workspace generation before starting the child.
+   * @returns {ChildProcess} The original child handle.
    */
-  _trackSubprocess(child) {
+  _trackSubprocess(child, generation = this.jsl?.inter.execution?.generation) {
     this._subprocesses.add(child);
-    const forget = () => this._subprocesses.delete(child);
+    const jsl = this.jsl;
+    const reportUnhandled = error => {
+      // Check before once-listeners remove themselves during error delivery.
+      if(jsl && child.listenerCount('error') === 1) {
+        void PRDC_JSLAB_EXECUTION.reportCallbackError(jsl, error, () => generation === jsl.inter.execution?.generation);
+      }
+    };
+    const forget = () => {
+      this._subprocesses.delete(child);
+      child.removeListener('error', failed);
+      child.removeListener(errorMonitor, reportUnhandled);
+    };
+    const failed = () => {
+      if(!child.pid) {
+        child.removeListener('exit', forget);
+        forget();
+      }
+    };
     child.once('exit', forget);
-    child.once('error', forget);
+    child.on(errorMonitor, reportUnhandled);
+    child.on('error', failed);
+    if(generation !== this.jsl?.inter.execution?.generation) {
+      void this._stopOwnedSubprocess(child).catch(error => (this.jsl._console || console).error(error));
+    }
     return child;
   }
 
   /**
+   * Stops one exact child tracked by this environment and coalesces concurrent stops.
+   * @param {ChildProcess} child Owned subprocess.
+   * @returns {Promise<void>} Resolves after the child exits.
+   */
+  _stopOwnedSubprocess(child) {
+    const NativePromise = this.jsl?._Promise || Promise;
+    if(!child || !this._subprocesses.has(child) || !child.pid ||
+      child.exitCode !== null || child.signalCode !== null) return NativePromise.resolve();
+    const existing = this._subprocess_stops.get(child);
+    if(existing) return existing;
+    const stop = NativePromise.resolve().then(async () => {
+      const running = () => child.exitCode === null && child.signalCode === null;
+      if(!running()) return;
+      if(process.platform === 'win32') {
+        await new NativePromise((resolve, reject) => {
+          cp.execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'],
+            { windowsHide: true }, error => {
+              try {
+                if(error && running() && !child.kill()) reject(error);
+                else resolve();
+              } catch(kill_error) {
+                reject(kill_error);
+              }
+            });
+        });
+      } else {
+        child.kill('SIGTERM');
+      }
+      if(running()) {
+        const deadline = AbortSignal.timeout(2000);
+        while(running()) {
+          try {
+            await once(child, 'exit', { signal: deadline });
+            break;
+          } catch(error) {
+            if(deadline.aborted) throw Error('Owned process did not exit: ' + child.pid);
+            // Aborting the caller's launch signal can emit an error before exit.
+            if(error?.name !== 'AbortError') throw error;
+          }
+        }
+      }
+    }).finally(() => this._subprocess_stops.delete(child));
+    this._subprocess_stops.set(child, stop);
+    return stop;
+  }
+
+  /**
    * Stops owned processes, including their descendants on Windows.
+   * @returns {Promise<void>}
    */
   async stopSubprocesses() {
+    const NativePromise = this.jsl?._Promise || Promise;
     const children = Array.from(this._subprocesses);
-    const errors = [];
-    for(const child of children) {
-      if(!child.pid || child.exitCode !== null) {
-        continue;
-      }
-      try {
-        if(process.platform === 'win32') {
-          await new Promise((resolve, reject) => {
-            cp.execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'],
-              { windowsHide: true }, error => {
-                if(error && child.exitCode === null) {
-                  // Direct child handles remain usable when OS tree termination
-                  // is restricted. Never claim completion until the child exits.
-                  try {
-                    if(!child.kill()) {
-                      reject(error);
-                    } else {
-                      resolve();
-                    }
-                  } catch(kill_error) {
-                    reject(kill_error);
-                  }
-                } else {
-                  resolve();
-                }
-              });
-          });
-        } else {
-          child.kill('SIGTERM');
-        }
-        if(child.exitCode === null && child.signalCode === null) {
-          await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('Owned process did not exit: ' + child.pid)), 2000);
-            child.once('exit', () => {
-              clearTimeout(timer);
-              resolve();
-            });
-          });
-        }
-      } catch(error) {
-        errors.push(error.message);
-      }
-    }
+    const results = await NativePromise.allSettled(children.map(async child => this._stopOwnedSubprocess(child)));
+    const errors = results.filter(result => result.status === 'rejected');
     if(errors.length) {
-      throw new Error(errors.join('; '));
+      throw new Error(errors.map(({ reason }) => String(reason?.message || reason)).join('; '));
     }
   }
 
@@ -1567,6 +1766,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Requests an update of the file browser to reflect current directory or file changes.
+   * @returns {void}
    */
   updateFileBrowser() {
     if(!this.is_worker) {
@@ -1577,6 +1777,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Displays the result of an operation in the workspace area of the main window.
    * @param {string} data The data or result to display.
+   * @returns {void}
    */
   showAns(data) {
     if(!this.is_worker) {
@@ -1586,6 +1787,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Requests an update of the workspace to reflect changes in variables or state.
+   * @returns {void}
    */
   updateWorkspace() {
     if(!this.is_worker) {
@@ -1594,17 +1796,39 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
+   * Detects a proxy without invoking traps during workspace metadata collection.
+   * @param {*} value Workspace value or a related object to inspect.
+   * @returns {boolean} Whether the value is a proxy.
+   */
+  _isWorkspaceProxy(value) {
+    return util_types.isProxy(value);
+  }
+
+  /**
+   * Keeps the temporary export of a pending symbolic script out of the workspace.
+   * @param {string} name Global property name.
+   * @returns {boolean} Whether the property belongs to the loader.
+   */
+  _preserveContextGlobal(name) {
+    return PRDC_JSLAB_SYMBOLIC_MATH._isTemporaryFactoryExport(name);
+  }
+
+  /**
    * Sets the workspace with the provided data, replacing the current state.
+   * @returns {void}
    */
   setWorkspace() {
     if(!this.is_worker) {
-      ipcRenderer.send("MainWindow", "set-workspace", this.jsl.getWorkspace());
+      this.jsl._publishWorkspaceSnapshot(this.jsl.getWorkspace(), rows => {
+        ipcRenderer.send("MainWindow", "set-workspace", rows);
+      });
     }
   }
 
   /**
    * Saves a new path to the application's memory for quick access.
    * @param {string} new_path The path to save.
+   * @returns {void}
    */
   savePath(new_path) {
     if(!this.is_worker) {
@@ -1615,6 +1839,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Removes a previously saved path from the application's memory.
    * @param {string} saved_path The path to remove.
+   * @returns {void}
    */
   removePath(saved_path) {
     if(!this.is_worker) {
@@ -1626,6 +1851,7 @@ class PRDC_JSLAB_ENV {
    * Sets the application's status message.
    * @param {string} state The current state of the application.
    * @param {string} txt The text message to display as status.
+   * @returns {void}
    */
   setStatus(state, txt) {
     if(!this.is_worker) {
@@ -1636,6 +1862,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Updates the application's statistics, typically displayed in the status bar or a similar area.
    * @param {object} stats The statistical data to set.
+   * @returns {void}
    */
   setStats(stats) {
     if(!this.is_worker) {
@@ -1645,6 +1872,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Notifies the main window that code evaluation has started.
+   * @param {*} id
+   * @returns {void}
    */
   codeEvaluating(id) {
     if(!this.is_worker) {
@@ -1658,6 +1887,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Notifies the main window that code evaluation has finished.
+   * @param {Object} [data]
+   * @returns {void}
    */
   codeEvaluated(data = {}) {
     if(!this.is_worker) {
@@ -1700,6 +1931,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Changes the current working directory to the specified path.
    * @param {string} new_path The path to set as the current working directory.
+   * @returns {void}
    */
   cd(new_path) {
     this.jsl.setPath(new_path);
@@ -1724,6 +1956,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Opens the specified folder in the file manager.
    * @param {string} file_path The path of the folder to open.
+   * @returns {*}
    */
   openFolder(file_path) {
     if(!this.is_worker) {
@@ -1735,6 +1968,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Opens the specified directory in the file manager. This method is similar to `openFolder`.
    * @param {string} file_path The path of the directory to open.
+   * @returns {*}
    */
   openDir(file_path) {
     if(!this.is_worker) {
@@ -1746,6 +1980,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Shows the specified file in the folder using the file manager.
    * @param {string} file_path The path of the file to show.
+   * @returns {*}
    */
   showFileInFolder(file_path) {
     if(!this.is_worker) {
@@ -1757,6 +1992,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Shows the specified file in the directory using the file manager. This is similar to `showFileInFolder`.
    * @param {string} file_path The path of the file to highlight.
+   * @returns {*}
    */
   showFileInDir(file_path) {
     if(!this.is_worker) {
@@ -1766,12 +2002,13 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
-   * Retrieves desktop sources synchronously by sending an IPC message.
-   * @returns {DesktopSource[]|undefined} An array of desktop sources if not in a worker, otherwise undefined.
+   * Retrieves desktop sources through the main process.
+   * @param {boolean} [asynchronous=false] Collects sources without blocking the renderer.
+   * @returns {DesktopSource[]|Promise<DesktopSource[]>|false} Desktop sources or false when unsupported.
    */
-  getDesktopSources() {
+  getDesktopSources(asynchronous = false) {
     if(!this.is_worker) {
-      return ipcRenderer.sendSync("get-desktop-sources");
+      return asynchronous ? ipcRenderer.invoke('get-desktop-sources') : ipcRenderer.sendSync('get-desktop-sources');
     }
     return false;
   }
@@ -1792,12 +2029,46 @@ class PRDC_JSLAB_ENV {
   /**
    * Executes a system command asynchronously.
    * @param {...*} args Command arguments.
+   * @returns {*}
    */
   exec(...args) {
+    const { execution } = this.jsl.inter;
+    const generation = execution?.generation;
     if(typeof args[args.length - 1] === 'function') {
-      args[args.length - 1] = this.jsl.inter.execution.wrap(args[args.length - 1]);
+      args[args.length - 1] = this._observeHostCallback(args[args.length - 1]);
     }
-    return this._trackSubprocess(cp.exec(...args));
+    return this._trackSubprocess(cp.exec(...args), generation);
+  }
+
+  /**
+   * Runs a native executable with separate arguments and a workspace-owned callback.
+   * @param {string} file Executable name or path.
+   * @param {string[]} args Arguments passed to the executable.
+   * @param {Function} callback Completion callback.
+   * @returns {Object} Tracked subprocess.
+   */
+  _execFile(file, args, callback) {
+    const generation = this.jsl.inter.execution?.generation;
+    return this._trackSubprocess(cp.execFile(file, args, { windowsHide: true },
+      this._observeHostCallback(callback)), generation);
+  }
+
+  /**
+   * Reports host callback failures in the lifetime of their native subscription.
+   * @param {Function} callback Completion or notification callback.
+   * @param {Function} [isOwned] Checks whether the native subscription still owns the failure.
+   * @returns {Function} Wrapped callback preserving its receiver and arguments.
+   */
+  _observeHostCallback(callback, isOwned) {
+    const { jsl } = this;
+    const { execution } = jsl.inter;
+    const generation = execution?.generation;
+    const guarded = execution?.wrap(callback) ?? callback;
+    const isCurrent = () => generation === execution?.generation && (!isOwned || isOwned());
+    const alreadyObserved = isOwned ? PRDC_JSLAB_EXECUTION.createCallbackPromiseObserver(jsl) : undefined;
+    return function(...args) {
+      PRDC_JSLAB_EXECUTION.invokeActivityCallback(jsl, guarded, this, args, isCurrent, alreadyObserved);
+    };
   }
 
   /**
@@ -1812,6 +2083,7 @@ class PRDC_JSLAB_ENV {
   /**
    * Spawns child process synchronously.
    * @param {...*} args Command arguments.
+   * @returns {*}
    */
   spawnSync(...args) {
     return cp.spawnSync(...args);
@@ -1820,9 +2092,11 @@ class PRDC_JSLAB_ENV {
   /**
    * Spawns child process asynchronously.
    * @param {...*} args Command arguments.
+   * @returns {*}
    */
   spawn(...args) {
-    return this._trackSubprocess(cp.spawn(...args));
+    const generation = this.jsl.inter.execution?.generation;
+    return this._trackSubprocess(cp.spawn(...args), generation);
   }
 
   /**
@@ -1833,6 +2107,10 @@ class PRDC_JSLAB_ENV {
    */
   sendPty(action, data) {
     if(!this.is_worker) {
+      if(action === 'create' && Array.isArray(data) && data[2]?.env) {
+        const [shell, args, options] = data;
+        data = [shell, args, { ...options, env: { ...options.env } }];
+      }
       return ipcRenderer.sendSync("sync-message", "pty", { action: action, data: data });
     }
     return false;
@@ -1886,6 +2164,7 @@ class PRDC_JSLAB_ENV {
     wasm_instance.module = wasm_module;
     return wasm_instance;
   }
+
   /**
    * Returns the native CommonJS module runtime.
    * @returns {Function} Node module constructor.
@@ -1905,6 +2184,8 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Initializes the bundled Python runtime when symbolic math requests it.
+   * @param {Object} [options] Options for the operation.
+   * @returns {Promise<*>}
    */
   async _loadPyodide(options = {}) {
     const folder = path.join(this.jsl.app_path, 'lib', 'sympy-0.26.2');
@@ -1914,6 +2195,7 @@ class PRDC_JSLAB_ENV {
 
   /**
    * Loads Giac's factory and WebAssembly bytes from the application resources.
+   * @returns {Promise<*>}
    */
   async _loadGiac() {
     const folder = path.join(this.jsl.app_path, 'lib', giac_folder);
@@ -1925,20 +2207,39 @@ class PRDC_JSLAB_ENV {
   /**
    * Routes native require through the sandbox workspace search paths.
    * @param {Function} Module Node module constructor.
+   * @returns {void}
    */
   _configureModuleRequire(Module) {
     const jsl = this.jsl;
+    this._native_module_cache = Module._cache;
+    this._preloaded_native_modules = new Set(Object.keys(Module._cache));
     Module.prototype.require = function(...args) {
       const name = jsl.pathResolve(args[0], this);
       if(!name) {
         return false;
       }
-      if(!jsl.required_modules.includes(name)) {
-        jsl.required_modules.push(name);
-      }
       args[0] = name;
-      return jsl._require.apply(this, args);
+      const value = jsl._require.apply(this, args);
+      const filename = Module._cache[name] || Module.isBuiltin(name) ? name : Module._resolveFilename(name, this, false);
+      if(Module._cache[filename]?.loaded !== false && !jsl.required_modules.includes(filename)) {
+        jsl.required_modules.push(filename);
+        if(jsl.ready) jsl.onStatsChange();
+      }
+      return value;
     };
+  }
+
+  /**
+   * Removes workspace-loaded CommonJS modules while keeping the renderer's preloaded modules.
+   * @param {string} [name] Resolved module identifier. Omit to clear the workspace module cache.
+   * @returns {void}
+   */
+  _clearNativeModuleCache(name) {
+    const cache = this._native_module_cache;
+    if(!cache) return;
+    for(const key of name === undefined ? Object.keys(cache) : [name]) {
+      if(!this._preloaded_native_modules.has(key)) delete cache[key];
+    }
   }
 
   /**
@@ -1948,15 +2249,15 @@ class PRDC_JSLAB_ENV {
   _getWorkerInit() {
 
     return `
-      global.is_worker = true;
+      self.is_worker = global.is_worker = true;
       global.debug = ${this.debug};
       global.version = '${this.version}';
       global.platform = '${this.platform}';
+      global.process_arguments = process.argv;
 
       const internal_app_path = ${JSON.stringify(this.jsl.app_path)};
       const internal_packed = ${JSON.stringify(this.jsl.packed)};
 
-      const helper = require(internal_app_path + "/js/backend-electron/renderer-startup.js");
       require(internal_app_path + "/js/other-shared/init-config.js");
 
       importScripts(internal_app_path + '/lib/luxon-3.4.4/luxon-3.4.4.min.js');
@@ -1969,12 +2270,13 @@ class PRDC_JSLAB_ENV {
       await initializeWasm(
         require(internal_app_path + '/build/wasm/native/native_module.js'),
         require(internal_app_path + '/build/wasm/native/alpha_shape_3d.js'));
+      await PRDC_JSLAB_ENV.initializeSourceMaps();
 
       // Global variables
       var jsl = new PRDC_JSLAB_LIB(internal_app_path, internal_packed, PRDC_JSLAB_ENV);
       jsl.current_path = ${JSON.stringify(this.jsl.current_path)};
       jsl.includes_path = ${JSON.stringify(this.jsl.includes_path)};
-      jsl.saved_paths = JSON.parse('${JSON.stringify(this.jsl.saved_paths)}');
+      jsl.saved_paths = ${JSON.stringify(this.jsl.saved_paths)};
     `;
 
   }
@@ -1993,7 +2295,15 @@ class PRDC_JSLAB_ENV {
    * @returns {Worker} Module worker.
    */
   _createModuleWorker() {
-    return new this.context.Worker(this.jsl.app_path + '/js/backend-electron/init-worker.js');
+    const worker = new this.context.Worker(this.jsl.app_path + '/js/backend-electron/init-worker.js');
+    const retire = event => {
+      if(event.data?.type !== '__JSLAB_MODULE_WORKER_CLOSED__') return;
+      event.stopImmediatePropagation();
+      worker.removeEventListener('message', retire, true);
+      worker.terminate();
+    };
+    worker.addEventListener('message', retire, true);
+    return worker;
   }
 
 }

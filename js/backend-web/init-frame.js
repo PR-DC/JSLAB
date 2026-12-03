@@ -18,6 +18,7 @@ const { PRDC_JSLAB_LANGUAGE } = require('../other-shared/language');
 
     /**
      * Returns bridge.
+     * @returns {*}
      */
     static getBridge() {
       return PRDC_JSLAB_WEB_BROWSER.getBridge();
@@ -25,6 +26,7 @@ const { PRDC_JSLAB_LANGUAGE } = require('../other-shared/language');
 
     /**
      * Returns language.
+     * @returns {*}
      */
     static getLanguage() {
       var bridge = PRDC_JSLAB_WEB_INIT_FRAME.getBridge();
@@ -36,6 +38,7 @@ const { PRDC_JSLAB_LANGUAGE } = require('../other-shared/language');
     /**
      * Sets frame title.
      * @param {string} title Title.
+     * @returns {void}
      */
     static setFrameTitle(title) {
       var bridge = PRDC_JSLAB_WEB_INIT_FRAME.getBridge();
@@ -46,6 +49,7 @@ const { PRDC_JSLAB_LANGUAGE } = require('../other-shared/language');
 
     /**
      * Applies language.
+     * @returns {void}
      */
     static applyLanguage() {
       frame_language.set(PRDC_JSLAB_WEB_INIT_FRAME.getLanguage()?.lang || 'en');

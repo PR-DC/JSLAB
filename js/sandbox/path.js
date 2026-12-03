@@ -34,7 +34,11 @@ class PRDC_JSLAB_LIB_PATH {
    * @returns {String} The name of the directory from the given path.
    */
   getDirName(path) {
-    return path.replaceAll('\\', '/').match(/([^\/]*)\/*$/)[1];
+    let end = path.length;
+    while(end > 0 && (path[end - 1] === '/' || path[end - 1] === '\\')) end--;
+    let start = end;
+    while(start > 0 && path[start - 1] !== '/' && path[start - 1] !== '\\') start--;
+    return path.slice(start, end);
   }
 
   /**
@@ -46,16 +50,18 @@ class PRDC_JSLAB_LIB_PATH {
   }
 
   /**
-   * Determines if the current path is absolute.
-   * @returns {boolean} True if the current path is absolute, false otherwise.
+   * Checks whether a path is absolute on the current host.
+   * @param {string} [path=this.jsl.current_path] Path to check, defaulting to the current workspace directory.
+   * @returns {boolean} Whether the path is absolute.
    */
-  isAbsolutePath() {
-    return this.jsl.inter.env.pathIsAbsolute();
+  isAbsolutePath(path = this.jsl.current_path) {
+    return this.jsl.inter.env.pathIsAbsolute(path);
   }
 
   /**
    * Joins all given path segments together using the platform-specific separator as a delimiter.
    * @param {...string} paths The path segments to join.
+   * @param {...*} args
    * @returns {string} The combined path.
    */
   pathJoin(...args) {
@@ -99,12 +105,13 @@ class PRDC_JSLAB_LIB_PATH {
   }
 
   /**
-   * Resolves a sequence of path segments into an absolute path using the environment's path resolver.
-   * @param {string} path - The path or sequence of paths to resolve.
+   * Resolves a path against the current workspace directory.
+   * @param {string} path Path to resolve.
    * @returns {string} - The resolved absolute path.
    */
   pathResolve(path) {
-    return this.jsl.inter.env.pathResolve(path);
+    const env = this.jsl.inter.env;
+    return env.pathResolve(env._resolveFsPath?.(path) ?? path);
   }
 
   /**
@@ -133,7 +140,7 @@ class PRDC_JSLAB_LIB_PATH {
    * @returns {boolean} Returns true if both paths resolve to the same absolute path, otherwise false.
    */
   comparePaths(path1, path2) {
-    return this.jsl.inter.env.pathResolve(path1) === this.jsl.inter.env.pathResolve(path2);
+    return this.pathResolve(path1) === this.pathResolve(path2);
   }
 
   /**
@@ -149,11 +156,13 @@ class PRDC_JSLAB_LIB_PATH {
    * Generates a unique filename by appending a number to the original path if it already exists.
    * @param {string} path - The original file path.
    * @param {string} ext - The original file extension.
+   * @param {string} filename
    * @returns {string} A unique folder path.
    */
   getUniqueFilename(filename, ext) {
     return this._uniquePath(filename, '.' + ext);
   }
+
   /**
    * Finds an unused path, inserting a counter before an optional suffix.
    * @param {string} path Base path.
@@ -161,11 +170,14 @@ class PRDC_JSLAB_LIB_PATH {
    * @returns {string} Unused path.
    */
   _uniquePath(path, suffix = '') {
+    const { env, fs } = this.jsl.inter;
     var exists_sync;
-    if(this.jsl.inter.fs && typeof this.jsl.inter.fs.existsSync === 'function') {
-      exists_sync = this.jsl.inter.fs.existsSync.bind(this.jsl.inter.fs);
+    if(typeof env._pathEntryExists === 'function') {
+      exists_sync = env._pathEntryExists.bind(env);
+    } else if(typeof fs?.existsSync === 'function') {
+      exists_sync = fs.existsSync.bind(fs);
     } else {
-      exists_sync = (p) => this.jsl.inter.env.checkFile(p) || this.jsl.inter.env.checkDirectory(p);
+      exists_sync = p => env.checkFile(p) || env.checkDirectory(p);
     }
     var i = 0;
     var candidate = path + suffix;

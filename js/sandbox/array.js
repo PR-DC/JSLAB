@@ -86,7 +86,8 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {Array} - An array containing the last N elements.
    */
   last(A, N = 1) {
-    return A.slice(-N);
+    const start = -N;
+    return A.slice(start === 0 ? A.length : start);
   }
 
   /**
@@ -148,23 +149,31 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {number} The starting index of the found sequence, or -1 if not found.
    */
   indexOfMulti(A, search_elements, from_index) {
-    from_index = from_index || 0;
+    const first = search_elements[0];
+    const length = search_elements.length;
+    const index = Array.prototype.indexOf.call(A, first, from_index || 0);
+    if(length <= 1) return index;
+    if(index < 0 || index + length > A.length) return -1;
 
-    var index = Array.prototype.indexOf.call(A, search_elements[0],
-      from_index);
-    if(search_elements.length === 1 || index === -1) {
-      // Not found or no other elements to check
-      return index;
+    // Record prefix lengths so a mismatch does not restart the buffer scan.
+    const prefixes = new Uint32Array(length);
+    for(let i = 1, prefix = 0; i < length; i++) {
+      const value = search_elements[i];
+      while(prefix && value !== search_elements[prefix]) prefix = prefixes[prefix - 1];
+      if(value === search_elements[prefix]) prefix++;
+      prefixes[i] = prefix;
     }
 
-    for(var i = index, j = 0;
-      j < search_elements.length && i < A.length; i++, j++) {
-      if(A[i] !== search_elements[j]) {
-        return this.indexOfMulti(A, search_elements, index + 1);
-      }
+    for(let i = index, matched = 0; i < A.length; i++) {
+      const value = A[i];
+      while(matched && value !== search_elements[matched]) matched = prefixes[matched - 1];
+      if(value !== search_elements[matched] || ++matched < length) continue;
+      const start = i - length + 1;
+      // Native indexOf skips holes at the start of a match.
+      if(first !== undefined || start in Object(A)) return start;
+      matched = prefixes[matched - 1];
     }
-
-    return (i === index + search_elements.length) ? index : -1;
+    return -1;
   }
 
   /**
@@ -183,25 +192,24 @@ class PRDC_JSLAB_LIB_ARRAY {
 
   /**
    * Sets a subset of array elements based on provided indices.
-   * @param {Array} A - The target array.
+   * @param {Array|TypedArray} A - The target array.
    * @param {number[]} indices - The indices at which to set values.
-   * @param {Array} B - The array of values to set.
+   * @param {*} B - An array of values or a single value to assign at every index.
+   * @returns {void}
    */
   setSub(A, indices, B) {
-    var j = 0;
-    if(!Array.isArray(B)) {
-      B = this.createFilledArray(indices.length, B);
-    }
-    for(var i = 0; i < indices.length; i++) {
-      A[indices[i]] = B[j++];
+    const multiple_values = Array.isArray(B);
+    for(let i = 0; i < indices.length; i++) {
+      A[indices[i]] = multiple_values ? B[i] : B;
     }
   }
 
   /**
    * Sets a subset of array elements based on provided boolean indices.
-   * @param {Array} A - The target array to modify.
-   * @param {boolean[]} b - A boolean array indicating which elements to set (true = set, false = skip).
-   * @param {Array} B - The array of values to set at the indices determined by `b`.
+   * @param {Array|TypedArray} A - The target array to modify.
+   * @param {ArrayLike<boolean|number>} b - A mask selecting elements with nonzero or true values.
+   * @param {*} B - An array of values or a single value to assign wherever the mask selects.
+   * @returns {void}
    */
   setSubB(A, b, B) {
     this.setSub(A, this.b2i(b), B);
@@ -209,23 +217,22 @@ class PRDC_JSLAB_LIB_ARRAY {
 
   /**
    * Retrieves a subset of array elements based on provided indices.
-   * @param {Array} A - The source array.
+   * @param {Array|TypedArray} A - The source array.
    * @param {number[]} indices - The indices of elements to retrieve.
    * @returns {Array} An array containing the retrieved elements.
    */
   getSub(A, indices) {
-    var B = this.zeros(indices.length);
-    var j = 0;
-    for(var i = 0; i < indices.length; i++) {
-      B[j++] = A[indices[i]];
+    const B = new Array(indices.length);
+    for(let i = 0; i < indices.length; i++) {
+      B[i] = A[indices[i]];
     }
     return B;
   }
 
   /**
    * Retrieves a subset of array elements based on provided indices.
-   * @param {Array} A - The source array.
-   * @param {boolean[]} b - A boolean array indicating which elements to retrieve.
+   * @param {Array|TypedArray} A - The source array.
+   * @param {ArrayLike<boolean|number>} b - A mask selecting elements with nonzero or true values.
    * @returns {Array} An array containing the retrieved elements.
    */
   getSubB(A, b) {
@@ -283,15 +290,11 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {Array} The filtered array.
    */
   removeElementProp(A, B, prop) {
+    const excluded = new Set(B);
     if(prop) {
-      return A.filter(function(e) {
-        return !B.includes(e[prop]);
-      });
-    } else {
-      return A.filter(function(e) {
-        return !B.includes(e);
-      });
+      return A.filter(element => !excluded.has(element[prop]));
     }
+    return A.filter(element => !excluded.has(element));
   }
 
   /**
@@ -330,19 +333,13 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {*} The value at the specified indices, or undefined if out of bounds.
    */
   getValueAt(A, indices) {
-    if(Array.isArray(A)) {
-      var reference = A;
-      for(var i = 0; i < indices.length; i++) {
-        if(indices[i] < reference.length) {
-          reference = reference[indices[i]];
-        } else {
-          return undefined;
-        }
-      }
-      return reference;
-    } else {
-      return undefined;
+    if(!Array.isArray(A)) return undefined;
+    let reference = A;
+    for(const index of indices) {
+      if(reference == null || !(index >= 0 && index < reference.length)) return undefined;
+      reference = reference[index];
     }
+    return reference;
   }
 
   /**
@@ -411,6 +408,7 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @param {number} length - The size of the first dimension.
    * @param {*} val - The value to fill the array with.
    * @param {...number} [dimensions] - Sizes of subsequent dimensions.
+   * @param {...*} rest
    * @returns {Array} The filled n-dimensional array.
    */
   createFilledArray(length, ...rest) {
@@ -430,6 +428,7 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @param {*} val - The value to fill the array with.
    * @param {Array} A - The array to fill.
    * @param {number} length - The number of elements to fill.
+   * @returns {void}
    */
   fill(val, A, length) {
     for(var i = 0; i < length; i++) {
@@ -494,10 +493,11 @@ class PRDC_JSLAB_LIB_ARRAY {
    * Creates a linearly spaced vector.
    * @param {number} x1 - The start value.
    * @param {number} x2 - The end value.
-   * @param {number} [N=100] - The number of points.
-   * @returns {Array<number>} The linearly spaced vector.
+   * @param {number} [rows=100] - The number of points.
+   * @returns {Array<number>} The linearly spaced vector, containing only the end value when one point is requested.
    */
   linspace(x1, x2, rows = 100) {
+    if(rows === 1) return [x2];
     var A = new Array(rows);
     var dx = (x2 - x1) / (rows - 1);
     for(var i = 0; i < rows; i++) {
@@ -510,9 +510,81 @@ class PRDC_JSLAB_LIB_ARRAY {
    * Generates an array of numbers within a specified range.
    * @param {...*} args - The start, end, and optional step for the range.
    * @returns {Array<number>} An array containing numbers within the specified range.
+   * @throws {RangeError} If bounds are not finite or the step cannot produce a representable sequence.
    */
   range(...args) {
-    return [...this.jsl.inter.env.math.range(...args, true).toArray()];
+    const { math } = this.jsl.inter.env;
+    let bounds = args;
+    if(args.length === 1 && typeof args[0] === 'string') {
+      const parts = args[0].split(':').map(Number);
+      if(!parts.some(Number.isNaN)) {
+        if(parts.length === 2) bounds = parts;
+        if(parts.length === 3) bounds = [parts[0], parts[2], parts[1]];
+        if(bounds !== args && math.config().number === 'BigNumber') {
+          bounds = bounds.map(value => math.bignumber(value));
+        }
+      }
+    }
+    if(bounds.length === 2 || bounds.length === 3) {
+      if(bounds.every(value => typeof value === 'number')) {
+        return this._numberRange(bounds, math);
+      } else if(bounds.every(value => typeof value === 'number' || math.isBigNumber(value))) {
+        return this._bigNumberRange(bounds, math);
+      }
+    }
+    return [...math.range(...args, true).toArray()];
+  }
+
+  /**
+   * Builds a numeric range with Math.js endpoint comparisons.
+   * @param {number[]} bounds Start, end, and optional step.
+   * @param {Object} math The owning Math.js instance.
+   * @returns {number[]} Values of the inclusive range.
+   */
+  _numberRange(bounds, math) {
+    const [start, end, step = 1] = bounds;
+    if(!bounds.every(Number.isFinite)) throw new RangeError('Range requires finite bounds and step.');
+    if(step === 0) return [];
+    const span = end - start;
+    const count = Number.isFinite(span) ? span / step : end / step - start / step;
+    const within = step > 0 ? math.smallerEq : math.largerEq;
+    if(count >= 0xffffffff || within(start + step * 0xffffffff, end)) {
+      throw new RangeError('Range exceeds the maximum array length.');
+    }
+    const result = [];
+    for(let value = start; within(value, end);) {
+      const next = value + step;
+      if(next === value) throw new RangeError('Range step is too small to advance the sequence.');
+      result.push(value);
+      value = next;
+    }
+    return result;
+  }
+
+  /**
+   * Builds a BigNumber range using Math.js precision and endpoint comparisons.
+   * @param {Array} bounds Start, end, and optional step.
+   * @param {Object} math The owning Math.js instance.
+   * @returns {Array} BigNumber values of the inclusive range.
+   */
+  _bigNumberRange(bounds, math) {
+    const [start, end, step = math.bignumber(1)] = bounds.map(value => math.bignumber(value));
+    if(![start, end, step].every(value => value.isFinite())) {
+      throw new RangeError('Range requires finite bounds and step.');
+    }
+    if(step.isZero()) return [];
+    const within = step.gt(0) ? math.smallerEq : math.largerEq;
+    if(end.minus(start).div(step).gte(0xffffffff) || within(start.plus(step.times(0xffffffff)), end)) {
+      throw new RangeError('Range exceeds the maximum array length.');
+    }
+    const result = [];
+    for(let value = start; within(value, end);) {
+      const next = value.plus(step);
+      if(next.eq(value)) throw new RangeError('Range step is too small to advance the sequence.');
+      result.push(value);
+      value = next;
+    }
+    return result;
   }
 
   /**
@@ -521,13 +593,19 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @param {number} x2 - The ending value of the sequence.
    * @param {number} dx - The increment between values in the sequence.
    * @returns {number[]} An array of numbers from `x1` to `x2` with step size `dx`.
+   * @throws {RangeError} If the inputs are not finite or the sequence cannot be represented as an array.
    */
   colon(x1, x2, dx) {
     if(dx === 0) {
       this.jsl.inter.env.error('@colon: ' + this.jsl.inter.lang.string(189));
+      return [];
     }
+    if(![x1, x2, dx].every(Number.isFinite)) throw new RangeError('Colon requires finite bounds and step.');
+    const span = x2 - x1;
+    const steps = Number.isFinite(span) ? span / dx : x2 / dx - x1 / dx;
+    if(steps >= 0xffffffff) throw new RangeError('Colon sequence exceeds the maximum array length.');
     const x = [];
-    const tolerance = 1e-14; // Tolerance for floating-point comparisons
+    const tolerance = Math.min(1e-14, Math.abs(dx) / 2);
     let n = 0;
     let xi = x1;
     const increasing = dx > 0;
@@ -537,7 +615,10 @@ class PRDC_JSLAB_LIB_ARRAY {
       (!increasing && xi >= x2 - tolerance)
     ) {
       x.push(xi);
-      xi = x1 + dx * ++n;
+      if(xi === x2) break;
+      const next = x1 + dx * ++n;
+      if(next === xi) throw new RangeError('Colon step is too small to advance the sequence.');
+      xi = next;
     }
 
     return x;
@@ -550,18 +631,13 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {Array} A new array with the function applied to each corresponding element.
    */
   elementWise(func, ...arrays) {
-    // Ensure all arrays have the same length
     const length = arrays[0].length;
-
-    // Initialize the result array
     const result = [];
-
-    // Apply the function element-wise
+    const values = new Array(arrays.length);
     for(let i = 0; i < length; i++) {
-      // Get the corresponding elements from all arrays
-      const values = arrays.map(array => array[i]);
-
-      // Apply the function to the values and store in the result array
+      for(let input = 0; input < arrays.length; input++) {
+        values[input] = arrays[input][i];
+      }
       result.push(func(...values));
     }
 
@@ -610,21 +686,32 @@ class PRDC_JSLAB_LIB_ARRAY {
   }
 
   /**
-   * Calculates the dot product of two vectors or matrices.
+   * Calculates the dot product of two vectors or of corresponding matrix columns.
    * @param {number[]} x - The first input vector or flat array.
    * @param {number[]} y - The second input vector or flat array.
-   * @param {number} [cols] - Optional number of columns to reshape the inputs into matrices.
-   * @returns {number | number[][]} The resulting dot product, either as a scalar or a matrix.
+   * @param {number} [cols] - Number of columns when the inputs store matrices in column-major order.
+   * @returns {number|number[]} The vector dot product, or one dot product per column.
    */
   dot(x, y, cols) {
-    if(cols) {
-      var rows = x.length / cols;
-      var x_in = this.reshape(this.transpose(x, cols, rows), cols, rows);
-      var y_in = this.reshape(this.transpose(y, cols, rows), cols, rows);
-      return this.elementWise((a, b) => this.jsl.inter.env.math.dot(a, b), x_in, y_in);
-    } else {
-      return this.jsl.inter.env.math.dot(x, y);
+    const { math } = this.jsl.inter.env;
+    if(!cols) return math.dot(x, y);
+    const columns = Number(cols);
+    const rows = x.length / columns;
+    if(!Number.isSafeInteger(columns) || columns < 1 || !Number.isInteger(rows) || x.length !== y.length) {
+      throw new RangeError('@dot: ' + this.jsl.inter.lang.string(178));
     }
+    const result = new Array(columns);
+    const x_column = new Array(rows);
+    const y_column = new Array(rows);
+    for(let col = 0; col < columns; col++) {
+      const start = col * rows;
+      for(let row = 0; row < rows; row++) {
+        x_column[row] = x[start + row];
+        y_column[row] = y[start + row];
+      }
+      result[col] = math.dot(x_column, y_column);
+    }
+    return result;
   }
 
   /**
@@ -637,12 +724,16 @@ class PRDC_JSLAB_LIB_ARRAY {
   }
 
   /**
-   * Converts a boolean array into an array of indices where the values are `true`.
-   * @param {boolean[]} arr - The input array of boolean values.
-   * @returns {number[]} An array of indices corresponding to `true` values in the input array.
+   * Converts a boolean or numeric mask into an array of selected indices.
+   * @param {ArrayLike<boolean|number>} arr - The mask to read.
+   * @returns {number[]} The indices with truthy values in the mask.
    */
   b2i(arr) {
-    return arr.map((value, index) => value ? index : -1).filter(index => index !== -1);
+    const indices = [];
+    for(let index = 0; index < arr.length; index++) {
+      if(arr[index]) indices.push(index);
+    }
+    return indices;
   }
 
   /**
@@ -651,9 +742,13 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {number} The average value.
    */
   average(arr) {
-    return arr.reduce(function(p, c) {
-      return p + c;
-    }, 0) / arr.length;
+    const sum = arr.reduce((total, value) => total + value, 0);
+    if(sum !== Infinity && sum !== -Infinity) return sum / arr.length;
+
+    const scale = arr.reduce((max, value) => Math.max(max, Math.abs(value)), 0);
+    if(!Number.isFinite(scale)) return sum / arr.length;
+    const scaled_sum = arr.reduce((total, value) => total + value / scale, 0);
+    return (scaled_sum / arr.length) * scale;
   }
 
   /**
@@ -663,6 +758,7 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {number[]} The Exponential Moving Average of the data.
    */
   averageEM(data, alpha) {
+    if(data.length === 0) return [];
     var result = [];
     var ema = data[0];
     result.push(ema);
@@ -680,29 +776,33 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {number[]} The filtered array with the same length as the input array.
    */
   averageMoving(inputArray, windowSize) {
-    var result = [];
-    var len = inputArray.length;
-    var halfWindow = Math.floor(windowSize / 2);
+    const length = inputArray.length;
+    const halfWindow = Math.floor(windowSize / 2);
+    const result = new Array(length);
+    if(!(halfWindow >= 0)) return result.fill(NaN);
 
-    for(var i = 0; i < len; i++) {
-      var start = i - halfWindow;
-      var end = i + halfWindow;
-
-      // Adjust the window if it goes beyond the array bounds
-      if(start < 0) {
-        start = 0;
+    // Keep sums for both ends of the window so retired samples never need subtracting.
+    const left_sums = [];
+    let first = 0, after_last = 0, right_sum = 0;
+    for(let i = 0; i < length; i++) {
+      const start = Math.max(0, i - halfWindow);
+      const end = Math.min(length, i + halfWindow + 1);
+      while(after_last < end) {
+        right_sum += inputArray[after_last++];
       }
-      if(end >= len) {
-        end = len - 1;
+      if(first < start) {
+        if(!left_sums.length) {
+          let sum = 0;
+          for(let j = after_last - 1; j >= first; j--) {
+            sum += inputArray[j];
+            left_sums.push(sum);
+          }
+          right_sum = 0;
+        }
+        left_sums.pop();
+        first++;
       }
-
-      var sum = 0;
-      var count = 0;
-      for(var j = start; j <= end; j++) {
-        sum += inputArray[j];
-        count++;
-      }
-      result.push(sum / count);
+      result[i] = ((left_sums.at(-1) ?? 0) + right_sum) / (after_last - first);
     }
     return result;
   }
@@ -813,8 +913,12 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {Array} An array containing only unique elements from the original array.
    */
   removeDuplicates(arr) {
-    return arr.filter(function(item, index) {
-      return arr.indexOf(item) === index;
+    const seen = new Set();
+    return arr.filter(item => {
+      // Preserve the previous strict-equality behavior for NaN.
+      if(Number.isNaN(item) || seen.has(item)) return false;
+      seen.add(item);
+      return true;
     });
   }
 
@@ -839,9 +943,7 @@ class PRDC_JSLAB_LIB_ARRAY {
       return array;
     }
     n = n % A.length;
-    const elements_to_move = A.splice(0, n);
-    A.push(...elements_to_move);
-    return A;
+    return A.slice(n).concat(A.slice(0, n));
   }
 
   /**
@@ -1138,14 +1240,9 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {number[]} An array containing the norm of each row.
    */
   normRow(A, rows, cols) {
-    var C = new Array(rows).fill(0);
-    for(var i = 0; i < rows; i++) {
-      for(var j = 0; j < cols; j++) {
-        C[i] += Math.pow(A[i * cols + j], 2);
-      }
-      C[i] = Math.sqrt(C[i]);
-    }
-    return C;
+    const norms = new Array(rows);
+    for(let row = 0; row < rows; row++) norms[row] = this._normSegment(A, row * cols, cols);
+    return norms;
   }
 
   /**
@@ -1156,14 +1253,35 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {number[]} An array containing the norm of each column.
    */
   normCol(A, rows, cols) {
-    var C = new Array(cols).fill(0);
-    for(var j = 0; j < cols; j++) {
-      for(var i = 0; i < rows; i++) {
-        C[j] += Math.pow(A[j * rows + i], 2);
+    const norms = new Array(cols);
+    for(let col = 0; col < cols; col++) norms[col] = this._normSegment(A, col * rows, rows);
+    return norms;
+  }
+
+  /**
+   * Computes the Euclidean norm of a contiguous segment using a scaled sum of squares.
+   * @param {ArrayLike<number>} A Matrix data.
+   * @param {number} start Index of the first value.
+   * @param {number} length Number of values in the segment.
+   * @returns {number} Euclidean norm of the segment.
+   */
+  _normSegment(A, start, length) {
+    let scale = 0;
+    let squares = 1;
+    for(let i = 0; i < length; i++) {
+      const value = Math.abs(A[start + i]);
+      if(value === Infinity) {
+        scale = Infinity;
+      } else if(value > scale) {
+        const ratio = scale / value;
+        squares = 1 + squares * ratio * ratio;
+        scale = value;
+      } else if(value !== 0) {
+        const ratio = value / scale;
+        squares += ratio * ratio;
       }
-      C[j] = Math.sqrt(C[j]);
     }
-    return C;
+    return scale * Math.sqrt(squares);
   }
 
   /**
@@ -1210,11 +1328,16 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {Array<number>} The resulting matrix array after multiplication.
    */
   multiply(A, B, rows_A, cols_A, cols_B) {
-    var C = new Array(rows_A * cols_B).fill(0);
-    for(var i = 0; i < rows_A; i++) {
-      for(var j = 0; j < cols_A; j++) {
-        for(var k = 0; k < cols_B; k++) {
-          C[k * rows_A + i] += A[j * rows_A + i] * B[k * cols_A + j];
+    const C = new Array(rows_A * cols_B).fill(0);
+    if(!C.length) return C;
+    for(let col = 0; col < cols_B; col++) {
+      const output_offset = col * rows_A;
+      const right_offset = col * cols_A;
+      for(let shared = 0; shared < cols_A; shared++) {
+        const left_offset = shared * rows_A;
+        const right_value = B[right_offset + shared];
+        for(let row = 0; row < rows_A; row++) {
+          C[output_offset + row] += A[left_offset + row] * right_value;
         }
       }
     }
@@ -1261,7 +1384,10 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {Array<number>} The solution vector.
    */
   linsolve(A, B, N) {
-    return this.reshape(this.jsl.inter.env.math.lusolve(this.reshape(A, N, N), B), 1, N);
+    const coefficients = this.reshape(A, N, N);
+    // A one-element reshape is flat, but LU solve requires a two-dimensional matrix.
+    const matrix = N === 1 ? [coefficients] : coefficients;
+    return this.reshape(this.jsl.inter.env.math.lusolve(matrix, B), 1, N);
   }
 
   /**
@@ -1281,116 +1407,104 @@ class PRDC_JSLAB_LIB_ARRAY {
   /**
    * Reshapes an array into a new dimension.
    * @param {Array} A - The array to reshape.
-   * @param {number} rows - The number of rows in the new shape.
-   * @param {number} cols - The number of columns in the new shape.
+   * @param {number|symbol} rows Number of rows, or the workspace `_` selector to infer it.
+   * @param {number|symbol} cols Number of columns, or the workspace `_` selector to infer it.
    * @returns {Array} The reshaped array.
-   * @throws {Error} If the total number of elements does not match.
+   * @throws {RangeError} If the input is ragged or the requested dimensions are incompatible.
    */
   reshape(A, rows, cols) {
-    if(rows == this.jsl.context._) {
-      rows = A.length / cols;
-    }
-    if(cols == this.jsl.context._) {
-      cols = A.length / rows;
-    }
-    let flat_arr = [];
-
-    if(Array.isArray(A[0])) {
-      var numRows = A.length;
-      var numCols = A[0].length;
-
-      for(let j = 0; j < numCols; j++) {
-        for(let i = 0; i < numRows; i++) {
-          flat_arr.push(A[i][j]);
+    const nested = Array.isArray(A[0]);
+    const source_rows = A.length;
+    const source_cols = nested ? A[0].length : 1;
+    if(nested) {
+      for(let row = 0; row < source_rows; row++) {
+        if(A[row]?.length !== source_cols) {
+          throw new RangeError('@reshape: ' + this.jsl.inter.lang.string(178));
         }
       }
-    } else {
-      flat_arr = A.slice();
     }
+    const length = source_rows * source_cols;
+    [rows, cols] = this._resolveReshapeDimensions(length, rows, cols);
 
-    if(flat_arr.length !== rows * cols) {
-      this.jsl.inter.env.error('@reshape: ' + this.jsl.inter.lang.string(178));
-    }
-
-    var reshaped = Array.from({ length: rows }, () => Array(cols));
-
-    for(let j = 0; j < cols; j++) {
-      for(let i = 0; i < rows; i++) {
-        var index = j * rows + i;
-        reshaped[i][j] = flat_arr[index];
+    const valueAt = nested ? index => A[index % source_rows][Math.floor(index / source_rows)] : index => A[index];
+    if(rows === 1 || cols === 1) return Array.from({ length }, (_, index) => valueAt(index));
+    const reshaped = Array.from({ length: rows }, () => Array(cols));
+    if(length === 0) return reshaped;
+    let index = 0;
+    for(let col = 0; col < cols; col++) {
+      for(let row = 0; row < rows; row++) {
+        reshaped[row][col] = valueAt(index++);
       }
-    }
-
-    if(rows == 1 || cols == 1) {
-      reshaped = reshaped.flat();
     }
     return reshaped;
   }
 
   /**
+   * Resolves an inferred reshape dimension and checks the total number of elements.
+   * @param {number} length Number of elements in the original data.
+   * @param {number|symbol} rows Requested row count or the workspace inference symbol.
+   * @param {number|symbol} cols Requested column count or the workspace inference symbol.
+   * @returns {number[]} Validated row and column counts.
+   */
+  _resolveReshapeDimensions(length, rows, cols) {
+    const infer = this.jsl.context._;
+    if(rows === infer && Number.isSafeInteger(cols)) rows = length / cols;
+    if(cols === infer && Number.isSafeInteger(rows)) cols = length / rows;
+    if(!Number.isSafeInteger(rows) || rows < 0 || !Number.isSafeInteger(cols) || cols < 0 || length !== rows * cols) {
+      throw new RangeError('@reshape: ' + this.jsl.inter.lang.string(178));
+    }
+    return [rows, cols];
+  }
+
+  /**
    * Finds the maximum element in the array and its index, excluding NaN values.
    * @param {number[]} A - The array to search.
-   * @returns {Array} An array containing the max value and its index.
+   * @returns {Array} The maximum and its first index, or [NaN, -1] if there is no maximum.
    * @throws {TypeError} If the input is not an array.
-   * @throws {Error} If the array is empty or only contains NaN values.
    */
   maxi(A) {
     if(!Array.isArray(A)) {
       this.jsl.inter.env.error('@maxi: ' + this.jsl.inter.lang.string(190));
     }
 
-    const filtered_A = A.filter(num => !isNaN(num));
-    if(filtered_A.length === 0) {
-      return [NaN, -1];
-    }
-
-    let max = filtered_A[0];
-    let index = A.indexOf(max);
-
-    for(let i = 1; i < A.length; i++) {
-      const current = A[i];
-      if(!isNaN(current) && current > max) {
-        max = current;
-        index = i;
-      }
-    }
-
-    return [max, index];
+    return this._extremeIndex(A, false);
   }
 
   /**
    * Finds the minimum element in the array and its index, excluding NaN values.
    * @param {number[]} A - The array to search.
-   * @returns {Array} An array containing the min value and its index.
+   * @returns {Array} The minimum and its first index, or [NaN, -1] if there is no minimum.
    * @throws {TypeError} If the input is not an array.
-   * @throws {Error} If the array is empty or only contains NaN values.
    */
   mini(A) {
     if(!Array.isArray(A)) {
       this.jsl.inter.env.error('@mini: ' + this.jsl.inter.lang.string(190));
     }
 
-    const filtered_A = A.filter(num => !isNaN(num));
-    if(filtered_A.length === 0) {
-      return [NaN, -1];
-    }
-
-    let min = filtered_A[0];
-    let index = A.indexOf(min);
-
-    for(let i = 1; i < A.length; i++) {
-      const current = A[i];
-      if(!isNaN(current) && current < min) {
-        min = current;
-        index = i;
-      }
-    }
-
-    return [min, index];
+    return this._extremeIndex(A, true);
   }
 
   /**
-   * Sorts the array in ascending order with indices, excluding NaN values.
+   * Finds the first occurrence of an extreme value in one pass.
+   * @param {number[]} A - The array to search.
+   * @param {boolean} find_minimum - Whether to look for the minimum.
+   * @returns {Array} The extreme value and its index, or [NaN, -1].
+   */
+  _extremeIndex(A, find_minimum) {
+    let best = NaN;
+    let index = -1;
+    for(let i = 0; i < A.length; i++) {
+      const current = A[i];
+      if(!isNaN(current) && (index === -1 || (find_minimum ? current < best : current > best))) {
+        best = current;
+        index = i;
+      }
+    }
+    return [best, index];
+  }
+
+  /**
+   * Sorts the array in ascending order with indices, placing NaN values last.
    * @param {number[]} A - The array to sort.
    * @returns {Array} An array containing the sorted values and their original indices.
    * @throws {TypeError} If the input is not an array.
@@ -1400,24 +1514,17 @@ class PRDC_JSLAB_LIB_ARRAY {
       this.jsl.inter.env.error('@sorti: ' + this.jsl.inter.lang.string(190));
     }
 
-    // Create an array of indices and sort based on values in A,
-    // with NaNs sorted to the end.
-    const indices = A.map((_, idx) => idx);
+    const scores = A.slice();
+    const indices = scores.map((_, idx) => idx);
     indices.sort((i, j) => {
-      if(isNaN(A[i]) && isNaN(A[j])) {
-        return 0;
-      }
-      if(isNaN(A[i])) {
-        return 1;
-      }
-      if(isNaN(A[j])) {
-        return -1;
-      }
-      return A[i] - A[j];
+      const left = scores[i];
+      const right = scores[j];
+      const left_nan = isNaN(left);
+      const right_nan = isNaN(right);
+      return left_nan || right_nan ? Number(left_nan) - Number(right_nan) : left - right;
     });
 
-    // Map the sorted indices to the sorted values
-    const sorted_scores = indices.map(i => A[i]);
+    const sorted_scores = indices.map(i => scores[i]);
     return [sorted_scores, indices];
   }
 
@@ -1428,6 +1535,7 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @param {number[]} v1 - The first vector.
    * @param {number} w2 - Weight for the second vector.
    * @param {number[]} v2 - The second vector.
+   * @returns {void}
    */
   weightedSum(ret, w1, v1, w2, v2) {
     for(let j = 0; j < ret.length; ++j) {
@@ -1457,7 +1565,34 @@ class PRDC_JSLAB_LIB_ARRAY {
     if(!this.jsl.inter.format.isFunction(randFun)) {
       randFun = Math.random;
     }
-    return this.plus(this.repCol(l, cols), this.multiplyEl(this.repCol(this.minus(u, l), cols), Array.from({ length: rows * cols }, () => randFun())));
+    const scalar_lower = typeof l === 'number';
+    const scalar_upper = typeof u === 'number';
+    if(!Number.isSafeInteger(rows) || rows < 0 || !Number.isSafeInteger(cols) || cols < 0 ||
+        (!scalar_lower && l?.length !== rows) || (!scalar_upper && u?.length !== rows)) {
+      throw new RangeError(this.jsl.inter.lang.string(178));
+    }
+    const count = rows * cols;
+    if(!count) return [];
+    if(scalar_lower && scalar_upper) {
+      const span = u - l;
+      return Array.from({ length: count }, () => l + span * randFun());
+    }
+
+    const lower = new Array(rows);
+    const span = new Array(rows);
+    for(let row = 0; row < rows; row++) {
+      lower[row] = scalar_lower ? l : l[row];
+      span[row] = (scalar_upper ? u : u[row]) - lower[row];
+    }
+
+    const samples = new Array(count);
+    let index = 0;
+    for(let col = 0; col < cols; col++) {
+      for(let row = 0; row < rows; row++) {
+        samples[index++] = lower[row] + span[row] * randFun();
+      }
+    }
+    return samples;
   }
 
   /**
@@ -1481,11 +1616,13 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {number[]} The normalized vector.
    */
   normalizeVector(v) {
-    var len = this.jsl.inter.env.math.norm(v);
-    if(len === 0) {
-      return [0, 0, 0];
-    }
-    return [v[0] / len, v[1] / len, v[2] / len];
+    const [x, y, z] = v;
+    const scale = Math.max(Math.abs(x), Math.abs(y), Math.abs(z));
+    if(scale === 0) return [0, 0, 0];
+    const divisor = Number.isFinite(scale) ? scale : 1;
+    const sx = x / divisor, sy = y / divisor, sz = z / divisor;
+    const length = Math.hypot(sx, sy, sz);
+    return [sx / length, sy / length, sz / length];
   }
 
   /**
@@ -1505,7 +1642,11 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {number} The angle in radians between vectors a and b.
    */
   angleVectors(a, b) {
-    return this.jsl.inter.acos(this.dotVector(a, b) / (this.norm(a) * this.norm(b)));
+    const direction_a = this.normalizeVector(a);
+    const direction_b = this.normalizeVector(b);
+    const sine = Math.hypot(...this.cross3D(direction_a, direction_b));
+    const cosine = this.dotVector(direction_a, direction_b);
+    return sine === 0 && cosine === 0 ? NaN : Math.atan2(sine, cosine);
   }
 
   /**
@@ -1530,6 +1671,8 @@ class PRDC_JSLAB_LIB_ARRAY {
     var obj = this;
     const ndim = args.length;
     const sizes = args.map(a => a.length);
+    // The last coordinate vector varies along the first grid dimension.
+    if(ndim > 1) sizes.unshift(sizes.pop());
     const grids = [];
 
     // Initialize the grids with N-dimensional arrays

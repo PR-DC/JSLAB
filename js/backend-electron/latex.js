@@ -8,7 +8,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
-const { spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { PRDC_JSLAB_LATEX_NATIVE_SYNCTEX } = require('./latex-synctex');
 const { latex_source: source, latex_asset_types: asset_types, PRDC_JSLAB_LATEX_PROJECT_FILES } = require('../other-shared/latex-project-files');
@@ -27,6 +27,8 @@ class PRDC_JSLAB_LATEX {
    */
   constructor(onLog = () => {}) {
     this.onLog = onLog;
+    this._tools = new Map();
+    this._stopping_tools = new WeakSet();
   }
 
   /**
@@ -34,27 +36,37 @@ class PRDC_JSLAB_LATEX {
    * @param {string} file Absolute TeX source path.
    * @param {string} [configured] User-selected toolchain directory.
    * @param {Function} [fallback] Prepares a WebAssembly build if native TeX is unavailable.
+   * @param {AbortSignal} [signal] Cancels the workspace build and its tool probes.
    * @returns {Promise<Object>} Build outcome, log and PDF path on success.
    */
-  static async compileFile(file, configured, fallback) {
+  static async compileFile(file, configured, fallback, signal) {
     let log = '';
     const latex = new PRDC_JSLAB_LATEX(value => { log = (log + value).slice(-1000000); });
-    const project = await latex.open(file);
-    if(!project) return { ok: false, missing: [], log };
-    const target = await latex.resolve(project.main);
-    if(!target) return { ok: false, missing: [], log };
-    const native = await latex.detect(configured);
-    const { missing } = native;
-    if(PRDC_JSLAB_LATEX_COMPILER.lookup(native, native.engine).wasm) {
-      return fallback ? fallback(latex, project.main) : { ok: false, missing, log };
-    }
+    const cancelled = () => ({ ok: false, cancelled: true, missing: [], log });
+    const stop = () => { void latex.dispose().catch(() => {}); };
+    if(signal?.aborted) return cancelled();
+    signal?.addEventListener('abort', stop, { once: true });
     try {
+      const project = await latex.open(file);
+      if(signal?.aborted) return cancelled();
+      if(!project) return { ok: false, missing: [], log };
+      const target = await latex.resolve(project.main);
+      if(signal?.aborted) return cancelled();
+      if(!target) return { ok: false, missing: [], log };
+      const native = await latex.detect(configured);
+      if(signal?.aborted) return cancelled();
+      const { missing } = native;
+      if(PRDC_JSLAB_LATEX_COMPILER.lookup(native, native.engine).wasm) {
+        return fallback ? await fallback(latex, project.main, signal) : { ok: false, missing, log };
+      }
       const result = await latex.compile(project.main, undefined, true);
+      if(result?.cancelled) return cancelled();
       if(!result?.ok) return { ok: false, missing, log: result?.log || log };
       const pdf = target.slice(0, -4) + '.pdf';
       return { ok: true, pdf, missing, log: result.log || log };
     } finally {
-      await latex.clearPreview();
+      signal?.removeEventListener('abort', stop);
+      await latex.dispose();
     }
   }
 
@@ -101,11 +113,13 @@ class PRDC_JSLAB_LATEX {
    * Copies a completed build artifact with an atomic destination update.
    * @param {string} source Absolute path to the artifact in the build directory.
    * @param {string} destination Absolute output path.
+   * @returns {Promise<void>}
    */
   async copyOutput(source, destination) {
     const temporary = path.join(path.dirname(destination), '.jslab-latex-' + randomUUID());
     try {
       await fs.copyFile(source, temporary);
+      if(this.cancelled) return;
       await fs.rename(temporary, destination);
     } finally {
       await fs.rm(temporary, { force: true });
@@ -119,6 +133,8 @@ class PRDC_JSLAB_LATEX {
    * @returns {Promise<Object|null>} Project files, directory tree and main document.
    */
   async open(target, main_file) {
+    if(this._disposed) return null;
+    const opening = this._opening = {};
     const stat = await fs.stat(target).catch(() => null);
     if(!stat || (!stat.isDirectory() && !stat.isFile())) return null;
     const folder = stat.isDirectory();
@@ -126,8 +142,9 @@ class PRDC_JSLAB_LATEX {
     const { tree, files } = await this.scan(root);
     const requested = main_file ? path.relative(root, path.resolve(root, main_file)) : !folder ? path.basename(target) : null;
     const main = PRDC_JSLAB_LATEX_PROJECT_FILES.chooseMain(files, requested);
-    if(main === false) return null;
+    if(main === false || this._disposed || this._opening !== opening) return null;
     await this.clearPreview();
+    if(this._disposed || this._opening !== opening) return null;
     this.root = root;
     this.main = main;
     return { root, name: path.basename(root) || root, files, main, tree };
@@ -214,11 +231,14 @@ class PRDC_JSLAB_LATEX {
    * Probes the TeX executables and the latexmk launcher's Perl support.
    * @param {string} [configured] User-selected toolchain directory.
    * @param {string} [engine_name] Requested TeX engine.
+   * @param {boolean} [configure] Whether to store the tools for the next build.
    * @returns {Promise<Object>} Engine version and missing or unusable tools.
    */
-  async detect(configured, engine_name = 'pdflatex') {
+  async detect(configured, engine_name = 'pdflatex', configure = true) {
     const { engine } = PRDC_JSLAB_LATEX_COMPILER.preferences({ engine: engine_name });
     const tools = { latexmk: ['-v'], [engine]: ['--version'], synctex: ['help', 'edit'] };
+    const detection = {};
+    if(configure) this._detection = detection;
     const windows = process.platform === 'win32';
     const path_key = Object.keys(process.env).find(key => key.toUpperCase() === 'PATH') || 'PATH';
     const defaults = windows ? [
@@ -236,8 +256,10 @@ class PRDC_JSLAB_LATEX {
     let version = '';
     const available = await Promise.all(Object.entries(tools).map(async ([name, args]) => {
       for(const dir of new Set(dirs)) {
+        if(this._disposed || (configure && this._detection !== detection)) break;
         const filename = path.join(dir, name + (windows ? '.exe' : ''));
         if(!(await fs.stat(filename).catch(() => null))?.isFile()) continue;
+        if(this._disposed || (configure && this._detection !== detection)) break;
         const result = await this.run(filename, args, { env, cwd: os.tmpdir() }, 5000);
         if(result.code === 0 || (name === 'synctex' && /synctex edit:/i.test(result.output))) {
           bin[name] = filename;
@@ -250,7 +272,9 @@ class PRDC_JSLAB_LATEX {
       }
       return false;
     }));
-    this.toolchain = available.every(Boolean) ? { bin, env, miktex } : null;
+    if(configure && !this._disposed && this._detection === detection) {
+      this.toolchain = available.every(Boolean) ? { bin, env, miktex } : null;
+    }
     return { engine, version, missing: Object.keys(tools).filter((name, i) => !available[i]) };
   }
 
@@ -264,18 +288,22 @@ class PRDC_JSLAB_LATEX {
    * @returns {Promise<Object>} Exit code and captured output.
    */
   run(filename, args, options, timeout, stream = false) {
-    return new Promise(resolve => {
-      const child = spawn(filename, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...options });
-      if(stream) this.child = child;
+    if(this._disposed) return Promise.resolve({ code: null, output: '' });
+    const child = spawn(filename, args, {
+      windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...options, detached: process.platform !== 'win32'
+    });
+    if(stream) this.child = child;
+    const result = new Promise(resolve => {
       let output = '';
       let drain;
       const append = data => {
         const value = data.toString();
         output = (output + value).slice(-1000000);
-        if(stream) this.onLog(value);
+        if(stream && !this._disposed) this.onLog(value);
       };
       const timer = setTimeout(() => this.terminate(child), timeout);
       const finish = code => {
+        if(!this._tools.delete(child)) return;
         clearTimeout(timer);
         clearTimeout(drain);
         if(this.child === child) this.child = null;
@@ -285,7 +313,8 @@ class PRDC_JSLAB_LATEX {
       child.stderr.setEncoding('utf8').on('data', append);
       child.on('error', append);
       child.once('close', finish);
-      if(stream) child.once('exit', code => {
+      child.once('exit', code => {
+        clearTimeout(timer);
         // A tool may leave a helper holding a pipe handle after it has exited.
         drain = setTimeout(() => {
           child.stdout.destroy();
@@ -294,16 +323,27 @@ class PRDC_JSLAB_LATEX {
         }, 250);
       });
     });
+    this._tools.set(child, result);
+    return result;
   }
 
   /**
    * Terminates the build process and its descendants.
    * @param {Object} child Compiler child process.
+   * @returns {void}
    */
   terminate(child) {
-    if(!child?.pid || child.exitCode !== null) return;
+    if(!child?.pid || child.exitCode !== null || child.signalCode !== null || this._stopping_tools.has(child)) return;
+    this._stopping_tools.add(child);
     if(process.platform === 'win32') {
-      child.kill();
+      if(child === this.child) {
+        // The build wrapper owns its descendants in a kill-on-close Job Object.
+        child.kill();
+      } else {
+        execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, error => {
+          if(error && child.exitCode === null && child.signalCode === null) child.kill();
+        });
+      }
     } else {
       try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill(); }
     }
@@ -311,11 +351,27 @@ class PRDC_JSLAB_LATEX {
 
   /**
    * Requests cancellation of the current build.
+   * @returns {void}
    */
   cancel() {
     if(!this.building) return;
     this.cancelled = true;
     this.terminate(this.child);
+  }
+
+  /**
+   * Stops every native tool and releases the project's temporary build files.
+   * @returns {Promise<void>} Resolves when owned tools and builds have settled.
+   */
+  dispose() {
+    if(this._disposal) return this._disposal;
+    this._disposed = true;
+    this.cancel();
+    const running = Array.from(this._tools);
+    for(const [child] of running) this.terminate(child);
+    this._disposal = Promise.allSettled([this._compilation, ...running.map(([, result]) => result)])
+      .then(() => this.clearPreview());
+    return this._disposal;
   }
 
   /**
@@ -326,7 +382,23 @@ class PRDC_JSLAB_LATEX {
    * @returns {Promise<Object|null>} Build result and PDF bytes on success.
    */
   async compile(file, options, save_outputs = false) {
-    if(this.building || !this.toolchain) return null;
+    if(this._disposed || this._compilation || this.building || !this.toolchain) return null;
+    const compilation = this._compilation = this._compile(file, options, save_outputs);
+    try {
+      return await compilation;
+    } finally {
+      this._compilation = null;
+    }
+  }
+
+  /**
+   * Runs a native build and prepares its outputs for reuse and preview.
+   * @param {string} file Project-relative main document.
+   * @param {Object} options Build preferences.
+   * @param {boolean} save_outputs Whether to save outputs beside the main document.
+   * @returns {Promise<Object|null>} Build result and preview bytes.
+   */
+  async _compile(file, options, save_outputs) {
     this.building = true;
     this.cancelled = false;
     let dir;
@@ -401,10 +473,11 @@ class PRDC_JSLAB_LATEX {
         if(this.cancelled) return { ok: false, cancelled: true };
       }
       if(save_outputs) await this.copyOutput(pdf, output_stem + '.pdf');
+      if(this.cancelled) return { ok: false, cancelled: true };
       if(settings.reuse) this.build_cache = { key, dir };
       this.preview = { dir: published || dir, pdf: preview_pdf };
       succeeded = true;
-      if(previous) void this.removeBuild(previous.dir);
+      if(previous) await this.removeBuild(previous.dir);
       return { ok: true, data: new Uint8Array(data), log, output: result.output };
     } finally {
       this.building = false;
@@ -437,6 +510,7 @@ class PRDC_JSLAB_LATEX {
   /**
    * Removes a temporary build directory created by this service.
    * @param {string} dir Temporary build directory.
+   * @returns {Promise<void>}
    */
   async removeBuild(dir) {
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
@@ -444,6 +518,7 @@ class PRDC_JSLAB_LATEX {
 
   /**
    * Releases the current preview and its auxiliary files.
+   * @returns {Promise<void>}
    */
   async clearPreview() {
     const previous = this.preview;
@@ -461,8 +536,9 @@ class PRDC_JSLAB_LATEX {
    * @returns {Promise<Object|null>} Page and box coordinates.
    */
   async forward(file, line, column) {
+    const preview = this.preview;
     const input = await this.resolve(file);
-    if(!input || !Number.isInteger(line) || !Number.isInteger(column)) return null;
+    if(!input || this._disposed || this.preview !== preview || !Number.isInteger(line) || !Number.isInteger(column)) return null;
     const result = await this.query('view', '-i', line + ':' + column + ':' + input);
     if(!result) return null;
     const page = Number(result.Page);
@@ -481,21 +557,22 @@ class PRDC_JSLAB_LATEX {
   async reverse(page, x, y) {
     if(!Number.isInteger(page) || page < 1 || ![x, y].every(Number.isFinite)) return null;
     const preview = this.preview;
-    if(!preview || this.building) return null;
+    if(!preview || this.building || this._disposed) return null;
     preview.text_positions ||= PRDC_JSLAB_LATEX_NATIVE_SYNCTEX.read(preview.pdf.slice(0, -4) + '.synctex.gz', this.root)
       .catch(() => null);
     const pages = await preview.text_positions;
-    if(this.preview !== preview || this.building) return null;
+    if(this._disposed || this.preview !== preview || this.building) return null;
     const text = PRDC_JSLAB_LATEX_NATIVE_SYNCTEX.nearest(pages?.get(page), x, y);
     if(text) {
       const input = await this.resolve(text.file);
+      if(this._disposed || this.preview !== preview || this.building) return null;
       if(input) return { file: path.relative(this.root, input), line: text.line, column: text.column };
     }
     const result = await this.query('edit', '-o', [page, x.toFixed(3), y.toFixed(3), this.preview?.pdf].join(':'));
     if(!result?.Input) return null;
     const input = await this.resolve(result.Input);
     const line = Number(result.Line);
-    if(!input || !Number.isInteger(line) || line < 1) return null;
+    if(!input || this._disposed || this.preview !== preview || this.building || !Number.isInteger(line) || line < 1) return null;
     return { file: path.relative(this.root, input), line, column: Number(result.Column) };
   }
 
@@ -507,11 +584,13 @@ class PRDC_JSLAB_LATEX {
    * @returns {Promise<Object|null>} First reported match.
    */
   async query(command, flag, value) {
-    if(!this.preview || this.building || !this.toolchain) return null;
+    const preview = this.preview;
+    if(this._disposed || !preview || this.building || !this.toolchain) return null;
     const { bin, env } = this.toolchain;
     const args = [command, flag, value];
-    if(command === 'view') args.push('-o', this.preview.pdf);
+    if(command === 'view') args.push('-o', preview.pdf);
     const { output } = await this.run(bin.synctex, args, { env, cwd: this.root }, 5000);
+    if(this._disposed || this.preview !== preview || this.building) return null;
     const block = /SyncTeX result begin\s*([\s\S]*?)SyncTeX result end/.exec(output)?.[1];
     if(!block) return null;
     const result = {};

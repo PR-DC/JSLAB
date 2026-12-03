@@ -8,8 +8,28 @@
 "use strict";
 
 const worker_scope = globalThis;
+const native_close = worker_scope.close.bind(worker_scope);
+const post_message = worker_scope.postMessage.bind(worker_scope);
+let closing = false;
 worker_scope.fs = require('fs');
 worker_scope.path = require('path');
+
+Object.assign(worker_scope, {
+
+  /**
+   * Notifies the owning sandbox before the native worker stops.
+   * @returns {void}
+   */
+  close() {
+    if(closing) return;
+    closing = true;
+    try {
+      post_message({ type: '__JSLAB_MODULE_WORKER_CLOSED__' });
+    } finally {
+      native_close();
+    }
+  }
+});
 
 // Global variables
 worker_scope.win = self;

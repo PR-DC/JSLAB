@@ -20,14 +20,6 @@ app.setPath('userData', profile);
 app.setAppPath(root);
 fs.writeFileSync(path.join(profile, 'config.json'), JSON.stringify({ 'shown-getting-started': 1 }));
 
-// Isolate the test application's instance routing without depending on CLI runtime support.
-const { PRDC_JSLAB_INSTANCE_ROUTER } = require('../../backend-electron/instance-router');
-for(const method of ['start', 'markAsLastActive', 'trackWindowActivity']) {
-  PRDC_JSLAB_INSTANCE_ROUTER.prototype[method] = function() {};
-}
-PRDC_JSLAB_INSTANCE_ROUTER.prototype.forwardScriptsToLastActive = async function() {
-  return false;
-};
 let focused_window;
 app.on('browser-window-created', function(_event, win) {
   win.on('focus', () => { focused_window = win; });
@@ -47,6 +39,7 @@ var parent_timer = setInterval(function() {
 }, 1000);
 parent_timer.unref();
 ipcMain.on('JSLAB_DESKTOP_GUI_TEST_EXIT', function() {
+  main.automation.stop();
   process.exit(0);
 });
 ipcMain.handle('JSLAB_DESKTOP_GUI_TEST_CAPTURE', async function(event) {
@@ -61,6 +54,7 @@ ipcMain.handle('JSLAB_DESKTOP_GUI_TEST_FINISH', async function(event) {
   const outputs = BrowserWindow.getAllWindows().filter(win => !win.isDestroyed() &&
     /\/(?:figure|plotlyjs|three|d3|leaflet|cesium|mermaid_graph|blank)\.html(?:\?|$)/.test(win.webContents.getURL()));
   for(const win of outputs) {
+    if(win.isDestroyed()) continue;
     await new Promise(resolve => {
       win.once('closed', resolve);
       win.close();
@@ -77,4 +71,11 @@ if(process.env.JSLAB_TEST_TEXLIVE === '1') {
     return { engine, missing: ['latexmk', engine, 'synctex'] };
   };
 }
-require('../../backend-electron/main-process').PRDC_JSLAB_ELECTRON_MAIN_PROCESS.start();
+const main = require('../../backend-electron/main-process').PRDC_JSLAB_ELECTRON_MAIN_PROCESS.start();
+// Isolate the application's router while leaving other router instances available to tests.
+for(const method of ['start', 'markAsLastActive', 'trackWindowActivity']) {
+  main.instance_router[method] = function() {};
+}
+main.instance_router.forwardScriptsToLastActive = async function() {
+  return false;
+};

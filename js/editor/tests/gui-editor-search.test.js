@@ -14,6 +14,7 @@ class PRDC_JSLAB_EDITOR_TESTS_GUI_EDITOR_SEARCH_TEST_HELPER {
    * Handles setup.
    * @param {*} f F.
    * @param {*} c C.
+   * @returns {void}
    */
   static setup(f, c) {
     var m = c.script_manager;
@@ -28,6 +29,7 @@ class PRDC_JSLAB_EDITOR_TESTS_GUI_EDITOR_SEARCH_TEST_HELPER {
    * Finds setup.
    * @param {*} f F.
    * @param {*} c C.
+   * @returns {*}
    */
   static findSetup(f, c) {
     var cm = c.script_manager.scripts[0].code_editor;

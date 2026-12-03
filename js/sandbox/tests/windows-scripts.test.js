@@ -13,6 +13,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_SCRIPTS_TEST_HELPER {
   /**
    * Reads window script.
    * @param {string} name Name.
+   * @returns {*}
    */
   static readWindowScript(name) {
     return fs.readFileSync(path.join(__dirname, '..', '..', 'windows', name), 'utf8');
@@ -21,6 +22,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_SCRIPTS_TEST_HELPER {
   /**
    * Reads html file.
    * @param {string} name Name.
+   * @returns {*}
    */
   static readHtmlFile(name) {
     return fs.readFileSync(path.join(__dirname, '..', '..', '..', 'html', name), 'utf8');
@@ -28,6 +30,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_SCRIPTS_TEST_HELPER {
 
   /**
    * Creates class list.
+   * @returns {Object}
    */
   static createClassList() {
     var classes = new Set();
@@ -54,6 +57,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_SCRIPTS_TEST_HELPER {
   /**
    * Creates simple element.
    * @param {*} id Id.
+   * @returns {Object}
    */
   static createSimpleElement(id) {
     return {
@@ -78,7 +82,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_SCRIPTS_TEST_HELPER {
 
 const fs = require('fs');
 const path = require('path');
-const vm = require('vm');
+const vm = require('node:vm');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 var tests = new PRDC_JSLAB_TESTS();
 
@@ -147,6 +151,13 @@ tests.add('plot script creates global plot and batches restyle updates', async f
       this.last_child = node;
     }
   };
+  const frames = new Map();
+  let next_frame = 0;
+  const runFrame = () => {
+    const [id, callback] = frames.entries().next().value;
+    frames.delete(id);
+    callback();
+  };
 
   var context = {
     document: {
@@ -161,14 +172,16 @@ tests.add('plot script creates global plot and batches restyle updates', async f
           className: '',
           data: [],
           clientWidth: 640,
-          clientHeight: 480
+          clientHeight: 480,
+          remove() {}
         };
       }
     },
     requestAnimationFrame: function(cb) {
-      cb();
-      return 1;
+      frames.set(++next_frame, cb);
+      return next_frame;
     },
+    cancelAnimationFrame: id => frames.delete(id),
     Plotly: {
       newPlot: async function() {},
       restyle: function(plot_cont, props, idxs) {
@@ -193,16 +206,30 @@ tests.add('plot script creates global plot and batches restyle updates', async f
   context.globalThis = context;
   vm.runInNewContext(source, context, { filename: 'plot.js' });
 
+  let drawing;
+  const flushUpdates = context.plot._flushUpdates.bind(context.plot);
+  context.plot._flushUpdates = () => { drawing = flushUpdates(); return drawing; };
   context.plot.setCont();
   context.plot.plot_cont.data = [{ id: 'a' }, { id: 'b' }];
   context.plot.updateData({ y: [1] }, 0);
+  runFrame();
   context.plot.updateDataById({ id: 'b', marker: { color: 'red' } });
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await drawing;
+  runFrame();
+  await drawing;
 
   assert.equal(records.restyle.length >= 2, true);
   assert.equal(records.restyle[0].idxs[0], 0);
   assert.equal(records.restyle[1].idxs[0], 1);
   assert.equal(records.restyle[1].props['marker.color'][0], 'red');
+  context.plot.updateData({ y: [9] }, 0);
+  assert.equal(frames.size, 1);
+  context.plot.remove();
+  assert.equal(frames.size, 0);
+  assert.equal(context.plot.update_queue.size, 0);
+  context.plot.updateData({ y: [10] }, 0);
+  assert.equal(frames.size, 0);
+  assert.equal(records.restyle.length, 2);
 }, { tags: ['unit', 'windows', 'sandbox'] });
 
 tests.add('plot script loads layout fonts before Plotly measures legends', async function(assert) {
@@ -301,6 +328,7 @@ tests.add('terminal script initializes terminal and updates UI state toggles', f
    * Class for fake terminal buffer.
    */
   class FakeTerminalBuffer {
+
     /**
      * Initializes fake terminal buffer.
      */
@@ -310,8 +338,10 @@ tests.add('terminal script initializes terminal and updates UI state toggles', f
       this.last_tic = undefined;
       this.N_messages = 0;
     }
+
     /**
      * Clears.
+     * @returns {void}
      */
     clear() {
       this.log = [];
@@ -319,18 +349,24 @@ tests.add('terminal script initializes terminal and updates UI state toggles', f
       this.last_tic = undefined;
       this.N_messages = 0;
     }
+
     /**
      * Handles scroll to bottom.
+     * @returns {void}
      */
     scrollToBottom() {}
+
     /**
      * Handles enforce rendered messages limit.
+     * @returns {void}
      */
     enforceRenderedMessagesLimit() {}
+
     /**
      * Adds message.
      * @param {*} msg_class Msg class.
      * @param {*} data Data.
+     * @returns {Object}
      */
     addMessage(msg_class, data) {
       this.N_messages += 1;
@@ -395,6 +431,7 @@ tests.add('terminal script initializes terminal and updates UI state toggles', f
 
 tests.add('presentation and editor window scripts retain expected runtime markers', function(assert) {
   var presentation_source = PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_SCRIPTS_TEST_HELPER.readWindowScript('presentation-viewer.js');
+  var content_source = PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_SCRIPTS_TEST_HELPER.readWindowScript('presentation-content.js');
   var editor_source = PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_SCRIPTS_TEST_HELPER.readWindowScript('../presentation-editor/presentation-editor.js') +
     PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_SCRIPTS_TEST_HELPER.readWindowScript('../presentation-editor/presentation-editor-notes.js');
   var presentation_css = fs.readFileSync(
@@ -438,7 +475,7 @@ tests.add('presentation and editor window scripts retain expected runtime marker
   assert.ok(presentation_source.includes('prepareSlideForCapture'));
   assert.ok(presentation_source.includes('_ensureSlideMath(slide)'));
   assert.ok(presentation_source.includes('_typesetMath(root)'));
-  assert.ok(presentation_source.includes('_render_failed = true'));
+  assert.ok(content_source.includes('_render_failed = true'));
   assert.ok(presentation_source.includes('video.error'));
   assert.ok(presentation_source.includes('logPresentationRenderError'));
   assert.ok(presentation_source.includes("var has_hash_sync = window.location.protocol != 'file:' && !is_embedded_web;"));

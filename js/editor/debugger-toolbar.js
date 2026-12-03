@@ -10,6 +10,7 @@ const { isInternalDebugFrame } = require("../other-shared/debugger-frames");
  * Keeps execution controls beside the source and reuses the Editor Run action.
  */
 class PRDC_JSLAB_EDITOR_DEBUGGER_TOOLBAR {
+
   /**
    * Initializes the debugger toolbar instance.
    * @param {*} document Document.
@@ -43,6 +44,7 @@ class PRDC_JSLAB_EDITOR_DEBUGGER_TOOLBAR {
 
   /**
    * Returns true when the existing Run menu was used to pause or continue.
+   * @returns {boolean}
    */
   handleRun() {
     if(!['running', 'paused'].includes(this.state.state)) {
@@ -55,6 +57,7 @@ class PRDC_JSLAB_EDITOR_DEBUGGER_TOOLBAR {
   /**
    * Updates.
    * @param {*} [state] State.
+   * @returns {void}
    */
   update(state = {}) {
     this.state = state;
@@ -81,6 +84,7 @@ class PRDC_JSLAB_EDITOR_DEBUGGER_TOOLBAR {
   /**
    * Runs.
    * @param {*} action Action.
+   * @returns {Promise<void>}
    */
   async _run(action) {
     if(this.busy && action !== 'stop') {

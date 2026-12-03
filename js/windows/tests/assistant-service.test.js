@@ -13,6 +13,7 @@ var tests = new PRDC_JSLAB_TESTS();
  * Creates isolated provider, storage and tool fixtures for the Assistant service.
  */
 class PRDC_JSLAB_ASSISTANT_TEST_HELPER {
+
   /**
    * Connects captured requests and queued provider responses.
    * @param {Array<Object>} responses Queued responses.

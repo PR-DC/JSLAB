@@ -9,6 +9,7 @@
  * Shared observations for real Simulate animation checks.
  */
 class PRDC_JSLAB_DESKTOP_SIMULATE_TEST_HELPER {
+
   /**
    * Reads the animation slider in the scientific renderer.
    * @returns {number} Current animation index.
@@ -217,6 +218,7 @@ tests.add('desktop Simulate waits for a .jslmo file before creating its window',
       .endsWith('/simulate.html'), 'Simulate requests foreground activation');
     await client.evaluate(() => document.getElementById('close-dialog-cancel').click());
     await client.waitFor(() => document.getElementById('close-dialog-cont').hidden, 'Simulate cancels application close');
+    await gui_desktop.main.waitFor(() => !win_main._closing, 'Command Window resumes after Simulate cancels shutdown');
     assert.equal(await client.evaluate(() => document.getElementById('simulate-stop-time').value), '45');
     await client.evaluate(() => document.getElementById('win-close').click());
     await client.waitFor(() => !document.getElementById('close-dialog-cont').hidden, 'Simulate asks again before discarding edits');
@@ -286,7 +288,7 @@ tests.add('desktop Simulate runs the shipped 6-DOF model through real windows an
   assert.equal(view.consoleOpen, true);
   var screenshot = await gui_desktop.simulate.evaluate(() =>
     require('electron').ipcRenderer.invoke('JSLAB_DESKTOP_GUI_TEST_CAPTURE'));
-  fs.writeFileSync(path.join(app_path, 'temp/simulate-desktop-6dof.png'), Buffer.from(screenshot, 'base64'));
+  fs.writeFileSync(path.join(gui_desktop_profile, 'simulate-desktop-6dof.png'), Buffer.from(screenshot, 'base64'));
   var reference = process.argv.find(value => value.startsWith('--reference='));
   if(reference) {
     const { PRDC_JSLAB_SIMULATE_NATIVE_REFERENCE } = require('../../simulate/tests/simulate-native-reference');
@@ -328,12 +330,12 @@ tests.add('desktop Simulate translates dialogs and centers toolbar icons in ever
     assert.deepEqual(findings, [], 'viewport ' + width);
     var capture = await gui_desktop.simulate.evaluate(() =>
       require('electron').ipcRenderer.invoke('JSLAB_DESKTOP_GUI_TEST_CAPTURE'));
-    fs.writeFileSync(path.join(app_path, 'temp/simulate-toolbar-' + width + '.png'), Buffer.from(capture, 'base64'));
+    fs.writeFileSync(path.join(gui_desktop_profile, 'simulate-toolbar-' + width + '.png'), Buffer.from(capture, 'base64'));
   }
   await gui_desktop.simulate.restoreViewport();
 }, { tags: ['gui', 'electron', 'integration', 'simulate'], timeout_ms: 30000 });
 
-tests.add('desktop 6-DOF example changes mass, plots results and stops looped animation with Ctrl+C', async function(assert) {
+tests.add('desktop 6-DOF example changes mass, plots results and safely closes looped animation', async function(assert) {
   var filename = path.join(app_path, 'examples/simulateMP6DOF.jsl');
   await gui_desktop.sandbox.evaluate(() => {
     const env = jsl.inter.env;
@@ -387,9 +389,10 @@ tests.add('desktop 6-DOF example changes mass, plots results and stops looped an
   assert.equal(result.figures, 3);
   assert.equal(result.playing, '\u275a\u275a');
   assert.ok(result.title.includes('simulate-6dof.jslmo'));
-  await new Promise(resolve => setTimeout(resolve, 160));
-  var next = await gui_desktop.sandbox.evaluate(PRDC_JSLAB_DESKTOP_SIMULATE_TEST_HELPER.animationIndex);
-  assert.notEqual(next, result.index);
+  await gui_desktop.sandbox.waitFor(initial_index => {
+    const figure = Object.values(jsl.inter.figures.open_figures).find(item => item._animation_controls);
+    return !!figure && figure._animation_controls.index !== initial_index;
+  }, 'looped animation advances from its initial sample', 3000, result.index);
   var [before, after] = await gui_desktop.sandbox.evaluate(PRDC_JSLAB_DESKTOP_SIMULATE_TEST_HELPER.playbackSamples, 1000);
   var elapsed = (after.wall - before.wall) / 1000;
   var simulated = (after.time - before.time + before.duration) % before.duration;
@@ -463,6 +466,36 @@ tests.add('desktop 6-DOF example changes mass, plots results and stops looped an
   var stopped = await gui_desktop.sandbox.evaluate(PRDC_JSLAB_DESKTOP_SIMULATE_TEST_HELPER.animationIndex);
   await new Promise(resolve => setTimeout(resolve, 160));
   assert.equal(await gui_desktop.sandbox.evaluate(PRDC_JSLAB_DESKTOP_SIMULATE_TEST_HELPER.animationIndex), stopped);
+  const previousWidth = await gui_desktop.sandbox.evaluate(async () => {
+    const figure = Object.values(jsl.inter.figures.open_figures).find(item => item._animation_controls);
+    const container = figure.context.plot.plot_cont;
+    const previousWidth = container._fullLayout.width;
+    const [width, height] = await figure.win.getSize();
+    await figure.win.setSize(width + 80, height);
+    return previousWidth;
+  });
+  await gui_desktop.sandbox.waitFor(previousWidth => {
+    const figure = Object.values(jsl.inter.figures.open_figures).find(item => item._animation_controls);
+    const container = figure?.context.plot.plot_cont;
+    const width = container?._fullLayout.width;
+    return width > previousWidth && Math.abs(width - container.clientWidth) <= 1;
+  }, 'native animation figure redraws after its window is resized', 10000, previousWidth);
+  const closed = await gui_desktop.sandbox.evaluate(async () => {
+    const figures = jsl.inter.figures;
+    const figure = Object.values(figures.open_figures).find(item => item._animation_controls);
+    const controls = figure._animation_controls;
+    const view = figure.dom.defaultView;
+    controls.play();
+    const playing = controls.playing;
+    view.dispatchEvent(new view.Event('resize'));
+    await figure.close();
+    const index = controls.index;
+    await new Promise(resolve => setTimeout(resolve, 160));
+    return { playing, stopped: !controls.playing, removed: figures.getFigure(figure.fid) === false,
+      noLateFrames: index === controls.index, closedAgain: await figure.close() };
+  });
+  assert.deepEqual(closed, { playing: true, stopped: true, removed: true,
+    noLateFrames: true, closedAgain: false });
 }, { tags: ['gui', 'electron', 'integration', 'simulate'], timeout_ms: 240000 });
 
 tests.add('desktop Simulate resolves inherited components and safely deletes shared local declarations', async function(assert) {
@@ -500,7 +533,11 @@ tests.add('desktop Simulate resolves inherited components and safely deletes sha
   assert.equal(result.treeHasB, true);
   await gui_desktop.simulate.evaluate(() => document.getElementById('win-close').click());
   await gui_desktop.simulate.waitFor(() => !document.getElementById('close-dialog-cont').hidden, 'Simulate cleanup prompt');
-  await gui_desktop.simulate.evaluate(() => setTimeout(() => document.getElementById('close-dialog-discard').click(), 0));
+  await gui_desktop.simulate.evaluate(() => setTimeout(() => document.getElementById('close-dialog-discard').click(), 0))
+    .catch(error => {
+      // A fast native close can retire the DevTools socket before its reply arrives.
+      if(!String(error?.message).startsWith('CDP socket closed:')) throw error;
+    });
   await gui_desktop.main.waitFor(async port => {
     const targets = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
     return !targets.some(target => target.url.endsWith('/simulate.html'));

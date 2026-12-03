@@ -94,6 +94,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
 
   /**
    * Invoked when the GUI is ready, performing initial UI setup tasks such as fading in the window.
+   * @returns {void}
    */
   onReady() {
     const host = this.win.platform.host;
@@ -107,6 +108,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
   /**
    * Toggles the fullscreen state of the application window.
    * @param {boolean} [fullscreen] Optional. Specifies the fullscreen state. If not provided, the state is toggled based on the current state.
+   * @returns {void}
    */
   toggleFullscreen(fullscreen) {
     const host = this.win.platform.host;
@@ -130,6 +132,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
    * Updates the status displayed in the status bar of the application.
    * @param {string} state The current state to display.
    * @param {string} txt The text to display in the status bar.
+   * @returns {void}
    */
   setStatus(state, txt) {
     this.state = state;
@@ -139,6 +142,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
 
   /**
    * Resets the stats data to initial values.
+   * @returns {void}
    */
   resetStats() {
     this.setStatus('ready', language.string(87));
@@ -157,16 +161,15 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
   /**
    * Updates the statistics displayed in the GUI, such as the number of active promises, timeouts, and intervals.
    * @param {object} stats An object containing statistical information to display.
+   * @returns {void}
    */
   setStats(stats) {
     this.stats = stats;
-    $('#sandbox-required-modules-num').text(stats['required_modules']);
-    $('#sandbox-promises-num').text(stats['promises']);
-    $('#sandbox-timeouts-num').text(stats['timeouts']);
-    $('#sandbox-immediates-num').text(stats['immediates']);
-    $('#sandbox-intervals-num').text(stats['intervals']);
-    $('#sandbox-animation-frames-num').text(stats['animation_frames']);
-    $('#sandbox-idle-callbacks-num').text(stats['idle_callbacks']);
+    for(const key of ['required_modules', 'promises', 'timeouts', 'immediates', 'intervals', 'animation_frames', 'idle_callbacks']) {
+      const counter = document.getElementById('sandbox-' + key.replaceAll('_', '-') + '-num');
+      const text = String(stats[key] ?? '');
+      if(counter && counter.textContent !== text) counter.textContent = text;
+    }
     this.stats_num = stats['promises'] + stats['timeouts'] + stats['immediates'] +
       stats['intervals'] + stats['animation_frames'] + stats['idle_callbacks'];
     this.setStatsIcon();
@@ -174,23 +177,17 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
 
   /**
    * Updates the visibility and appearance of the statistics icon based on the current application state and stats.
+   * @returns {void}
    */
   setStatsIcon() {
-    this.sandbox_stats_icon.className = '';
-    if(this.state == 'ready') {
-      if(this.stats_num > 0) {
-        this.sandbox_stats_icon.classList.add('async-busy');
-      } else {
-        this.sandbox_stats_icon.classList.add('ready');
-      }
-    } else {
-      this.sandbox_stats_icon.classList.add('busy');
-    }
+    const state = this.state === 'ready' ? (this.stats_num > 0 ? 'async-busy' : 'ready') : 'busy';
+    if(this.sandbox_stats_icon.className !== state) this.sandbox_stats_icon.className = state;
   }
 
   /**
    * Opens a specified dialog within the application.
    * @param {jQuery} e The jQuery object representing the dialog to open.
+   * @returns {void}
    */
   openDialog(e) {
     if(!e.is(':visible')) {
@@ -210,6 +207,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
   /**
    * Closes a specified dialog within the application.
    * @param {jQuery} e The jQuery object representing the dialog to close.
+   * @returns {void}
    */
   closeDialog(e) {
     e.fadeOut(this.win.platform.animation_duration ?? 300, 'linear');
@@ -223,6 +221,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
 
   /**
    * Opens the paths menu dialog, providing quick access to saved and frequently used paths.
+   * @returns {void}
    */
   openPathsMenu() {
     this.openDialog($('#paths-container'));
@@ -230,6 +229,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
 
   /**
    * Closes the paths menu dialog.
+   * @returns {void}
    */
   closePathsMenu() {
     this.closeDialog($('#paths-container'));
@@ -237,6 +237,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
 
   /**
    * Opens the help dialog, providing access to application documentation or assistance.
+   * @returns {void}
    */
   help() {
     this.openDialog($('#help-container'));
@@ -244,6 +245,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
 
   /**
    * Closes the help dialog.
+   * @returns {void}
    */
   closeHelp() {
     this.closeDialog($('#help-container'));
@@ -251,6 +253,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
 
   /**
    * Opens the application info dialog, displaying information about the application.
+   * @returns {void}
    */
   info() {
     this.openDialog($('#info-container'));
@@ -258,6 +261,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
 
   /**
    * Closes the application info dialog.
+   * @returns {void}
    */
   closeInfo() {
     this.closeDialog($('#info-container'));
@@ -265,6 +269,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
 
   /**
    * Opens the settings dialog, allowing the user to configure application settings.
+   * @returns {void}
    */
   settings() {
     this.openDialog($('#settings-container'));
@@ -272,6 +277,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
 
   /**
    * Closes the settings dialog.
+   * @returns {void}
    */
   closeSettings() {
     this.closeDialog($('#settings-container'));
@@ -280,6 +286,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
   /**
    * Changes the application language to the specified language ID.
    * @param {number} id The ID of the language to switch to.
+   * @returns {void}
    */
   changeLangauge(id) {
     const host = this.win.platform.host;

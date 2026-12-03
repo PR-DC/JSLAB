@@ -103,8 +103,9 @@ class PRDC_JSLAB_LIB_GEOGRAPHY {
     var bearing_rad = (bearing * Math.PI) / 180;
     var lat_rad = (lat * Math.PI) / 180;
     var lng_rad = (lon * Math.PI) / 180;
-    var new_lat_rad = Math.asin(Math.sin(lat_rad) * Math.cos(dist_rad) +
-        Math.cos(lat_rad) * Math.sin(dist_rad) * Math.cos(bearing_rad));
+    const sin_lat = Math.sin(lat_rad) * Math.cos(dist_rad) +
+      Math.cos(lat_rad) * Math.sin(dist_rad) * Math.cos(bearing_rad);
+    const new_lat_rad = Math.asin(Math.max(-1, Math.min(1, sin_lat)));
     var new_lng_rad = lng_rad + Math.atan2(Math.sin(bearing_rad) * Math.sin(dist_rad) * Math.cos(lat_rad),
       Math.cos(dist_rad) - Math.sin(lat_rad) * Math.sin(new_lat_rad));
     return [(new_lat_rad * 180) / Math.PI, (new_lng_rad * 180) / Math.PI];
@@ -121,9 +122,10 @@ class PRDC_JSLAB_LIB_GEOGRAPHY {
   latLonDistance(lat1, lon1, lat2, lon2) {
     var dLat = (lat2 - lat1) * Math.PI / 180;
     var dLon = (lon2 - lon1) * Math.PI / 180;
-    return 6371000 * 2 * Math.asin(Math.sqrt(Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    const haversine = Math.sin(dLat / 2) ** 2 +
       Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-      Math.sin(dLon / 2) * Math.sin(dLon / 2))); // [m]
+      Math.sin(dLon / 2) ** 2;
+    return 6371000 * 2 * Math.asin(Math.sqrt(Math.min(1, haversine)));
   }
 
   /**
@@ -142,18 +144,21 @@ class PRDC_JSLAB_LIB_GEOGRAPHY {
   }
 
   /**
-   * Checks if the latitude and longitude values have been updated.
+   * Checks for changed coordinates, treating repeated NaN values as unchanged.
    * @param {Object} latlon - An object containing the current and last values of latitude and longitude.
    * @returns {boolean} True if the latitude and/or longitude values have been updated; false otherwise.
    */
   checkNewLatLon(latlon) {
-    if(this.jsl.inter.format.isUndefined(latlon.value)) {
-      return false;
-    } else if(this.jsl.inter.format.isUndefined(latlon.last_value)) {
-      return true;
-    } else {
-      return (latlon.value[0] != latlon.last_value[0]) || (latlon.value[1] != latlon.last_value[1]);
+    const value = latlon.value;
+    if(value === undefined) return false;
+    const last_value = latlon.last_value;
+    if(last_value === undefined) return true;
+    for(let index = 0; index < 2; index++) {
+      const current = value[index];
+      const previous = last_value[index];
+      if(current != previous && !Object.is(current, previous)) return true;
     }
+    return false;
   }
 
   /**
@@ -164,15 +169,8 @@ class PRDC_JSLAB_LIB_GEOGRAPHY {
    * @returns {Cesium.Cartesian3|Cesium.Cartesian3[]} Cartesian coordinate(s).
    */
   latLonAlt2cartesian(lat, lon, alt) {
-    var isArray = Array.isArray(lat) && Array.isArray(lon) && Array.isArray(alt);
-
-    if(isArray) {
-      return lat.map((latitude, index) =>
-        this.jsl.inter.env.Cesium.Cartesian3.fromDegrees(lon[index], latitude, alt[index])
-      );
-    } else {
-      return this.jsl.inter.env.Cesium.Cartesian3.fromDegrees(lon, lat, alt);
-    }
+    return this._mapPositions(lat, lon, alt, (latitude, longitude, height) =>
+      this.jsl.inter.env.Cesium.Cartesian3.fromDegrees(longitude, latitude, height));
   }
 
   /**
@@ -196,6 +194,7 @@ class PRDC_JSLAB_LIB_GEOGRAPHY {
    * @param {number} dx - Local x offset in meters.
    * @param {number} dy - Local y offset in meters.
    * @param {number} dz - Local z offset in meters.
+   * @param {*} pos
    * @returns {Object} Object containing the transformed latitude, longitude, and altitude.
    */
   eastNorthUpTransform(pos, dx, dy, dz) {
@@ -212,28 +211,18 @@ class PRDC_JSLAB_LIB_GEOGRAPHY {
    * The angles are calculated in the local East-North-Up (ENU) frame of the starting point.
    * @param {Cesium.Cartesian3} from_cartesian - The Cartesian coordinates of the starting point.
    * @param {Cesium.Cartesian3} to_cartesian - The Cartesian coordinates of the target point.
-   * @returns {{heading: number, pitch: number}} An object containing the calculated heading (in radians from North, positive East) and pitch (in radians from the local horizontal, positive Up).
+   * @returns {{heading: number, pitch: number}} Heading in radians from North and pitch in radians above the horizontal. Both are NaN for coincident points.
    */
   computeHeadingPitchFromTo(from_cartesian, to_cartesian) {
-    var enu = this.jsl.inter.env.Cesium.Transforms.eastNorthUpToFixedFrame(from_cartesian);
-    var inv_enu = this.jsl.inter.env.Cesium.Matrix4.inverse(enu, new this.jsl.inter.env.Cesium.Matrix4());
-
-    var local_target = this.jsl.inter.env.Cesium.Matrix4.multiplyByPoint(
-      inv_enu,
-      to_cartesian,
-      new this.jsl.inter.env.Cesium.Cartesian3()
-    );
-
-    var dir = this.jsl.inter.env.Cesium.Cartesian3.normalize(local_target, new this.jsl.inter.env.Cesium.Cartesian3());
-
-    var east = dir.x;
-    var north = dir.y;
-    var up = dir.z;
-
-    var heading = Math.atan2(east, north);
-    var pitch = Math.asin(up);
-
-    return { heading, pitch };
+    const { Cartesian3, Matrix3, Matrix4, Transforms } = this.jsl.inter.env.Cesium;
+    if(Cartesian3.equals(from_cartesian, to_cartesian)) return { heading: NaN, pitch: NaN };
+    // Subtract the positions before rotating to avoid canceling large translated coordinates.
+    const displacement = Cartesian3.subtract(to_cartesian, from_cartesian, new Cartesian3());
+    const enu = Transforms.eastNorthUpToFixedFrame(from_cartesian);
+    const rotation = Matrix4.getMatrix3(enu, new Matrix3());
+    Matrix3.transpose(rotation, rotation);
+    const { x: east, y: north, z: up } = Matrix3.multiplyByVector(rotation, displacement, displacement);
+    return { heading: Math.atan2(east, north), pitch: Math.atan2(up, Math.hypot(east, north)) };
   }
 
   /**
@@ -245,23 +234,8 @@ class PRDC_JSLAB_LIB_GEOGRAPHY {
    * @returns {number|number[]} Ellipsoid altitude(s) in meters.
    */
   mslToEllipsoidAlt(lat_deg, lon_deg, h_msl_meters) {
-    var isArray = Array.isArray(lat_deg) && Array.isArray(lon_deg) && Array.isArray(h_msl_meters);
-
-    if(isArray) {
-      return lat_deg.map((latitude, index) => {
-        var lon = this.jsl.inter.format.normalizeAngle(lon_deg[index]);
-        if(!Number.isFinite(h_msl_meters[index])) {
-          throw new TypeError(this.jsl.inter.lang.currentString(358));
-        }
-        return this.jsl.inter.env.egm96.egm96ToEllipsoid(lat_deg[index], lon, h_msl_meters[index]);
-      });
-    } else {
-      var lon = this.jsl.inter.format.normalizeAngle(lon_deg);
-      if(!Number.isFinite(h_msl_meters)) {
-        throw new TypeError(this.jsl.inter.lang.currentString(358));
-      }
-      return this.jsl.inter.env.egm96.egm96ToEllipsoid(lat_deg, lon, h_msl_meters);
-    }
+    return this._mapPositions(lat_deg, lon_deg, h_msl_meters,
+      (lat, lon, height) => this._convertAltitude(lat, lon, height, 'egm96ToEllipsoid'));
   }
 
   /**
@@ -273,23 +247,8 @@ class PRDC_JSLAB_LIB_GEOGRAPHY {
    * @returns {number|number[]} MSL altitude(s) in meters.
    */
   ellipsoidToMslAlt(lat_deg, lon_deg, h_ellipsoid_meters) {
-    var isArray = Array.isArray(lat_deg) && Array.isArray(lon_deg) && Array.isArray(h_ellipsoid_meters);
-
-    if(isArray) {
-      return lat_deg.map((latitude, index) => {
-        var lon = this.jsl.inter.format.normalizeAngle(lon_deg[index]);
-        if(!Number.isFinite(h_ellipsoid_meters[index])) {
-          throw new TypeError(this.jsl.inter.lang.currentString(358));
-        }
-        return this.jsl.inter.env.egm96.ellipsoidToEgm96(lat_deg[index], lon, h_ellipsoid_meters[index]);
-      });
-    } else {
-      var lon = this.jsl.inter.format.normalizeAngle(lon_deg);
-      if(!Number.isFinite(h_ellipsoid_meters)) {
-        throw new TypeError(this.jsl.inter.lang.currentString(358));
-      }
-      return this.jsl.inter.env.egm96.ellipsoidToEgm96(lat_deg, lon, h_ellipsoid_meters);
-    }
+    return this._mapPositions(lat_deg, lon_deg, h_ellipsoid_meters,
+      (lat, lon, height) => this._convertAltitude(lat, lon, height, 'ellipsoidToEgm96'));
   }
 
   /**
@@ -301,17 +260,46 @@ class PRDC_JSLAB_LIB_GEOGRAPHY {
    * @returns {Cesium.Cartesian3|Cesium.Cartesian3[]} Cartesian coordinate(s) in the WGS84 system.
    */
   positionToEllipsoid(lat_deg, lon_deg, h_msl_meters) {
-    var isArray = Array.isArray(lat_deg) && Array.isArray(lon_deg) && Array.isArray(h_msl_meters);
+    return this._mapPositions(lat_deg, lon_deg, h_msl_meters, (lat, lon, height) => {
+      const altitude = this._convertAltitude(lat, lon, height, 'egm96ToEllipsoid');
+      return this.jsl.inter.env.Cesium.Cartesian3.fromDegrees(lon, lat, altitude);
+    });
+  }
 
-    if(isArray) {
-      return lat_deg.map((latitude, index) => {
-        var alt = this.mslToEllipsoidAlt(lat_deg[index], lon_deg[index], h_msl_meters[index]);
-        return this.jsl.inter.env.Cesium.Cartesian3.fromDegrees(lon_deg[index], lat_deg[index], alt);
-      });
-    } else {
-      var alt = this.mslToEllipsoidAlt(lat_deg, lon_deg, h_msl_meters);
-      return this.jsl.inter.env.Cesium.Cartesian3.fromDegrees(lon_deg, lat_deg, alt);
+  /**
+   * Applies a conversion to one position or to each position in a batch, reusing scalar inputs.
+   * @param {number|number[]} lat Latitude in degrees.
+   * @param {number|number[]} lon Longitude in degrees.
+   * @param {number|number[]} height Altitude in meters.
+   * @param {Function} convert Conversion for one position.
+   * @returns {*} One conversion result or an array of results.
+   */
+  _mapPositions(lat, lon, height, convert) {
+    const arrays = [lat, lon, height].filter(Array.isArray);
+    if(!arrays.length) return convert(lat, lon, height);
+    const first = arrays[0];
+    if(arrays.some(array => array.length !== first.length)) {
+      throw new RangeError(this.jsl.inter.lang.currentString(270));
     }
+    return first.map((_, i) => convert(
+      Array.isArray(lat) ? lat[i] : lat,
+      Array.isArray(lon) ? lon[i] : lon,
+      Array.isArray(height) ? height[i] : height));
+  }
+
+  /**
+   * Converts the altitude of one position using the selected EGM96 conversion.
+   * @param {number} lat Latitude in degrees.
+   * @param {number} lon Longitude in degrees.
+   * @param {number} height Altitude in meters.
+   * @param {string} method EGM96 conversion method.
+   * @returns {number} Converted altitude in meters.
+   */
+  _convertAltitude(lat, lon, height, method) {
+    if(!Number.isFinite(height)) {
+      throw new TypeError(this.jsl.inter.lang.currentString(358));
+    }
+    return this.jsl.inter.env.egm96[method](lat, this.jsl.inter.format.normalizeAngle(lon), height);
   }
 }
 

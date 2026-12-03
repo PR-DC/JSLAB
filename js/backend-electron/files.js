@@ -13,6 +13,7 @@ const path = require('path');
  * Implements files services for the application host.
  */
 class PRDC_JSLAB_ELECTRON_FILES {
+
   /**
    * Connects host services to the owning application.
    * @param {Object} application Application host controller.
@@ -73,46 +74,39 @@ class PRDC_JSLAB_ELECTRON_FILES {
    * @returns {boolean} True if opened immediately.
    */
   openScriptsInEditor(script_paths) {
-    var obj = this;
-    var opener = this;
-    if(!Array.isArray(script_paths)) {
-      script_paths = [];
-    }
+    const app = this.application;
+    if(app.is_app_quitting || !Array.isArray(script_paths)) return false;
+    const scripts = script_paths.filter(script => this.isJslScriptPath(script));
+    if(!scripts.length) return false;
 
-    var valid_scripts = script_paths.filter(function(script_path) {
-      return opener.isJslScriptPath(script_path);
-    });
-
-    if(valid_scripts.length === 0) {
-      return false;
-    }
-
-    if(!obj.application.win_editor || obj.application.win_editor.isDestroyed() ||
-       !obj.application.win_editor.webContents || obj.application.win_editor.webContents.isLoading()) {
-      this.application.pending_open_scripts = Array.from(new Set(
-        this.application.pending_open_scripts.concat(valid_scripts)
-      ));
-      return false;
-    }
-
-    obj.application.windows.showEditor();
-    valid_scripts.forEach(function(script_path) {
-      obj.application.win_editor.send('EditorWindow', 'open-script', [script_path]);
-    });
-
-    if(obj.application.win_main && !obj.application.win_main.isDestroyed()) {
-      var dir = path.dirname(valid_scripts[0]);
-      if(dir && dir.length) {
-        obj.application.win_main.send('MainWindow', 'set-current-path', dir);
+    const editor = app._liveContents(app.win_editor);
+    const isCurrent = () => !app.is_app_quitting && app._liveContents(app.win_editor) === editor;
+    let sent = 0;
+    if(editor && !editor.isLoading()) {
+      app.windows.showEditor();
+      for(; sent < scripts.length && isCurrent(); sent++) {
+        try {
+          editor.send('EditorWindow', 'open-script', [scripts[sent]]);
+        } catch(error) {
+          if(isCurrent()) throw error;
+          break;
+        }
       }
     }
-
-    obj.application.instance_router.markAsLastActive();
-    return true;
+    if(app.is_app_quitting) return false;
+    if(sent < scripts.length) {
+      app.pending_open_scripts = Array.from(new Set(app.pending_open_scripts.concat(scripts.slice(sent))));
+    }
+    if(sent) {
+      app._liveContents(app.win_main)?.send('MainWindow', 'set-current-path', path.dirname(scripts[0]));
+      app.instance_router.markAsLastActive();
+    }
+    return sent === scripts.length;
   }
 
   /**
    * Flushes queued open-script requests after editor load.
+   * @returns {void}
    */
   flushPendingOpenScripts() {
     if(!this.application.pending_open_scripts.length) {
@@ -125,6 +119,8 @@ class PRDC_JSLAB_ELECTRON_FILES {
 
   /**
  * Normalizes native file-dialog options with the application icon.
+ * @param {*} params
+ * @returns {*}
  */
   _normalizeDialogParams(params) {
     var obj = this;
@@ -141,6 +137,10 @@ class PRDC_JSLAB_ELECTRON_FILES {
 
   /**
  * Opens a native dialog with its originating application window as owner.
+ * @param {*} sender
+ * @param {string} method
+ * @param {*} params
+ * @returns {*}
  */
   _callDialogForSender(sender, method, params) {
     var obj = this;
@@ -159,6 +159,7 @@ class PRDC_JSLAB_ELECTRON_FILES {
 
   /**
  * Connects file dialogs and PDF export to renderer requests.
+ * @returns {void}
  */
   bindFileRequests() {
     var obj = this;
@@ -167,16 +168,34 @@ class PRDC_JSLAB_ELECTRON_FILES {
     });
 
     ipcMain.handle('print-to-pdf', async function(e, options) {
-      return await e.sender.printToPDF(options);
+      return obj._printToPdf(e.sender, options);
     });
 
     ipcMain.handle('print-sub-win-to-pdf', async function(e, wid, options) {
-      return await obj.application.sandbox_sub_wins[wid].webContents.printToPDF(options);
+      const win = obj.application.sandbox_sub_wins[wid];
+      if(!win || win.forClose || win.isDestroyed()) return false;
+      return obj._printToPdf(win.webContents, options);
     });
 
     ipcMain.on('dialog', function(e, method, params) {
       e.returnValue = obj._callDialogForSender(e.sender, method, params);
     });
+  }
+
+  /**
+   * Skips printing a renderer that is closed or closes during capture.
+   * @param {*} contents
+   * @param {Object} options Options for the operation.
+   * @returns {Promise<*>}
+   */
+  async _printToPdf(contents, options) {
+    if(!contents || contents.isDestroyed()) return false;
+    try {
+      return await contents.printToPDF(options);
+    } catch(error) {
+      if(contents.isDestroyed()) return false;
+      throw error;
+    }
   }
 }
 

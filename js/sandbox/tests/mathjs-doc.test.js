@@ -7,7 +7,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const vm = require('vm');
+const vm = require('node:vm');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 var tests = new PRDC_JSLAB_TESTS();
 

@@ -12,6 +12,7 @@ const { parseDebuggerCommand, executeDebuggerCommand } = require("../other-share
  * Owns Command Window debugging while the Editor renders controls and the call stack.
  */
 class PRDC_JSLAB_COMMAND_WINDOW_DEBUGGER {
+
   /**
    * Initializes the debugger ui instance.
    * @param {*} win Win.
@@ -25,7 +26,7 @@ class PRDC_JSLAB_COMMAND_WINDOW_DEBUGGER {
     this.inspector = new PRDC_JSLAB_DEBUGGER_INSPECTOR({
       currentString: id => language.currentString(id), token: () => this.scopeToken(),
       request: async (method, args) => {
-        const reply = await this.command(method, { frame_index: this.frame_index, ...args });
+        const reply = await this.ipc.invoke('JSLAB_DEBUGGER', method, { frame_index: this.frame_index, ...args });
         if(!reply.success) {
           throw Error(reply.error);
         }
@@ -38,6 +39,7 @@ class PRDC_JSLAB_COMMAND_WINDOW_DEBUGGER {
   /**
    * Updates.
    * @param {*} state State.
+   * @returns {void}
    */
   update(state) {
     const old = this.state;
@@ -62,6 +64,9 @@ class PRDC_JSLAB_COMMAND_WINDOW_DEBUGGER {
 
   /**
    * Shares the selected paused frame with the tool window and existing editor.
+   * @param {*} index
+   * @param {*} [revision]
+   * @returns {*}
    */
   selectFrame(index, revision = this.state.revision) {
     if(this.state.state !== 'paused' || revision !== this.state.revision || !this.state.frames[index] || isInternalDebugFrame(this.state.frames[index])) {
@@ -77,6 +82,7 @@ class PRDC_JSLAB_COMMAND_WINDOW_DEBUGGER {
 
   /**
    * Identifies the live selected frame; empty when its lexical scope has expired.
+   * @returns {*}
    */
   scopeToken() {
     return this.win.debug_paused && this.frame_index >= 0 ? JSON.stringify([this.state.revision, this.state.selected_target || '', this.frame_index]) : '';
@@ -84,10 +90,12 @@ class PRDC_JSLAB_COMMAND_WINDOW_DEBUGGER {
 
   /**
    * Uses existing Workspace rows and restores the global view on resume.
+   * @returns {Promise<void>}
    */
   async refreshWorkspace() {
     const token = this.scopeToken();
     const serial = this.workspace_serial = (this.workspace_serial || 0) + 1;
+    const isCurrent = () => serial === this.workspace_serial && token === this.scopeToken();
     if(!token) {
       if(this.global_workspace) {
         this.win.workspace.setWorkspace(this.global_workspace);
@@ -109,20 +117,24 @@ class PRDC_JSLAB_COMMAND_WINDOW_DEBUGGER {
           continue;
         }
         const result = await this.inspector.request('inspect_debug_object', { object_id: scope.object_id }, token);
+        if(!isCurrent()) return;
         for(const item of result.properties || []) {
           if(!variables.has(item.name)) {
             variables.set(item.name, item);
           }
         }
       }
-      if(serial === this.workspace_serial && token === this.scopeToken()) {
+      if(isCurrent()) {
         this.win.workspace.setWorkspace(this.inspector.rows([...variables.values()]));
       }
-    } catch(error) { /* A resumed or superseded frame must not overwrite the Workspace. */ }
+    } catch(error) {
+      if(isCurrent()) this.win.command_window.error(error.message);
+    }
   }
 
   /**
    * Publishes.
+   * @returns {void}
    */
   _publish() {
     this.ipc.send('DebuggerPane', 'state', { ...this.state, frame_index: this.frame_index });
@@ -132,6 +144,7 @@ class PRDC_JSLAB_COMMAND_WINDOW_DEBUGGER {
    * Handles command.
    * @param {string} method Method.
    * @param {*} [args] Args.
+   * @returns {Promise<*>}
    */
   async command(method, args = {}) {
     const result = await this.ipc.invoke('JSLAB_DEBUGGER', method, args);
@@ -144,6 +157,7 @@ class PRDC_JSLAB_COMMAND_WINDOW_DEBUGGER {
   /**
    * Evaluates.
    * @param {*} expression Expression.
+   * @returns {Promise<void>}
    */
   async evaluate(expression) {
     if(this.frame_index < 0) {
@@ -174,6 +188,7 @@ class PRDC_JSLAB_COMMAND_WINDOW_DEBUGGER {
   /**
    * Executes command.
    * @param {string} text Text.
+   * @returns {Promise<void>}
    */
   async executeCommand(text) {
     try {
@@ -209,6 +224,7 @@ class PRDC_JSLAB_COMMAND_WINDOW_DEBUGGER {
   /**
    * Checks whether command.
    * @param {string} text Text.
+   * @returns {boolean}
    */
   isCommand(text) {
     return !!parseDebuggerCommand(text);

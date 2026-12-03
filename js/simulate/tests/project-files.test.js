@@ -21,8 +21,13 @@ tests.add('Simulate automation cancellation is scoped to a request and caller', 
     await wait;
     return request.cancelled;
   });
+  const signal = requests.signal('pending', owner);
+  assert.equal(signal.aborted, false);
+  assert.equal(requests.signal('pending', {}), undefined);
   assert.equal(requests.cancel('pending', {}), false);
   assert.equal(requests.cancel('pending', owner), true);
+  assert.equal(signal.aborted, true);
+  assert.equal(requests.signal('pending', owner), undefined);
   assert.equal(requests.cancel('pending', owner), false);
   release();
   assert.equal(await pending, true);

@@ -72,12 +72,29 @@ if(globalThis.__JSLAB_GUI_COMPONENT__) {
       convertToPdfPoint: (x, y) => [x / scale, y / scale],
       convertToViewportPoint: (x, y) => [x * scale, y * scale]
     });
-    f.window.TextLayer = class {
-      /** Records the HTML container supplied by the PDF preview. */
+    f.window.TextLayer =
+
+      /**
+       * Provides a selectable PDF text-layer fixture without loading the PDF.js renderer.
+       */
+      class {
+
+      /**
+       * Records the HTML container supplied by the PDF preview.
+       * @param {Object} options
+       */
       constructor({ container }) { this.container = container; }
-      /** Adds a selectable text-layer element for interaction checks. */
+
+      /**
+       * Adds a selectable text-layer element for interaction checks.
+       * @returns {Promise<void>}
+       */
       async render() { this.container.append(f.document.createElement('span')); }
-      /** Provides the PDF.js cleanup hook for this synchronous fixture. */
+
+      /**
+       * Provides the PDF.js cleanup hook for this synchronous fixture.
+       * @returns {void}
+       */
       cancel() {}
     };
     f.window.getDocument = () => ({
@@ -443,7 +460,109 @@ if(globalThis.__JSLAB_GUI_COMPONENT__) {
     await f.waitFor(() => !f.query('#close-dialog-cont').hidden, 'unsaved close dialog shown again');
     f.click('#close-dialog-save');
     await f.waitFor(() => calls.some(call => call[0] === 'close'), 'confirmed close');
+    f.window.dispatchEvent(new f.window.Event('beforeunload'));
+    assert.equal(controller.disposed, true);
   });
+
+  guiTest(tests, 'latex-editor', 'LaTeX PDF preview cancels a pending load and starts no work after close', [],
+    async function(assert, fixture) {
+      const { PRDC_JSLAB_LATEX_EDITOR_PREVIEW } = fixture.load(path.join(root, 'js/latex-editor/latex-editor-preview.js'));
+      const tasks = [];
+      const preview = new PRDC_JSLAB_LATEX_EDITOR_PREVIEW(fixture.document.createElement('div'), {
+        getDocument() {
+          let resolve;
+          const task = {
+            promise: new Promise(finish => { resolve = finish; }),
+            async destroy() { task.destroyed++; },
+            resolve,
+            destroyed: 0
+          };
+          tasks.push(task);
+          return task;
+        }
+      });
+      const first = preview.load(new Uint8Array([1]));
+      await fixture.waitFor(() => tasks.length === 1, 'first PDF load');
+      const second = preview.load(new Uint8Array([2]));
+      await first;
+      assert.equal(tasks[0].destroyed, 1);
+      await fixture.waitFor(() => tasks.length === 2, 'replacement PDF load');
+      await preview.close();
+      await second;
+      let stale = 0;
+      for(const task of tasks) {
+        task.resolve({ numPages: 1, getPage() { stale++; } });
+      }
+      await preview.load(new Uint8Array([3]));
+      assert.equal(tasks.length, 2);
+      assert.deepEqual(tasks.map(task => task.destroyed), [1, 1]);
+      assert.equal(stale, 0);
+      assert.equal(preview.count, 0);
+    });
+
+  guiTest(tests, 'latex-editor', 'closing the WASM compiler retires a pending snapshot and prevents late worker startup', [],
+    async function(assert, fixture) {
+      const { PRDC_JSLAB_LATEX_EDITOR_COMPILER } = fixture.load(path.join(root, 'js/latex-editor/compiler.js'));
+      let resolveSnapshot, workers = 0, dispositions = 0;
+      const adapter = PRDC_JSLAB_LATEX_EDITOR_COMPILER.attach({
+        dispose() { dispositions++; },
+        request() { return new Promise(resolve => { resolveSnapshot = resolve; }); }
+      }, true, () => { workers++; });
+      const compiling = adapter.request('compile', 'main.tex', {});
+      adapter.dispose();
+      adapter.dispose();
+      assert.deepEqual(await compiling, { cancelled: true });
+      resolveSnapshot({ token: 'old', main: 'main.tex', files: [] });
+      assert.deepEqual(await adapter.request('compile', 'main.tex', {}), { cancelled: true });
+      assert.equal(workers, 0);
+      assert.equal(dispositions, 1);
+    });
+
+  guiTest(tests, 'latex-editor', 'clearing the LaTeX preview settles a page request that never returns', [],
+    async function(assert, fixture) {
+      const { PRDC_JSLAB_LATEX_EDITOR_PREVIEW } = fixture.load(path.join(root, 'js/latex-editor/latex-editor-preview.js'));
+      const container = fixture.document.createElement('div');
+      const preview = new PRDC_JSLAB_LATEX_EDITOR_PREVIEW(container, {});
+      let destroyed = 0;
+      let failPage;
+      preview.document = {
+        numPages: 1,
+        getPage() { return new Promise((_resolve, reject) => { failPage = reject; }); },
+        async destroy() { destroyed++; }
+      };
+      const rendering = preview.render();
+      await preview.clear();
+      await rendering;
+      failPage(Error('PDF worker ended'));
+      assert.equal(destroyed, 1);
+      assert.equal(preview.count, 0);
+      assert.equal(container.childElementCount, 0);
+    });
+
+  guiTest(tests, 'latex-editor', 'closing during WASM execution terminates its worker and discards a late result', [],
+    async function(assert, fixture) {
+      const { PRDC_JSLAB_LATEX_EDITOR_COMPILER } = fixture.load(path.join(root, 'js/latex-editor/compiler.js'));
+      let posted = false, terminated = 0, published = 0;
+      const worker = {
+        postMessage() { posted = true; },
+        terminate() { terminated++; }
+      };
+      const adapter = PRDC_JSLAB_LATEX_EDITOR_COMPILER.attach({
+        async request(action) {
+          if(action === 'wasm-files') return {
+            token: 'build', main: 'main.tex', files: [{ path: 'main.tex', contents: 'source' }]
+          };
+          if(action === 'wasm-output') published++;
+        }
+      }, true, () => worker);
+      const compiling = adapter.request('compile', 'main.tex', {});
+      await fixture.waitFor(() => posted, 'WASM worker receives the build');
+      adapter.dispose();
+      worker.onmessage({ data: { ok: true, log: '', output: '', data: new Uint8Array([1]) } });
+      assert.deepEqual(await compiling, { cancelled: true });
+      assert.equal(terminated, 1);
+      assert.equal(published, 0);
+    });
 
   guiTest(tests, 'latex-editor', 'LaTeX WebAssembly adapter forwards window events and handles worker results', [],
     async function(assert, fixture) {

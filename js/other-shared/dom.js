@@ -9,10 +9,12 @@
  * Shares small DOM behaviors between independent feature controllers.
  */
 class PRDC_JSLAB_DOM {
+
   /**
    * Dismisses a controller's visible context menu after an outside click.
    * @param {Object} controller Menu owner.
    * @param {Event} event Click event.
+   * @returns {void}
    */
   static dismissContextMenu(controller, event) {
     const menu = controller.context_menu;
@@ -26,6 +28,7 @@ class PRDC_JSLAB_DOM {
    * @param {HTMLElement} parent Heading row.
    * @param {Array<number>} ids Translation identifiers.
    * @param {Object} language Translation service.
+   * @returns {void}
    */
   static appendLabels(parent, ids, language) {
     for(const id of ids) {
@@ -34,11 +37,13 @@ class PRDC_JSLAB_DOM {
       parent.appendChild(cell);
     }
   }
+
   /**
    * Shows a context menu within the viewport at the requested cursor position.
    * @param {HTMLElement} menu Context menu.
    * @param {number} left Cursor X.
    * @param {number} top Cursor Y.
+   * @returns {void}
    */
   static openContextMenu(menu, left, top) {
     menu.style.display = 'block';

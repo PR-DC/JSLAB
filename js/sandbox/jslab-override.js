@@ -5,6 +5,8 @@
  * info@pr-dc.com
  */
 
+const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
+
 /**
  * Class for JSLAB override submodule.
  */
@@ -35,7 +37,7 @@ class PRDC_JSLAB_OVERRIDE {
     this.jsl._setImmediate = this.jsl.inter.env.setImmediate;
     this.jsl._clearImmediate = this.jsl.inter.env.clearImmediate;
     this.jsl._Promise = this.jsl.context.Promise;
-    if(!this.jsl.inter.env.is_worker) {
+    if(typeof this.jsl.context.requestIdleCallback === 'function') {
       this.jsl._requestIdleCallback = this.jsl.context.requestIdleCallback.bind(this.jsl.context);
       this.jsl._cancelIdleCallback = this.jsl.context.cancelIdleCallback.bind(this.jsl.context);
     }
@@ -139,17 +141,29 @@ class PRDC_JSLAB_OVERRIDE {
     this.execute();
     const NativeWorker = this.jsl.context.Worker;
     if(typeof NativeWorker === 'function') {
-      this.jsl.context.Worker = /**
+      this.jsl.context.Worker =
+
+/**
  * Class for anonymous fixture.
  */
 class extends NativeWorker {
+
   /**
    * Initializes the instance.
    * @param {*} args Args.
    */
   constructor(...args) {
     super(...args);
-    obj.jsl.inter.execution.trackWorker(this);
+    try {
+      obj.jsl.inter.execution.trackWorker(this);
+    } catch(error) {
+      try {
+        this.terminate();
+      } catch(cleanup_error) {
+        throw new AggregateError([error, cleanup_error], 'Worker registration failed.');
+      }
+      throw error;
+    }
   }
 };
     }
@@ -164,19 +178,13 @@ class extends NativeWorker {
       }
     });
 
-    setTimeout(function() {
-      obj.jsl.context.Promise = obj.Promise;
-      obj.jsl.context.console = obj.console;
-      // This delayed runtime replacement is the builtin, not a user shadow.
-      if(obj.jsl._initial_function_descriptors) {
-        obj.jsl._initial_function_descriptors.set('Promise',
-          Object.getOwnPropertyDescriptor(obj.jsl.context, 'Promise'));
-      }
-    }, 500);
-
     this.jsl.inter.env._initializeContextRequire?.();
 
+    // Install workspace overrides before readiness and the initial snapshot.
+    this.jsl.context.Promise = this.Promise;
+    this.jsl.context.console = this.console;
     this.jsl.initial_workspace = Object.getOwnPropertyNames(this.jsl.context);
+    this.jsl._initial_workspace_names = new Set(this.jsl.initial_workspace);
   }
 
   /**
@@ -241,6 +249,7 @@ class extends NativeWorker {
 
   /**
    * Executes overrides
+   * @returns {void}
    */
   execute() {
     var obj = this;
@@ -383,70 +392,136 @@ class extends NativeWorker {
 
     // Preserve Promise semantics; cancelled continuations never enter user code.
     const NativePromise = this.jsl._Promise;
-    this.Promise = /**
- * Class for anonymous fixture.
- */
-class extends NativePromise {
-  /**
-   * Initializes the instance.
-   * @param {*} executor Executor.
-   */
-  constructor(executor) {
-    const id = ++obj.jsl.last_promise_id;
-    const generation = obj.jsl.inter.execution.generation;
-    let settled = false;
-    const settle = () => {
-      settled = true;
-      if(obj.jsl.started_promises[id]) {
-        obj.jsl.clearPromise(id);
+    const promise_states = new WeakMap();
+    const settleTracked = first => {
+      let pending;
+      for(let state = first; state; state = pending?.pop()) {
+        if(state.settled) continue;
+        state.settled = true;
+        obj.jsl.clearPromise(state.id);
+        if(state.followers) {
+          pending ??= [];
+          for(const reference of state.followers) {
+            const follower = reference.deref();
+            if(follower) pending.push(follower);
+          }
+          state.followers = undefined;
+        }
       }
     };
-    super((resolve, reject) => executor(value => {
-      settle();
-      resolve(value);
-    },
-    error => {
-      settle();
-      reject(error);
-    }));
+    let cached_then, cached_then_generation;
+    this._usesWorkspacePromiseThen = then => then === cached_then;
+    this.Promise =
+
+/**
+ * Tracks promises owned by the current JSLAB workspace.
+ */
+class extends NativePromise {
+
+  /**
+   * Starts a promise with native first-resolution and rejection semantics.
+   * @param {Function} executor Receives the promise's resolve and reject callbacks.
+   */
+  constructor(executor) {
+    if(typeof executor !== 'function') throw new TypeError('Promise resolver must be a function.');
+    const state = { id: ++obj.jsl.last_promise_id, settled: false };
+    const generation = obj.jsl.inter.execution.generation;
+    let locked = false;
+    super((resolve, reject) => {
+      const complete = value => {
+        if(locked) return;
+        locked = true;
+        const adopted = promise_states.get(value);
+        // Observe only promises whose native adoption uses our original then method.
+        const follows = !state.settled && adopted && adopted !== state && !adopted.settled &&
+          obj.jsl.started_promises[adopted.id] === adopted &&
+          Object.getPrototypeOf(value) === tracked_prototype && !Object.hasOwn(value, 'then') &&
+          Object.getOwnPropertyDescriptor(tracked_prototype, 'then')?.get === tracked_then_getter;
+        resolve(value);
+        if(follows) {
+          (adopted.followers ??= []).push(new WeakRef(state));
+        } else {
+          settleTracked(state);
+        }
+      };
+      const fail = error => {
+        if(locked) return;
+        locked = true;
+        reject(error);
+        settleTracked(state);
+      };
+      try {
+        executor(complete, fail);
+      } catch(error) {
+        fail(error);
+      }
+    });
     this._generation = generation;
-    if(!settled) {
-      obj.jsl.started_promises[id] = this;
-      obj.jsl.promises_number++;
-      obj.jsl.onStatsChange();
+    if(!state.settled && generation === obj.jsl.inter.execution.generation) {
+      promise_states.set(this, state);
+      obj.jsl._trackPromise(this, state);
     }
   }
 
   /**
-   * Handles then.
-   * @param {*} on_fulfilled On fulfilled.
-   * @param {*} on_rejected On rejected.
+   * Captures the current generation when native await looks up the continuation.
+   * @returns {Function} Registers a continuation in the captured generation.
    */
-  then(on_fulfilled, on_rejected) {
-    const generation = this._generation;
-    if(typeof on_fulfilled === 'function') {
-      on_fulfilled = obj.jsl.inter.execution.wrap(on_fulfilled);
+  get then() {
+    const execution = obj.jsl.inter.execution;
+    const token = execution.current;
+    const generation = token && execution.valid(token) ? token.generation : undefined;
+    if(!cached_then || cached_then_generation !== generation) {
+      cached_then_generation = generation;
+      cached_then = function then(on_fulfilled, on_rejected) {
+        return register_continuation.call(this, generation, on_fulfilled, on_rejected);
+      };
     }
-    if(typeof on_rejected === 'function') {
-      on_rejected = obj.jsl.inter.execution.wrap(on_rejected);
-    }
-    const guard = (callback, rejected) => value => {
-      if(generation !== obj.jsl.inter.execution.generation) {
-        return new NativePromise(() => {});
-      }
-      if(typeof callback === 'function') {
-        return callback(value);
-      }
-      if(rejected) {
-        throw value;
-      }
-      return value;
-    };
-    const result = super.then(guard(on_fulfilled, false), guard(on_rejected, true));
-    result._generation = generation;
-    return result;
+    return cached_then;
+  }
+
+  /**
+   * Supports an own then property, as with ordinary inherited Promise methods.
+   * @param {*} value Replacement property value.
+   * @returns {void}
+   */
+  set then(value) {
+    Object.defineProperty(this, 'then', { value, configurable: true, writable: true, enumerable: true });
   }
 };
+    const tracked_prototype = this.Promise.prototype;
+    const tracked_then_getter = Object.getOwnPropertyDescriptor(tracked_prototype, 'then').get;
+
+    /**
+     * Registers continuations in the generation captured by the then accessor.
+     * @param {number|undefined} captured_generation Active evaluation generation at property lookup.
+     * @param {Function} [on_fulfilled] Fulfillment callback.
+     * @param {Function} [on_rejected] Rejection callback.
+     * @returns {Promise} Promise for the continuation.
+     */
+    const register_continuation = function(captured_generation, on_fulfilled, on_rejected) {
+      const execution = obj.jsl.inter.execution;
+      const generation = captured_generation ?? this._generation ?? execution.generation;
+      if(typeof on_fulfilled === 'function') {
+        on_fulfilled = execution.wrap(on_fulfilled);
+      }
+      if(typeof on_rejected === 'function') {
+        on_rejected = execution.wrap(on_rejected);
+      }
+      const guard = (callback, rejected) => value => {
+        if(generation !== execution.generation) {
+          return new NativePromise(() => {});
+        }
+        if(typeof callback === 'function') return callback(value);
+        if(rejected) throw value;
+        return value;
+      };
+      const result = NativePromise.prototype.then.call(this, guard(on_fulfilled, false), guard(on_rejected, true));
+      result._generation = generation;
+      // Native await can register its reaction after the old accounting was cleared.
+      if(generation !== execution.generation) settleTracked(promise_states.get(result));
+      return result;
+    };
 
     this.jsl.inter.env._configureModuleRequire(this._Module);
   }
@@ -455,8 +530,11 @@ class extends NativePromise {
    * Handles console format.
    * @private Guards callbacks without exposing execution machinery as commands.
    */
+
   /**
    * Formats Console API substitutions without invoking object hooks. @private
+   * @param {*} args
+   * @returns {*}
    */
   _consoleFormat(args) {
     args = Array.from(args || []);
@@ -499,6 +577,8 @@ class extends NativePromise {
 
   /**
    * Emits one indented Console API line. @private
+   * @param {*} args
+   * @returns {void}
    */
   _consoleOutput(args) {
     args = Array.from(args || []);
@@ -521,6 +601,10 @@ class extends NativePromise {
 
   /**
    * Emits or completes a Console API timer. @private
+   * @param {*} label
+   * @param {*} remove
+   * @param {*} args
+   * @returns {void}
    */
   _consoleTimer(label, remove, args) {
     if(!this._console_timers.has(label)) {
@@ -537,13 +621,20 @@ class extends NativePromise {
 
   /**
    * Builds a bounded plain-text table for console.table(). @private
+   * @param {*} data
+   * @param {*} columns
+   * @returns {*}
    */
   _consoleTable(data, columns) {
-    var rows;
+    const limit = 100;
+    let rows, row_count;
     if(Array.isArray(data)) {
-      rows = data.map((value, index) => [index, value]);
+      row_count = data.length;
+      rows = data.slice(0, limit).map((value, index) => [index, value]);
     } else if(data && typeof data === 'object') {
-      rows = Object.keys(data).map(key => [key, data[key]]);
+      const keys = Object.keys(data);
+      row_count = keys.length;
+      rows = keys.slice(0, limit).map(key => [key, data[key]]);
     } else {
       return this._consoleFormat([data]);
     }
@@ -551,7 +642,7 @@ class extends NativePromise {
       (typeof columns === 'string' ? [columns] : []);
     if(!column_names.length) {
       var names = new Set();
-      rows.slice(0, 100).forEach(([, value]) => {
+      rows.forEach(([, value]) => {
         if(value && typeof value === 'object') {
           Object.keys(value).forEach(key => names.add(key));
         }
@@ -560,10 +651,10 @@ class extends NativePromise {
     }
     var header = ['(index)', ...column_names];
     var matrix = [header];
-    rows.slice(0, 100).forEach(([index, value]) => {
+    rows.forEach(([index, value]) => {
       matrix.push([String(index), ...column_names.map(name => {
         var cell = name === 'Value' ? value : value?.[name];
-        var text = typeof cell === 'string' ? cell : this.jsl.inter.format.safeStringify(cell, 2, false);
+        var text = typeof cell === 'string' ? cell : String(this.jsl.inter.format.safeStringify(cell, 2, false));
         return text.length > 40 ? text.slice(0, 37) + '...' : text;
       })]);
     });
@@ -572,15 +663,85 @@ class extends NativePromise {
     return matrix.map((row, row_index) => {
       var line = row.map((cell, index) => String(cell ?? '').padEnd(widths[index])).join(' | ');
       return row_index === 0 ? line + '\n' + widths.map(width => '-'.repeat(width)).join('-|-') : line;
-    }).join('\n') + (rows.length > 100 ? '\n... ' + (rows.length - 100) + ' more rows' : '');
+    }).join('\n') + (row_count > limit ? '\n... ' + (row_count - limit) + ' more rows' : '');
   }
 
   /**
-   * Handles guard callback.
-   * @param {Function} callback Callback.
+   * Keeps scheduled callbacks and their asynchronous failures in the owning workspace.
+   * @param {*} callback Callback or platform-specific timer argument.
+   * @param {boolean} [repeating=false] Sample each invocation and observe reused promises once.
+   * @returns {*} Wrapped callback or original timer argument.
    */
-  _guardCallback(callback) {
-    return this.jsl.inter.execution ? this.jsl.inter.execution.wrap(callback) : callback;
+  _guardCallback(callback, repeating = false) {
+    if(typeof callback !== 'function') return callback;
+    const { jsl } = this;
+    const execution = jsl.inter.execution;
+    const generation = execution?.generation;
+    const guarded = execution ? execution.wrap(callback) : callback;
+    const NativePromise = jsl._Promise || Promise;
+    const alreadyObserved = repeating ? PRDC_JSLAB_EXECUTION.createCallbackPromiseObserver(jsl, this) : undefined;
+    const sample = () => {
+      if(jsl.ready && !jsl.no_stats && execution?.generation === generation) {
+        jsl._scheduleActivityWorkspaceRefresh();
+      }
+    };
+    const report = async error => {
+      if(execution?.generation !== generation) return;
+      try {
+        const evaluator = jsl.inter.eval;
+        if(evaluator) await evaluator.reportAsyncError(error);
+        else console.error(error);
+      } catch(report_error) {
+        console.error(report_error);
+      }
+    };
+    return function(...args) {
+      let result;
+      try {
+        result = guarded.apply(this, args);
+      } finally {
+        if(repeating) sample();
+      }
+      void PRDC_JSLAB_EXECUTION.callbackCompletion(result, NativePromise, alreadyObserved)?.then(sample, error => {
+        sample();
+        return report(error);
+      });
+    };
+  }
+
+  /**
+   * Releases scheduled request handles and publishes only real changes.
+   * @param {number|string|Object} request_id Handle passed to the scheduler.
+   * @param {...Set} registries Registries applicable to that native handle.
+   * @returns {void}
+   */
+  _untrackRequest(request_id, ...registries) {
+    // Browser clear functions also accept the string form of a numeric handle.
+    const numeric_id = typeof request_id === 'string' ? Number(request_id) : undefined;
+    const numeric_alias = Number.isSafeInteger(numeric_id) && String(numeric_id) === request_id;
+    let changed = false;
+    for(const registry of registries) {
+      if(registry.delete(request_id) || (numeric_alias && registry.delete(numeric_id))) changed = true;
+    }
+    if(changed) this.jsl.onStatsChange();
+  }
+
+  /**
+   * Registers a native request only while the workspace that scheduled it is current.
+   * @param {*} request_id Native request handle.
+   * @param {Set} registry Workspace request registry.
+   * @param {number|undefined} generation Workspace generation before native registration.
+   * @param {Function} cancel Native cancellation function.
+   * @returns {*} Native request handle.
+   */
+  _trackRequest(request_id, registry, generation, cancel) {
+    if(generation === this.jsl.inter.execution?.generation) {
+      registry.add(request_id);
+      this.jsl.onStatsChange();
+    } else {
+      cancel.call(this.jsl, request_id);
+    }
+    return request_id;
   }
 
   /**
@@ -590,25 +751,26 @@ class extends NativePromise {
    */
   requestAnimationFrame(fun) {
     var obj = this;
+    const generation = this.jsl.inter.execution?.generation;
     fun = this._guardCallback(fun);
     var request_id = this.jsl._requestAnimationFrame(function(timestamp) {
-      fun(timestamp);
-      obj.jsl.inter.array.removeElementByValue(obj.jsl.started_animation_frames, request_id);
-      obj.jsl.onStatsChange();
+      try {
+        fun(timestamp);
+      } finally {
+        obj._untrackRequest(request_id, obj.jsl.started_animation_frames);
+      }
     });
-    this.jsl.started_animation_frames.push(request_id);
-    this.jsl.onStatsChange();
-    return request_id;
+    return this._trackRequest(request_id, this.jsl.started_animation_frames, generation, this.jsl._cancelAnimationFrame);
   }
 
   /**
    * Cancels an animation frame request.
    * @param {number} request_id The ID of the request to cancel.
+   * @returns {void}
    */
   cancelAnimationFrame(request_id) {
     this.jsl._cancelAnimationFrame(request_id);
-    this.jsl.inter.array.removeElementByValue(this.jsl.started_animation_frames, request_id);
-    this.jsl.onStatsChange();
+    this._untrackRequest(request_id, this.jsl.started_animation_frames);
   }
 
   /**
@@ -619,106 +781,111 @@ class extends NativePromise {
    */
   requestIdleCallback(fun, options) {
     var obj = this;
+    const generation = this.jsl.inter.execution?.generation;
     fun = this._guardCallback(fun);
     var request_id = this.jsl._requestIdleCallback(function(deadline) {
-      fun(deadline);
-      obj.jsl.inter.array.removeElementByValue(obj.jsl.started_idle_callbacks, request_id);
-      obj.jsl.onStatsChange();
+      try {
+        fun(deadline);
+      } finally {
+        obj._untrackRequest(request_id, obj.jsl.started_idle_callbacks);
+      }
     }, options);
-    this.jsl.started_idle_callbacks.push(request_id);
-    this.jsl.onStatsChange();
-    return request_id;
+    return this._trackRequest(request_id, this.jsl.started_idle_callbacks, generation, this.jsl._cancelIdleCallback);
   }
 
   /**
    * Cancels an idle callback request.
    * @param {number} request_id The ID of the request to cancel.
+   * @returns {void}
    */
   cancelIdleCallback(request_id) {
     this.jsl._cancelIdleCallback(request_id);
-    this.jsl.inter.array.removeElementByValue(this.jsl.started_idle_callbacks, request_id);
-    this.jsl.onStatsChange();
+    this._untrackRequest(request_id, this.jsl.started_idle_callbacks);
   }
 
   /**
    * Sets a repeated interval in a non-blocking manner.
    * @param {Function} fun The function to execute at each interval.
    * @param {number} delay The number of milliseconds between each execution of the function.
+   * @param {...*} arg
    * @returns {number} The interval ID.
    */
   setInterval(...arg) {
-    arg[0] = this._guardCallback(arg[0]);
+    const generation = this.jsl.inter.execution?.generation;
+    arg[0] = this._guardCallback(arg[0], true);
     var request_id = this.jsl._setInterval(...arg);
-    this.jsl.started_intervals.push(request_id);
-    this.jsl.onStatsChange();
-    return request_id;
+    return this._trackRequest(request_id, this.jsl.started_intervals, generation, this.jsl._clearInterval);
   }
 
   /**
    * Clears a repeated interval.
    * @param {number} request_id The ID of the interval to clear.
+   * @returns {void}
    */
   clearInterval(request_id) {
     this.jsl._clearInterval(request_id);
-    this.jsl.inter.array.removeElementByValue(this.jsl.started_intervals, request_id);
-    this.jsl.onStatsChange();
+    this._untrackRequest(request_id, this.jsl.started_intervals, this.jsl.started_timeouts);
   }
 
   /**
    * Sets a timeout to execute a function once after a delay in a non-blocking manner.
    * @param {Function} fun The function to execute after the delay.
    * @param {number} delay The delay in milliseconds before the function is executed.
+   * @param {...*} arg
    * @returns {number} The timeout ID.
    */
   setTimeout(fun, delay, ...arg) {
     var obj = this;
+    const generation = this.jsl.inter.execution?.generation;
     fun = this._guardCallback(fun);
     var request_id = this.jsl._setTimeout(function() {
-      fun(...arg);
-      obj.jsl.inter.array.removeElementByValue(obj.jsl.started_timeouts, request_id);
-      obj.jsl.onStatsChange();
+      try {
+        fun(...arg);
+      } finally {
+        obj._untrackRequest(request_id, obj.jsl.started_timeouts);
+      }
     }, delay);
-    this.jsl.started_timeouts.push(request_id);
-    this.jsl.onStatsChange();
-    return request_id;
+    return this._trackRequest(request_id, this.jsl.started_timeouts, generation, this.jsl._clearTimeout);
   }
 
   /**
    * Clears a timeout.
    * @param {number} request_id The ID of the timeout to clear.
+   * @returns {void}
    */
   clearTimeout(request_id) {
     this.jsl._clearTimeout(request_id);
-    this.jsl.inter.array.removeElementByValue(this.jsl.started_timeouts, request_id);
-    this.jsl.onStatsChange();
+    this._untrackRequest(request_id, this.jsl.started_timeouts, this.jsl.started_intervals);
   }
 
   /**
    * Schedules a function to be executed immediately in a non-blocking manner.
    * @param {Function} fun The function to execute.
+   * @param {...*} args
    * @returns {number} The immediate ID.
    */
   setImmediate(fun, ...args) {
     var obj = this;
+    const generation = this.jsl.inter.execution?.generation;
     fun = this._guardCallback(fun);
     var request_id = this.jsl._setImmediate(function() {
-      fun(...args);
-      obj.jsl.inter.array.removeElementByValue(obj.jsl.started_immediates, request_id);
-      obj.jsl.onStatsChange();
+      try {
+        fun(...args);
+      } finally {
+        obj._untrackRequest(request_id, obj.jsl.started_immediates);
+      }
     });
-    this.jsl.started_immediates.push(request_id);
-    this.jsl.onStatsChange();
-    return request_id;
+    return this._trackRequest(request_id, this.jsl.started_immediates, generation, this.jsl._clearImmediate);
   }
 
   /**
    * Clears an immediate.
    * @param {number} request_id The ID of the immediate to clear.
+   * @returns {void}
    */
   clearImmediate(request_id) {
     this.jsl._clearImmediate(request_id);
-    this.jsl.inter.array.removeElementByValue(this.jsl.started_immediates, request_id);
-    this.jsl.onStatsChange();
+    this._untrackRequest(request_id, this.jsl.started_immediates);
   }
 }
 

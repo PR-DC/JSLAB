@@ -81,8 +81,15 @@ tests.add('automation serializes jobs, ignores stale replies and requests debugg
   assert.equal(harness.sent[1][0], 'debugger');
   assert.equal(harness.sent[1][1], 'interrupt');
   assert.equal(bridge.busy, true);
+  bridge.captureConsole('warning', 'renderer warning');
+  bridge.captureConsole('error', 'renderer error');
   bridge.complete({ id: job.execution_id, result: { success: true, value: 3 } });
-  assert.equal(bridge.dispatch('get_execution', { execution_id: job.execution_id }).result.value, 3);
+  const result = bridge.dispatch('get_execution', { execution_id: job.execution_id }).result;
+  assert.equal(result.value, 3);
+  assert.deepEqual(result.output, [
+    { type: 'warn', text: 'renderer warning' },
+    { type: 'error', text: 'renderer error' }
+  ]);
   assert.equal(bridge.busy, false);
   bridge.dispatch('list_workspace');
   bridge.reset();
@@ -110,12 +117,98 @@ tests.add('automation retains only twenty jobs and rejects operations before rea
   }, /not ready/);
 }, { tags: ['unit', 'automation'] });
 
+tests.add('concurrent and repeated MCP start requests reuse one listening bridge', async function(assert) {
+  const { bridge } = PRDC_JSLAB_BACKEND_TESTS_AUTOMATION_TEST_HELPER.createBridge();
+  const start = bridge._start.bind(bridge);
+  let starts = 0;
+  bridge._start = () => {
+    starts++;
+    return start();
+  };
+  try {
+    await Promise.all([bridge.start(), bridge.start(), bridge.start()]);
+    const server = bridge.server;
+    assert.ok(server?.listening);
+    await bridge.start();
+    assert.equal(bridge.server, server);
+    assert.equal(starts, 1);
+    const client = new PRDC_JSLAB_BRIDGE_CLIENT({ session_file: bridge.session_file });
+    assert.equal((await client.call('get_session_status')).ready, true);
+  } finally {
+    bridge.stop();
+  }
+  assert.equal(fs.existsSync(bridge.session_file), false);
+}, { tags: ['unit', 'automation'] });
+
+tests.add('automation retries a temporarily locked descriptor rename', async function(assert) {
+  const { bridge } = PRDC_JSLAB_BACKEND_TESTS_AUTOMATION_TEST_HELPER.createBridge();
+  const rename = fs.renameSync;
+  let attempts = 0;
+  fs.renameSync = (source, target) => {
+    if(target === bridge.session_file && ++attempts < 3) {
+      throw Object.assign(Error('Descriptor is temporarily locked.'), { code: 'EPERM' });
+    }
+    return rename(source, target);
+  };
+  try {
+    await bridge.start();
+    assert.equal(attempts, 3);
+    const client = new PRDC_JSLAB_BRIDGE_CLIENT({ session_file: bridge.session_file });
+    assert.equal((await client.call('get_session_status')).ready, true);
+  } finally {
+    fs.renameSync = rename;
+    bridge.stop();
+  }
+  assert.equal(fs.existsSync(bridge.session_file), false);
+}, { tags: ['unit', 'automation'] });
+
+tests.add('automation stop during a locked descriptor retry leaves no credentials behind', async function(assert) {
+  const { bridge } = PRDC_JSLAB_BACKEND_TESTS_AUTOMATION_TEST_HELPER.createBridge();
+  const rename = fs.renameSync;
+  let pendingFile;
+  fs.renameSync = (source, target) => {
+    if(target === bridge.session_file) {
+      pendingFile = source;
+      bridge.stop();
+      throw Object.assign(Error('Descriptor is temporarily locked.'), { code: 'EBUSY' });
+    }
+    return rename(source, target);
+  };
+  try {
+    await bridge.start();
+    assert.equal(bridge.server, null);
+    assert.ok(pendingFile);
+    assert.equal(fs.existsSync(pendingFile), false);
+    assert.equal(fs.existsSync(bridge.session_file), false);
+  } finally {
+    fs.renameSync = rename;
+    bridge.stop();
+  }
+}, { tags: ['unit', 'automation'] });
+
+tests.add('automation stop while the bridge is listening settles startup before publishing', async function(assert) {
+  const { bridge } = PRDC_JSLAB_BACKEND_TESTS_AUTOMATION_TEST_HELPER.createBridge();
+  try {
+    const starting = bridge.start();
+    bridge.stop();
+    await starting;
+    assert.equal(bridge.server, null);
+    assert.equal(fs.existsSync(bridge.session_file), false);
+  } finally {
+    bridge.stop();
+  }
+}, { tags: ['unit', 'automation'] });
+
 tests.add('automation HTTP authenticates, rejects browser origins and cleans session credentials', async function(assert) {
   var harness = PRDC_JSLAB_BACKEND_TESTS_AUTOMATION_TEST_HELPER.createBridge();
   var bridge = harness.bridge;
   fs.writeFileSync(bridge.session_file, '{"stale":true}');
-  await bridge.start();
   try {
+    const startup = bridge.start();
+    const server = bridge.server;
+    await Promise.all([startup, bridge.start()]);
+    await bridge.start();
+    assert.equal(bridge.server, server);
     var client = new PRDC_JSLAB_BRIDGE_CLIENT({ session_file: bridge.session_file });
     var sessions = await client.listSessions();
     assert.equal(sessions.length, 1);
@@ -150,6 +243,20 @@ tests.add('automation HTTP authenticates, rejects browser origins and cleans ses
   }
   assert.equal(fs.existsSync(bridge.session_file), false);
 }, { tags: ['integration', 'automation'] });
+
+tests.add('MCP discovery skips loopback requests for descriptors whose process exited', async function(assert) {
+  const { spawnSync } = require('node:child_process');
+  const child = spawnSync(process.execPath, ['-e', ''], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, timeout: 5000
+  });
+  assert.equal(child.status, 0);
+  const client = new PRDC_JSLAB_BRIDGE_CLIENT({ session_file: 'exited-test-runtime.json' });
+  client.readSession = () => ({ pid: child.pid });
+  let requests = 0;
+  client.request = async () => { requests++; return { pid: child.pid }; };
+  assert.deepEqual(await client.listSessions(), []);
+  assert.equal(requests, 0);
+}, { tags: ['unit', 'automation'] });
 
 tests.add('MCP discovers tools and resources, validates arguments and reports execution failures', async function(assert) {
   var harness = PRDC_JSLAB_BACKEND_TESTS_AUTOMATION_TEST_HELPER.createBridge();

@@ -14,6 +14,7 @@ class PRDC_JSLAB_MAIN_TESTS_GUI_INSPECTOR_TEST_HELPER {
    * Renders a real inspector toolbar with all supported table actions.
    * @param {Object} f Fixture.
    * @param {Object} c Main window controller.
+   * @returns {void}
    */
   static renderTable(f, c) {
     var state = { variable: 'table_data', view: 'table', state_filter: 'old',
@@ -125,6 +126,20 @@ guiTest(tests, 'main', 'scalar inspector edit submits a value expression and ref
   f.click('#inspector-input-submit');
   await f.tick();
   assert.ok(sent(assert, f, 'SandboxWindow', 'eval-code')[0].includes('inspectSetVariable("scalar", [], "2 + 3")'));
+});
+
+guiTest(tests, 'main', 'resetting the sandbox cancels an Inspector edit before it can submit to the new workspace', [], async function(assert, f, c) {
+  const command = c.command_window;
+  command.showInspector({ variable: 'scalar', content: {
+    type: 'scalar', variable: 'scalar', default_expr: '1', preview_text: '1', edit_label: 'Edit'
+  } });
+  const editing = command.editInspectorCell(f.query('.jslab-inspector-action[data-action="edit"]'));
+  f.input('#inspector-input-field-1', '2 + 3');
+  c.onSandboxReset();
+  command.submitInspectorInputDialog();
+  await editing;
+  assert.equal(f.visible('#inspector-input-container'), false);
+  assert.equal(f.calls.some(call => call[0] === 'SandboxWindow' && call[1] === 'eval-code'), false);
 });
 
 exports.MODULE_TESTS = tests;

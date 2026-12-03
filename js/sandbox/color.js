@@ -375,7 +375,7 @@ class PRDC_JSLAB_LIB_COLOR {
   color(id) {
     var c = '#0072BD';
     if(typeof id == 'number') {
-      c = this.colororder[id % 7];
+      c = this.colororder[id % this.colororder.length] ?? c;
     } else if(Array.isArray(id)) {
       if(id.length == 3) {
         c = this.rgb2hex(id);
@@ -456,11 +456,11 @@ class PRDC_JSLAB_LIB_COLOR {
   }
 
   /**
-   * Converts RGB color values to HEX.
-   * @param {number} r - The red color value (0-255).
-   * @param {number} g - The green color value (0-255).
-   * @param {number} b - The blue color value (0-255).
-   * @return {Array<number>} The HEX representation of the color.
+   * Converts an RGB triplet to hex. When all channels are at most 1, the triplet uses normalized channels.
+   * @param {number|Array<number>} r Red channel or RGB triplet.
+   * @param {number} [g] Green channel.
+   * @param {number} [b] Blue channel.
+   * @returns {string} Hexadecimal color code.
    */
   rgb2hex(r, g, b) {
     // If the first argument is an array, unpack its values
@@ -468,9 +468,9 @@ class PRDC_JSLAB_LIB_COLOR {
       [r, g, b] = r;
     }
 
+    const scale = Math.max(r, g, b) <= 1 ? 255 : 1;
     function toHex(c) {
-      // Scale to 0-255 if the value is between 0 and 1
-      c = (c <= 1) ? Math.round(c * 255) : Math.round(c);
+      c = Math.round(c * scale);
       // Clamp the value between 0 and 255
       c = Math.min(255, Math.max(0, c));
       // Convert to hexadecimal and pad with zeros if necessary

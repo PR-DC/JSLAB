@@ -44,13 +44,14 @@ class PRDC_JSLAB_LIB {
     this.class_registry = {};
 
     this.required_modules = [];
-    this.started_timeouts = [];
-    this.started_intervals = [];
-    this.started_animation_frames = [];
-    this.started_idle_callbacks = [];
-    this.started_immediates = [];
+    this.started_timeouts = new Set();
+    this.started_intervals = new Set();
+    this.started_animation_frames = new Set();
+    this.started_idle_callbacks = new Set();
+    this.started_immediates = new Set();
     this.cleanup_registry = [];
     this.started_promises = {};
+    this._promise_finalizer = new FinalizationRegistry(id => this.clearPromise(id));
     this.promises_number = 0;
     this.last_promise_id = 0;
 
@@ -153,6 +154,7 @@ class PRDC_JSLAB_LIB {
   /**
    * Snapshots initial sandbox globals for stable internal usage.
    * Internal modules should use `this.jsl.inter.*` to avoid user overrides.
+   * @returns {void}
    */
   _createInternalReferences() {
     const inter = Object.create(null);
@@ -431,6 +433,7 @@ class PRDC_JSLAB_LIB {
   /**
    * Prevents reassignment of selected internal slots on the JSL object.
    * @param {Array<string>} names - Slot names to lock.
+   * @returns {void}
    */
   _lockInternalSlots(names) {
     for(const name of names) {
@@ -462,6 +465,7 @@ class PRDC_JSLAB_LIB {
 
   /**
    * Invoked at the beginning of a code evaluation to set up necessary flags and state.
+   * @returns {*}
    */
   onEvaluating() {
     this.inter.env._reported_error = null;
@@ -477,10 +481,12 @@ class PRDC_JSLAB_LIB {
 
   /**
    * Invoked after code evaluation to finalize the state and update the environment accordingly.
+   * @returns {void}
    */
   onEvaluated() {
     var top_level_script_finished = this.pending_top_level_script_finish === true;
     this.pending_top_level_script_finish = false;
+    this._cancelActivityWorkspaceRefresh();
     this.env.setWorkspace();
     this.env.codeEvaluated({ top_level_script_finished: top_level_script_finished,
       execution_id: this.inter.execution.current?.id });
@@ -489,40 +495,83 @@ class PRDC_JSLAB_LIB {
 
   /**
    * Triggers when there are changes in the stats, such as the number of promises or timeouts, and updates the environment state.
+   * @returns {void}
    */
   onStatsChange() {
-    if(!this.no_stats) {
-      this.env.setWorkspace();
-      this.env.setStats({
-        'required_modules': this.required_modules.length,
-        'promises': this.promises_number,
-        'timeouts': this.started_timeouts.length,
-        'immediates': this.started_immediates.length,
-        'intervals': this.started_intervals.length,
-        'animation_frames': this.started_animation_frames.length,
-        'idle_callbacks': this.started_idle_callbacks.length
-      });
+    if(this.no_stats) {
+      return;
     }
+    if(this.ready) {
+      this._scheduleActivityWorkspaceRefresh();
+    }
+    if(this._stats_update_pending) {
+      return;
+    }
+    const publish = () => {
+      this._stats_update_pending = false;
+      if(this.no_stats) {
+        return;
+      }
+      const stats = {
+        'required_modules': this.inter.execution?.module_cache?.size ?? this.required_modules.length,
+        'promises': this.promises_number,
+        'timeouts': this.started_timeouts.size,
+        'immediates': this.started_immediates.size,
+        'intervals': this.started_intervals.size,
+        'animation_frames': this.started_animation_frames.size,
+        'idle_callbacks': this.started_idle_callbacks.size
+      };
+      const previous = this._last_activity_stats;
+      if(this.ready && previous && Object.keys(stats).every(key => stats[key] === previous[key])) return;
+      this.env.setStats(stats);
+      if(this.ready) this._last_activity_stats = stats;
+    };
+    if(!this.ready) {
+      this.env.setWorkspace();
+      publish();
+      return;
+    }
+    // Resource activity can change many times between workspace UI updates.
+    this._stats_update_pending = true;
+    this._setTimeout(publish, 100);
+  }
+
+  /**
+   * Samples workspace changes made by background callbacks at a lower rate
+   * than resource counters. Evaluations publish their workspace immediately.
+   * @returns {void}
+   */
+  _scheduleActivityWorkspaceRefresh() {
+    const generation = this.inter.execution?.generation;
+    const pending = this._activity_workspace_refresh_pending;
+    if(pending && pending.generation === generation) return;
+    this._cancelActivityWorkspaceRefresh();
+    const refresh = this._activity_workspace_refresh_pending = { generation };
+    refresh.timer = this._setTimeout(() => {
+      if(this._activity_workspace_refresh_pending !== refresh) return;
+      this._activity_workspace_refresh_pending = undefined;
+      if(!this.no_stats && generation === this.inter.execution?.generation) {
+        this.env.setWorkspace();
+      }
+    }, 500);
+  }
+
+  /**
+   * Retires a queued background snapshot before publishing newer workspace data.
+   * @returns {void}
+   */
+  _cancelActivityWorkspaceRefresh() {
+    const pending = this._activity_workspace_refresh_pending;
+    this._activity_workspace_refresh_pending = undefined;
+    if(pending?.timer !== undefined) this._clearTimeout(pending.timer);
   }
 
   /**
    * Clears the current workspace, stopping any ongoing operations and removing any dynamic properties.
+   * @returns {void}
    */
   clear() {
-    this.doCleanup().catch(error => this._console.error(error));
-    this.context.sym.clear();
-    this.inter.parallel.terminate();
-    this.system._clear();
-
-    this.clearEventListeners();
-    this.clearImmediates();
-    this.clearAnimationFrames();
-    this.clearIntervals();
-    this.clearTimeouts();
-    this.clearIdleCallbacks();
-    this.stopPromises();
-    this.stopSubprocesses();
-    this.unrequireAll();
+    this.inter.execution.clearWorkspaceResources();
     this.onStatsChange();
 
     for(const property of this.getWorkspaceProperties()) {
@@ -542,6 +591,7 @@ class PRDC_JSLAB_LIB {
   /**
    * Sets the current path in the environment, adjusting how file paths are resolved.
    * @param {String} new_path The new path to set as the current working directory.
+   * @returns {void}
    */
   setPath(new_path) {
     this.current_path = this.env.addPathSep(new_path);
@@ -553,25 +603,23 @@ class PRDC_JSLAB_LIB {
    * @returns {Array} User variable and shadowed function names.
    */
   getWorkspaceProperties() {
-    var initial_props = this.initial_workspace;
+    const initial_names = this._initial_workspace_names;
     // Timer registration can refresh the workspace before startup records
     // the initial globals. There are no user variables to publish yet.
-    if(!Array.isArray(initial_props)) {
+    if(!initial_names) {
       return [];
     }
-    var current_prop_list = Object.getOwnPropertyNames(this.context);
-    var workspace = [];
-
-    for(var i = 0, l = current_prop_list.length; i < l; ++i) {
-      var prop_name = current_prop_list[i];
-      if(this.inter.env._preserveContextGlobal?.(prop_name)) continue;
-      const original = this._initial_function_descriptors?.get(prop_name);
-      const current = original && Object.getOwnPropertyDescriptor(this.context, prop_name);
-      if(initial_props.indexOf(prop_name) === -1 ||
-          (original && current && (!Object.prototype.hasOwnProperty.call(current, 'value') ||
-            current.value !== original.value))) {
-        workspace.push(prop_name);
+    const preserve = this.inter.env._preserveContextGlobal;
+    const originals = this._initial_function_descriptors;
+    const workspace = [];
+    for(const name of Object.getOwnPropertyNames(this.context)) {
+      if(initial_names.has(name)) {
+        const original = originals?.get(name);
+        if(!original) continue;
+        const current = Object.getOwnPropertyDescriptor(this.context, name);
+        if(!current || (Object.hasOwn(current, 'value') && current.value === original.value)) continue;
       }
+      if(!preserve?.(name)) workspace.push(name);
     }
     return workspace;
   }
@@ -583,6 +631,8 @@ class PRDC_JSLAB_LIB {
   getWorkspace() {
     var current_prop_list = this.getWorkspaceProperties();
     var workspace = [];
+    const isProxy = this.inter?.env?._isWorkspaceProxy;
+    const constructor_names = new Map();
 
     for(var i = 0, l = current_prop_list.length; i < l; ++i) {
       var prop_name = current_prop_list[i];
@@ -591,21 +641,48 @@ class PRDC_JSLAB_LIB {
         if(!descriptor) {
           continue;
         }
-        if(descriptor.get || descriptor.set) {
+        if(!Object.hasOwn(descriptor, 'value')) {
           workspace.push([prop_name, 'accessor', '/']);
           continue;
         }
         const value = descriptor.value;
+        if(isProxy?.(value)) {
+          workspace.push([prop_name, typeof value, 'Proxy']);
+          continue;
+        }
         const prototype = value != null ? Object.getPrototypeOf(value) : null;
-        const constructor = prototype && Object.getOwnPropertyDescriptor(prototype, 'constructor');
-        const name = typeof constructor?.value === 'function' ? constructor.value.name : '/';
-        workspace.push([prop_name, typeof value, name]);
+        let label = constructor_names.get(prototype);
+        if(label === undefined) {
+          const constructor = prototype && !isProxy?.(prototype) && Object.getOwnPropertyDescriptor(prototype, 'constructor');
+          const name = typeof constructor?.value === 'function' &&
+            !isProxy?.(constructor.value) &&
+            Object.getOwnPropertyDescriptor(constructor.value, 'name')?.value;
+          label = typeof name === 'string' ? name : '/';
+          constructor_names.set(prototype, label);
+        }
+        workspace.push([prop_name, typeof value, label]);
       } catch(error) {
         workspace.push([prop_name, 'unavailable', '/']);
       }
     }
 
     return workspace;
+  }
+
+  /**
+   * Sends workspace metadata only when it differs from the last published rows.
+   * @param {Array<Array<string>>} rows Workspace metadata in display order.
+   * @param {Function} publish Delivers rows to the workspace display.
+   * @returns {void}
+   */
+  _publishWorkspaceSnapshot(rows, publish) {
+    const previous = this._published_workspace;
+    if(previous?.length === rows.length && previous.every((row, index) => {
+      const next = rows[index];
+      return row.length === next.length && row.every((value, column) => Object.is(value, next[column]));
+    })) return;
+    publish(rows);
+    this._published_workspace = rows;
   }
 
   /**
@@ -623,9 +700,9 @@ class PRDC_JSLAB_LIB {
    * @returns {string|boolean} - The resolved path, or `false` if not found.
    */
   pathResolve(file_path, this_module) {
-    var obj = this;
     if(typeof file_path == 'string') {
       if(!this.env.pathIsAbsolute(file_path)) {
+        const checked = new Set();
         if(this_module) {
           var module_base_path;
           if(typeof this_module.path == 'string' && this_module.path.length) {
@@ -636,36 +713,21 @@ class PRDC_JSLAB_LIB {
           }
           if(typeof module_base_path == 'string' && module_base_path.length) {
             var module_path_temp = this.env.pathJoin(module_base_path, file_path);
+            checked.add(module_path_temp);
             if(this.env.checkFile(module_path_temp)) {
               return module_path_temp;
             }
           }
         }
 
-        var file_paths = [];
-        var file_path_temp;
-        if(typeof this.current_path == 'string' && this.current_path.length) {
-          file_path_temp = this.env.pathJoin(this.current_path, file_path);
-          if(this.env.checkFile(file_path_temp)) {
-            file_paths.push(file_path_temp);
-          }
-        }
-        if(typeof this.includes_path == 'string' && this.includes_path.length) {
-          file_path_temp = this.env.pathJoin(this.includes_path, file_path);
-          if(this.env.checkFile(file_path_temp)) {
-            file_paths.push(file_path_temp);
-          }
-        }
-        if(Array.isArray(this.saved_paths)) {
-          this.saved_paths.forEach(function(saved_path) {
-            if(typeof saved_path != 'string' || !saved_path.length) {
-              return;
-            }
-            file_path_temp = obj.env.pathJoin(saved_path, file_path);
-            if(obj.env.checkFile(file_path_temp)) {
-              file_paths.push(file_path_temp);
-            }
-          });
+        const file_paths = [];
+        const directories = [this.current_path, this.includes_path].concat(Array.isArray(this.saved_paths) ? this.saved_paths : []);
+        for(const directory of directories) {
+          if(typeof directory !== 'string' || !directory.length) continue;
+          const candidate = this.env.pathJoin(directory, file_path);
+          if(checked.has(candidate)) continue;
+          checked.add(candidate);
+          if(this.env.checkFile(candidate)) file_paths.push(candidate);
         }
         if(file_paths.length > 2) {
           var N = file_paths.length;
@@ -711,6 +773,7 @@ class PRDC_JSLAB_LIB {
 
   /**
    * Disables workspace stats tracking
+   * @returns {void}
    */
   disableWorkspaceStats() {
     this.no_stats = true;
@@ -718,6 +781,7 @@ class PRDC_JSLAB_LIB {
 
   /**
    * Enables workspace stats tracking
+   * @returns {void}
    */
   enableWorkspaceStats() {
     this.no_stats = false;
@@ -727,6 +791,7 @@ class PRDC_JSLAB_LIB {
   /**
    * Sets the paths saved in the environment for easier access to files and modules.
    * @param {Array} data An array of paths to be saved for future use.
+   * @returns {void}
    */
   setSavedPaths(data) {
     this.saved_paths = data;
@@ -737,6 +802,7 @@ class PRDC_JSLAB_LIB {
    * @param {string} class_name - The class name.
    * @param {Function} class_ref - The class constructor reference.
    * @param {string} [class_path=this.current_script] - Source script path.
+   * @returns {boolean}
    */
   registerClassDefinition(class_name, class_ref, class_path = this.current_script) {
     if(typeof class_name !== 'string' || !class_name.length) {
@@ -788,7 +854,7 @@ class PRDC_JSLAB_LIB {
       return undefined;
     }
 
-    if(this.class_registry.hasOwnProperty(class_name)) {
+    if(Object.hasOwn(this.class_registry, class_name)) {
       return this.class_registry[class_name].path;
     }
 
@@ -801,6 +867,7 @@ class PRDC_JSLAB_LIB {
 
   /**
    * Placeholder function for features that have not been implemented.
+   * @returns {void}
    */
   notImplemented() {
     this.env.error(this.lang.string(115));
@@ -808,6 +875,7 @@ class PRDC_JSLAB_LIB {
 
   /**
    * Clears all modules that have been required during the session.
+   * @returns {void}
    */
   unrequireAll() {
     if(this.inter.execution.module_cache) {
@@ -815,135 +883,153 @@ class PRDC_JSLAB_LIB {
       this.required_modules = [];
       return;
     }
-    var obj = this;
-    this.required_modules.forEach(function(module) {
-      try {
-        var name = require.resolve(module);
-        if(name) {
-          delete require.cache[name];
-        }
-      } catch(err) {
-        obj._console.log(err);
-      }
-    });
+    const had_modules = this.required_modules.length > 0;
+    this.inter.env._clearNativeModuleCache?.();
     this.required_modules = [];
-    Object.keys(require.cache).forEach(function(key) {
-      delete require.cache[key];
-    });
+    if(had_modules && this.ready) this.onStatsChange();
   }
 
   /**
-   * Releases promise accounting; execution generations invalidate continuations.
+   * Releases promise accounting and adoption links for the retired workspace.
+   * @returns {void}
    */
   stopPromises() {
-    var obj = this;
-    Object.keys(this.started_promises).forEach(function(key) {
-      delete obj.started_promises[key];
-    });
+    for(const id of Object.keys(this.started_promises)) {
+      const state = this.started_promises[id];
+      state.settled = true;
+      state.followers = undefined;
+      this._promise_finalizer.unregister(state);
+      delete this.started_promises[id];
+    }
     this.promises_number = 0;
   }
 
   /**
-   * Registers an object for cleanup with a specified cleanup function.
+   * Registers an object and its independent cleanup function.
    * @param {Object} obj - The object to be registered for cleanup.
    * @param {Function} fun - The function to execute during cleanup.
+   * @returns {Function} Removes this registration once the resource is closed.
    */
   addForCleanup(obj, fun) {
-    this.cleanup_registry.push({obj: obj, fun: fun});
+    const entry = {obj, fun};
+    this.cleanup_registry.push(entry);
+    return () => {
+      const index = this.cleanup_registry.indexOf(entry);
+      if(index >= 0) {
+        this.cleanup_registry.splice(index, 1);
+      }
+    };
   }
 
   /**
-   * Do cleanup on all registred objects;
+   * Starts all registered releases in registration order and waits for them to settle.
+   * @returns {Promise<void>}
    */
   async doCleanup() {
+    const NativePromise = this._Promise || Promise;
     const entries = this.cleanup_registry.splice(0);
-    const errors = [];
-    for(const entry of entries) {
-      try {
-        if(typeof entry.fun === 'function') {
-          await entry.fun();
-        } else if(typeof entry.obj?._jslabCleanup === 'function') {
-          await entry.obj._jslabCleanup();
-        }
-      } catch(error) {
-        errors.push(error);
+    const results = await NativePromise.allSettled(entries.map(async entry => {
+      if(typeof entry.fun === 'function') {
+        return entry.fun();
+      } else if(typeof entry.obj?._jslabCleanup === 'function') {
+        return entry.obj._jslabCleanup();
       }
-    }
+    }));
+    const errors = results.filter(result => result.status === 'rejected');
     if(errors.length) {
-      throw new Error(errors.map(error => String(error.message || error)).join('; '));
+      throw new Error(errors.map(({ reason }) => String(reason?.message || reason)).join('; '));
     }
   }
 
   /**
-   * Removes a specific promise from the tracking list based on its ID.
+   * Counts a pending promise without keeping it alive.
+   * @param {Promise} promise The pending promise.
+   * @param {Object} state Its accounting record.
+   * @returns {void}
+   */
+  _trackPromise(promise, state) {
+    this._promise_finalizer.register(promise, state.id, state);
+    this.started_promises[state.id] = state;
+    this.promises_number++;
+    this.onStatsChange();
+  }
+
+  /**
+   * Removes a settled or collected promise from workspace accounting.
    * @param {Number} id The ID of the promise to remove.
+   * @returns {void}
    */
   clearPromise(id) {
-    this.promises_number -= 1;
-    if(this.promises_number < 0) {
-      this.promises_number = 0;
-    }
-    this.onStatsChange();
+    if(!Object.hasOwn(this.started_promises, id)) return;
+    this._promise_finalizer.unregister(this.started_promises[id]);
     delete this.started_promises[id];
+    this.promises_number = Math.max(0, this.promises_number - 1);
+    this.onStatsChange();
   }
 
   /**
    * Clears all timeouts that have been set within the environment.
+   * @returns {void}
    */
   clearTimeouts() {
     var obj = this;
     this.started_timeouts.forEach(function(timeout) {
       obj._clearTimeout(timeout);
     });
-    this.started_timeouts = [];
+    this.started_timeouts = new Set();
   }
 
   /**
    * Clears all intervals that have been set within the environment.
+   * @returns {void}
    */
   clearIntervals() {
     var obj = this;
     this.started_intervals.forEach(function(interval) {
       obj._clearInterval(interval);
     });
-    this.started_intervals = [];
+    this.started_intervals = new Set();
   }
 
   /**
    * Cancels all animation frames that have been requested within the environment.
+   * @returns {void}
    */
   clearAnimationFrames() {
     var obj = this;
     this.started_animation_frames.forEach(function(animation_frames) {
       obj._cancelAnimationFrame(animation_frames);
     });
-    this.started_animation_frames = [];
+    this.started_animation_frames = new Set();
   }
 
   /**
    * Cancels all idle callbacks that have been requested within the environment.
+   * @returns {void}
    */
   clearIdleCallbacks() {
     var obj = this;
     this.started_idle_callbacks.forEach(function(idle_callback) {
       obj._cancelIdleCallback(idle_callback);
     });
-    this.started_idle_callbacks = [];
+    this.started_idle_callbacks = new Set();
   }
 
   /**
    * Clears all immediate executions that have been set within the environment.
+   * @returns {void}
    */
   clearImmediates() {
     var obj = this;
     this.started_immediates.forEach(function(immediate) {
       obj._clearImmediate(immediate);
     });
-    this.started_immediates = [];
+    this.started_immediates = new Set();
   }
 
   /**
    * Removes all event listeners that have been added to the document body, effectively clearing any remaining event bindings.
+   * @returns {void}
    */
   clearEventListeners() {
     if(this.inter.execution?.remote_ui) {
@@ -960,6 +1046,7 @@ class PRDC_JSLAB_LIB {
 
   /**
    * Lists all subprocesses.
+   * @returns {*}
    */
   stopSubprocesses() {
     return this.inter.env.stopSubprocesses();
@@ -981,6 +1068,7 @@ class PRDC_JSLAB_LIB {
 
   /**
    * Lists all subprocesses.
+   * @returns {*}
    */
   listSubprocesses() {
     return this.inter.env.listSubprocesses(this.inter.env.process_pid);
@@ -1012,6 +1100,7 @@ class PRDC_JSLAB_LIB {
    * Writes templates for missing docs to a file.
    * @param {string} path - File path for missing docs.
    * @param {Array|string} [workspace=this.initial_workspace] - Workspace to check.
+   * @returns {void}
    */
   _writeMissingDocsToFile(path, workspace = this.initial_workspace) {
     var workspace_array = workspace;

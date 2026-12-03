@@ -21,6 +21,7 @@ class PRDC_JSLAB_FILE_BROWSER {
 
     this.file_browser_cont = document.getElementById('file-browser-cont');
     this.expanded_paths = new Set();
+    this._folder_reads = new WeakMap();
     this.context_menu = document.getElementById('file-browser-context-menu');
     if(this.context_menu) {
       document.getElementById('file-browser-context-remove').addEventListener('click', () => this.removeSelectedEntry());
@@ -48,18 +49,27 @@ class PRDC_JSLAB_FILE_BROWSER {
    * @param {string} folder_path The path to the folder whose contents should be displayed.
    * @param {HTMLElement} [element=this.file_browser_cont] The HTML element where the folder contents should be displayed. Defaults to the file browser container.
    * @param {boolean} [root=false] Indicates whether the folder is the root folder being displayed. If true, the browser will clear its current content.
+   * @returns {void}
    */
   showFolderContent(folder_path, element = this.file_browser_cont, root = false) {
     const { fs, path } = this.win.platform;
     var obj = this;
+    const target = $(element);
+    const container = target[0];
+    if(!container) return;
+    const request = {};
+    this._folder_reads.set(container, request);
+    const root_request = this._folder_reads.get(this.file_browser_cont);
     var ul = document.createElement('ul');
     ul.setAttribute('path', folder_path.replace(/\\/g, '/'));
     if(root) {
-      $(element).html('');
+      target.html('');
     } else {
-      $(element).find('ul').remove();
+      target.find('ul').remove();
     }
     fs.readdir(folder_path, {withFileTypes: true}, function(err, dirents) {
+      if(obj._folder_reads.get(container) !== request ||
+          obj._folder_reads.get(obj.file_browser_cont) !== root_request) return;
       if(err) {
         obj.win.command_window.errorInternal(language.string(92) + ': ' + err);
         return;
@@ -80,7 +90,7 @@ class PRDC_JSLAB_FILE_BROWSER {
         var absolute_path = path.join(folder_path, dirent.name);
         obj.addFileBrowserItem(absolute_path, dirent, ul);
       });
-      $(ul).appendTo(element).hide().slideDown(obj.win.platform.animation_duration ?? 300, 'linear');
+      $(ul).appendTo(target).hide().slideDown(obj.win.platform.animation_duration ?? 300, 'linear');
     });
   }
 
@@ -88,6 +98,8 @@ class PRDC_JSLAB_FILE_BROWSER {
    * Adds an item to the file browser UI, such as a file or folder, including its name and an icon indicating its type.
    * @param {string} absolute_path The absolute path to the file or folder to add.
    * @param {HTMLElement} ul The unordered list (UL) HTML element to which the item should be added.
+   * @param {*} dirent
+   * @returns {void}
    */
   addFileBrowserItem(absolute_path, dirent, ul) {
     const { fs, path, host } = this.win.platform;
@@ -142,6 +154,8 @@ class PRDC_JSLAB_FILE_BROWSER {
         e.preventDefault();
         if($(this).hasClass('expended')) {
           $(this).removeClass('expended');
+          obj._folder_reads.delete(li);
+          for(const child of li.querySelectorAll('li')) obj._folder_reads.delete(child);
           var parent_ul = $(this).parent().find('ul');
           obj.expanded_paths.delete(absolute_path);
           $(parent_ul).slideUp(obj.win.platform.animation_duration ?? 300, 'linear', function() {
@@ -168,6 +182,7 @@ class PRDC_JSLAB_FILE_BROWSER {
    * @param {string} kind File or directory.
    * @param {number} left Pointer horizontal coordinate.
    * @param {number} top Pointer vertical coordinate.
+   * @returns {void}
    */
   openContextMenu(filename, kind, left, top) {
     if(!this.context_menu || !filename) {
@@ -184,6 +199,7 @@ class PRDC_JSLAB_FILE_BROWSER {
 
   /**
    * Dismisses the file actions and clears their selected entry.
+   * @returns {void}
    */
   hideContextMenu() {
     if(this.context_menu) {
@@ -218,6 +234,7 @@ class PRDC_JSLAB_FILE_BROWSER {
 
   /**
    * Refreshes the file browser to reflect the current state of the filesystem or the contents of the current directory.
+   * @returns {void}
    */
   updateFileBrowser() {
     this.win.folder_navigation.setPath(this.win.folder_navigation.current_path);

@@ -78,7 +78,7 @@ webTest(tests, 'web history rows and dialog support selection, navigation, execu
   t.eq(app.storage.get('full_history').length, 0);
 });
 
-webTest(tests, 'web console live expressions and editor-style find controls work', async function() {
+webTest(tests, 'web console editor-style find controls work', async function() {
   var t = GUI, app = t.app;
   t.eq(app.console_tools.hidden, true);
   t.click('#command-window-filter-button');
@@ -94,14 +94,6 @@ webTest(tests, 'web console live expressions and editor-style find controls work
   t.eq(log_row.cells[1].textContent.trim(), 'Open log save dialog');
   t.eq(app.console_filter_input.placeholder.includes('<lang'), false);
   t.eq(document.querySelectorAll('.jslab-console-tools select, .jslab-console-tools button').length, 0);
-  app.code_input.setValue('1 + 1');
-  t.click('.jslab-live-expression-add');
-  t.eq(document.querySelectorAll('.jslab-live-expression').length, 1);
-  t.input('.jslab-live-expression input', '2 + 3');
-  t.eq(app.live_expressions[0], '2 + 3');
-  t.click('.jslab-live-expression button');
-  t.eq(document.querySelectorAll('.jslab-live-expression').length, 0);
-
   var entry = app._appendCommandWindowMessage('data-in', 'visible console value', 'visible console value');
   app._appendCommandWindowMessage('data-in', 'visible console value again', 'visible console value again');
   // Console virtualization can replace previously rendered nodes when output grows.

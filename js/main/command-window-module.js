@@ -9,6 +9,7 @@
  * Binds a Command Window submodule's methods to its owning window.
  */
 class PRDC_JSLAB_COMMAND_WINDOW_MODULE {
+
   /**
    * Connects a submodule to its Command Window.
    * @param {Object} command_window Owning Command Window.
@@ -20,6 +21,7 @@ class PRDC_JSLAB_COMMAND_WINDOW_MODULE {
 
   /**
    * Exposes each submodule method with the Command Window as its receiver.
+   * @returns {void}
    */
   _bindToCommandWindow() {
     for(const name of Object.getOwnPropertyNames(Object.getPrototypeOf(this))) {

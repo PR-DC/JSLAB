@@ -98,206 +98,277 @@ var combining_to_latex = {
   0x0328: "\\k{%s}"
 };
 
-function isAsciiAllowed(cp) {
-  return cp === 0x09 || cp === 0x0A || cp === 0x0D || (cp >= 0x20 && cp <= 0x7E);
-}
+/**
+ * Converts Unicode characters to LaTeX and reports replacements.
+ */
+class PRDC_JSLAB_LATEX_UNICODE_SANITIZER {
 
-function isAsciiLetter(cp) {
-  return (cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A);
-}
-
-function codePointTag(cp) {
-  var hex = cp.toString(16).toUpperCase();
-  while(hex.length < 4) {
-    hex = '0' + hex;
+  /**
+   * Checks whether a code point can be copied unchanged.
+   * @param {number} cp Unicode code point.
+   * @returns {boolean} Whether the code point can be copied.
+   */
+  static isAsciiAllowed(cp) {
+    return cp === 0x09 || cp === 0x0A || cp === 0x0D || (cp >= 0x20 && cp <= 0x7E);
   }
-  return 'U+' + hex;
-}
 
-function toCodePoints(str) {
-  var list = [];
-  for(var i = 0; i < str.length;) {
-    var cp = str.codePointAt(i);
-    list.push(cp);
-    i += String.fromCodePoint(cp).length;
+  /**
+   * Checks whether a code point is an ASCII letter.
+   * @param {number} cp Unicode code point.
+   * @returns {boolean} Whether the code point is an ASCII letter.
+   */
+  static isAsciiLetter(cp) {
+    return (cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A);
   }
-  return list;
-}
 
-function applyCombiningMarks(base_char, marks) {
-  var result = base_char;
-  for(var i = 0; i < marks.length; i++) {
-    var template = combining_to_latex[marks[i]];
-    if(typeof template !== 'string') {
+  /**
+   * Formats a Unicode code point for the report.
+   * @param {number} cp Unicode code point.
+   * @returns {string} Formatted code point.
+   */
+  static codePointTag(cp) {
+    var hex = cp.toString(16).toUpperCase();
+    while(hex.length < 4) {
+      hex = '0' + hex;
+    }
+    return 'U+' + hex;
+  }
+
+  /**
+   * Collects the code points in a string.
+   * @param {string} str Input text.
+   * @returns {Array<number>} Unicode code points.
+   */
+  static toCodePoints(str) {
+    var list = [];
+    for(var i = 0; i < str.length;) {
+      var cp = str.codePointAt(i);
+      list.push(cp);
+      i += String.fromCodePoint(cp).length;
+    }
+    return list;
+  }
+
+  /**
+   * Applies combining marks using LaTeX accents.
+   * @param {string} base_char Base character.
+   * @param {Array<number>} marks Combining code points.
+   * @returns {string|false} Converted text or false for an unsupported mark.
+   */
+  static applyCombiningMarks(base_char, marks) {
+    var result = base_char;
+    for(var i = 0; i < marks.length; i++) {
+      var template = combining_to_latex[marks[i]];
+      if(typeof template !== 'string') {
+        return false;
+      }
+      result = template.replace('%s', result);
+    }
+    return result;
+  }
+
+  /**
+   * Converts a Unicode character using its decomposition.
+   * @param {number} cp Unicode code point.
+   * @returns {string|false} Converted text or false when unsupported.
+   */
+  static foldUnicodeCharacter(cp) {
+    var original = String.fromCodePoint(cp);
+    var normalized = original.normalize('NFKD');
+    if(normalized === original) {
       return false;
     }
-    result = template.replace('%s', result);
-  }
-  return result;
-}
 
-function foldUnicodeCharacter(cp) {
-  var original = String.fromCodePoint(cp);
-  var normalized = original.normalize('NFKD');
-  if(normalized === original) {
+    var parts = PRDC_JSLAB_LATEX_UNICODE_SANITIZER.toCodePoints(normalized);
+    if(parts.length === 0) {
+      return false;
+    }
+
+    var base_cp = parts[0];
+    var base_char = String.fromCodePoint(base_cp);
+    var marks = parts.slice(1);
+
+    if(PRDC_JSLAB_LATEX_UNICODE_SANITIZER.isAsciiLetter(base_cp) && marks.length > 0) {
+      var accented = PRDC_JSLAB_LATEX_UNICODE_SANITIZER.applyCombiningMarks(base_char, marks);
+      if(accented !== false) {
+        return accented;
+      }
+    }
+
+    // Last fallback: keep only ASCII characters from the normalized decomposition.
+    var ascii = '';
+    for(var i = 0; i < parts.length; i++) {
+      var part_cp = parts[i];
+      if(PRDC_JSLAB_LATEX_UNICODE_SANITIZER.isAsciiAllowed(part_cp)) {
+        ascii += String.fromCodePoint(part_cp);
+      }
+    }
+    if(ascii.length > 0) {
+      return ascii;
+    }
+
     return false;
   }
 
-  var parts = toCodePoints(normalized);
-  if(parts.length === 0) {
-    return false;
-  }
-
-  var base_cp = parts[0];
-  var base_char = String.fromCodePoint(base_cp);
-  var marks = parts.slice(1);
-
-  if(isAsciiLetter(base_cp) && marks.length > 0) {
-    var accented = applyCombiningMarks(base_char, marks);
-    if(accented !== false) {
-      return accented;
+  /**
+   * Adds a replacement to the conversion report.
+   * @param {Object} report Conversion report.
+   * @param {number} cp Original code point.
+   * @param {string} replacement Converted text.
+   * @param {string} reason Reason for replacement.
+   * @returns {void}
+   */
+  static recordChange(report, cp, replacement, reason) {
+    var tag = PRDC_JSLAB_LATEX_UNICODE_SANITIZER.codePointTag(cp);
+    if(!(tag in report)) {
+      report[tag] = {
+        count: 0,
+        replacement: replacement,
+        reason: reason
+      };
     }
+    report[tag].count += 1;
   }
 
-  // Last fallback: keep only ASCII characters from the normalized decomposition.
-  var ascii = '';
-  for(var i = 0; i < parts.length; i++) {
-    var part_cp = parts[i];
-    if(isAsciiAllowed(part_cp)) {
-      ascii += String.fromCodePoint(part_cp);
+  /**
+   * Converts a code point and records any changes.
+   * @param {number} cp Unicode code point.
+   * @param {Object} report Conversion report.
+   * @returns {string} Converted text.
+   */
+  static sanitizeCharacter(cp, report) {
+    var original = String.fromCodePoint(cp);
+
+    if(PRDC_JSLAB_LATEX_UNICODE_SANITIZER.isAsciiAllowed(cp)) {
+      return {
+        changed: false,
+        replacement: original,
+        removed: false
+      };
     }
-  }
-  if(ascii.length > 0) {
-    return ascii;
-  }
 
-  return false;
-}
+    if(cp in direct_replacements) {
+      var mapped = direct_replacements[cp];
+      PRDC_JSLAB_LATEX_UNICODE_SANITIZER.recordChange(report, cp, mapped, 'direct-map');
+      return {
+        changed: true,
+        replacement: mapped,
+        removed: mapped.length === 0
+      };
+    }
 
-function recordChange(report, cp, replacement, reason) {
-  var tag = codePointTag(cp);
-  if(!(tag in report)) {
-    report[tag] = {
-      count: 0,
-      replacement: replacement,
-      reason: reason
-    };
-  }
-  report[tag].count += 1;
-}
+    var folded = PRDC_JSLAB_LATEX_UNICODE_SANITIZER.foldUnicodeCharacter(cp);
+    if(folded !== false) {
+      PRDC_JSLAB_LATEX_UNICODE_SANITIZER.recordChange(report, cp, folded, 'unicode-fold');
+      return {
+        changed: true,
+        replacement: folded,
+        removed: folded.length === 0
+      };
+    }
 
-function sanitizeCharacter(cp, report) {
-  var original = String.fromCodePoint(cp);
+    if(remove_unmapped_unicode) {
+      PRDC_JSLAB_LATEX_UNICODE_SANITIZER.recordChange(report, cp, '', 'removed');
+      return {
+        changed: true,
+        replacement: '',
+        removed: true
+      };
+    }
 
-  if(isAsciiAllowed(cp)) {
+    PRDC_JSLAB_LATEX_UNICODE_SANITIZER.recordChange(report, cp, '?', 'fallback-question-mark');
     return {
-      changed: false,
-      replacement: original,
+      changed: true,
+      replacement: '?',
       removed: false
     };
   }
 
-  if(cp in direct_replacements) {
-    var mapped = direct_replacements[cp];
-    recordChange(report, cp, mapped, 'direct-map');
-    return {
-      changed: true,
-      replacement: mapped,
-      removed: mapped.length === 0
-    };
-  }
+  /**
+   * Sanitizes LaTeX text and collects replacements.
+   * @param {string} text Source text.
+   * @returns {Object} Sanitized text and conversion report.
+   */
+  static sanitizeLatexUtf8(text) {
+    var output = '';
+    var report = {};
+    var replaced_count = 0;
+    var removed_count = 0;
 
-  var folded = foldUnicodeCharacter(cp);
-  if(folded !== false) {
-    recordChange(report, cp, folded, 'unicode-fold');
-    return {
-      changed: true,
-      replacement: folded,
-      removed: folded.length === 0
-    };
-  }
+    for(var i = 0; i < text.length;) {
+      var cp = text.codePointAt(i);
+      var char_len = String.fromCodePoint(cp).length;
+      i += char_len;
 
-  if(remove_unmapped_unicode) {
-    recordChange(report, cp, '', 'removed');
-    return {
-      changed: true,
-      replacement: '',
-      removed: true
-    };
-  }
+      var result = PRDC_JSLAB_LATEX_UNICODE_SANITIZER.sanitizeCharacter(cp, report);
+      output += result.replacement;
 
-  recordChange(report, cp, '?', 'fallback-question-mark');
-  return {
-    changed: true,
-    replacement: '?',
-    removed: false
-  };
-}
-
-function sanitizeLatexUtf8(text) {
-  var output = '';
-  var report = {};
-  var replaced_count = 0;
-  var removed_count = 0;
-
-  for(var i = 0; i < text.length;) {
-    var cp = text.codePointAt(i);
-    var char_len = String.fromCodePoint(cp).length;
-    i += char_len;
-
-    var result = sanitizeCharacter(cp, report);
-    output += result.replacement;
-
-    if(result.changed) {
-      replaced_count += 1;
-      if(result.removed) {
-        removed_count += 1;
+      if(result.changed) {
+        replaced_count += 1;
+        if(result.removed) {
+          removed_count += 1;
+        }
       }
     }
+
+    return {
+      text: output,
+      report: report,
+      replaced_count: replaced_count,
+      removed_count: removed_count
+    };
   }
 
-  return {
-    text: output,
-    report: report,
-    replaced_count: replaced_count,
-    removed_count: removed_count
-  };
-}
-
-function makeOutputPath(file_path) {
-  var ext = pathExtName(file_path);
-  if(ext.length === 0) {
-    return file_path + output_suffix;
-  }
-  return file_path.slice(0, file_path.length - ext.length) + output_suffix + ext;
-}
-
-function replacementPreview(value) {
-  if(value === '') return '[removed]';
-  if(value === ' ') return '[space]';
-  if(value === '\t') return '[tab]';
-  if(value === '\n') return '[newline]';
-  if(value === '\r') return '[carriage-return]';
-  return value;
-}
-
-function printReport(report) {
-  var keys = Object.keys(report);
-  if(keys.length === 0) {
-    disp('  No Unicode replacements needed.');
-    return;
+  /**
+   * Builds the output path for a sanitized file.
+   * @param {string} file_path Source path.
+   * @returns {string} Output path.
+   */
+  static makeOutputPath(file_path) {
+    var ext = pathExtName(file_path);
+    if(ext.length === 0) {
+      return file_path + output_suffix;
+    }
+    return file_path.slice(0, file_path.length - ext.length) + output_suffix + ext;
   }
 
-  keys.sort(function(a, b) {
-    return report[b].count - report[a].count;
-  });
+  /**
+   * Formats a replacement for the summary.
+   * @param {string} value Replacement text.
+   * @returns {string} Printable preview.
+   */
+  static replacementPreview(value) {
+    if(value === '') return '[removed]';
+    if(value === ' ') return '[space]';
+    if(value === '\t') return '[tab]';
+    if(value === '\n') return '[newline]';
+    if(value === '\r') return '[carriage-return]';
+    return value;
+  }
 
-  disp('  Replacement report:');
-  for(var i = 0; i < keys.length; i++) {
-    var key = keys[i];
-    var item = report[key];
-    disp('   - ' + key + ' x' + item.count + ' -> ' +
-      replacementPreview(item.replacement) + ' [' + item.reason + ']');
+  /**
+   * Prints a summary of character replacements.
+   * @param {Object} report Conversion report.
+   * @returns {void}
+   */
+  static printReport(report) {
+    var keys = Object.keys(report);
+    if(keys.length === 0) {
+      disp('  No Unicode replacements needed.');
+      return;
+    }
+
+    keys.sort(function(a, b) {
+      return report[b].count - report[a].count;
+    });
+
+    disp('  Replacement report:');
+    for(var i = 0; i < keys.length; i++) {
+      var key = keys[i];
+      var item = report[key];
+      disp('   - ' + key + ' x' + item.count + ' -> ' +
+        PRDC_JSLAB_LATEX_UNICODE_SANITIZER.replacementPreview(item.replacement) + ' [' + item.reason + ']');
+    }
   }
 }
 
@@ -335,8 +406,8 @@ if(files.length === 0) {
       continue;
     }
 
-    var sanitized = sanitizeLatexUtf8(input);
-    var output_path = overwrite_files ? file : makeOutputPath(file);
+    var sanitized = PRDC_JSLAB_LATEX_UNICODE_SANITIZER.sanitizeLatexUtf8(input);
+    var output_path = overwrite_files ? file : PRDC_JSLAB_LATEX_UNICODE_SANITIZER.makeOutputPath(file);
     var ok = writeFile(output_path, sanitized.text, { encoding: 'utf8' });
 
     if(ok === false) {
@@ -347,7 +418,7 @@ if(files.length === 0) {
     disp('  Saved: ' + output_path);
     disp('  Characters replaced: ' + sanitized.replaced_count);
     disp('  Characters removed: ' + sanitized.removed_count);
-    printReport(sanitized.report);
+    PRDC_JSLAB_LATEX_UNICODE_SANITIZER.printReport(sanitized.report);
   }
 
   disp(' The program was executed successfully...');

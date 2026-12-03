@@ -50,6 +50,7 @@ class PRDC_JSLAB_ELECTRON_RENDERER_ADAPTER {
 
   /**
    * Opens external links through Electron instead of replacing the window.
+   * @returns {void}
    */
   preventRedirect() {
     PRDC_JSLAB_ELECTRON_RENDERER_STARTUP.preventRedirect();
@@ -59,6 +60,7 @@ class PRDC_JSLAB_ELECTRON_RENDERER_ADAPTER {
    * Connects the desktop title bar to native window operations.
    * @param {Object} controller Editor window presentation controller.
    * @param {Function} [on_close] Application-specific close operation.
+   * @returns {void}
    */
   bindWindowControls(controller, on_close) {
     const host = this.host;
@@ -101,6 +103,7 @@ class PRDC_JSLAB_ELECTRON_RENDERER_ADAPTER {
    * Writes script text to a selected filesystem destination.
    * @param {Object} target Selected path.
    * @param {string} code Script text.
+   * @returns {void}
    */
   writeSaveTarget(target, code) {
     this.fs.writeFileSync(target.path, code);
@@ -167,6 +170,15 @@ class PRDC_JSLAB_ELECTRON_RENDERER_ADAPTER {
    */
   typesetMath(elements) {
     return globalThis.MathJax?.typeset?.(elements);
+  }
+
+  /**
+   * Releases math items owned by removed console rows.
+   * @param {HTMLElement[]} elements Rows being retired.
+   * @returns {void}
+   */
+  clearTypesetMath(elements) {
+    globalThis.MathJax?.typesetClear?.(elements);
   }
 
   /**

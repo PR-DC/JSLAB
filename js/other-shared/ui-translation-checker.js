@@ -12,6 +12,8 @@ class PRDC_JSLAB_SHARED_UI_TRANSLATION_CHECKER_HELPER {
 
   /**
    * True for readable text rather than punctuation, numbers or template slots.
+   * @param {string} text
+   * @returns {*}
    */
   static readable(text) {
     return /\p{L}/u.test(String(text).replace(/%[a-zA-Z_]+%/g, '').replace(/\$\{[^}]*\}/g, '').replace(/&(?:\w+|#\d+);/g, ''));
@@ -19,6 +21,10 @@ class PRDC_JSLAB_SHARED_UI_TRANSLATION_CHECKER_HELPER {
 
   /**
    * Checks HTML text and accessibility attributes; lang-fixed marks literal text.
+   * @param {*} source
+   * @param {string} filename
+   * @param {*} catalog
+   * @returns {*}
    */
   static checkHtml(source, filename, catalog) {
     const findings = [];
@@ -81,6 +87,10 @@ class PRDC_JSLAB_SHARED_UI_TRANSLATION_CHECKER_HELPER {
 
   /**
    * Checks literal text at DOM and dialog rendering sites with Babel source locations.
+   * @param {*} source
+   * @param {string} filename
+   * @param {*} catalog
+   * @returns {*}
    */
   static checkJavaScript(source, filename, catalog) {
     const findings = [];
@@ -187,6 +197,10 @@ class PRDC_JSLAB_SHARED_UI_TRANSLATION_CHECKER_HELPER {
 
   /**
    * Scans application UI sources; generated builds, libraries and tests are excluded.
+   * @param {*} root
+   * @param {*} catalog
+   * @param {Object} [options] Options for the operation.
+   * @returns {Object}
    */
   static checkRepository(root, catalog, options = {}) {
     const fs = require('fs');

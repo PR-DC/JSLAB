@@ -849,7 +849,7 @@ From the repository root, start JSLAB with agent access enabled:
 npm start -- --mcp
 ```
 
-For an installed desktop application, pass `--mcp` to its executable. Agent access is disabled when this argument is absent. The browser version does not support this desktop bridge.
+For an installed desktop application, pass `--mcp` to its executable. In an already running desktop session, open **Settings** and click **Connect MCP** to share your workspace. Click **Disconnect MCP** to end sharing while keeping the workspace open. Sharing is off by default and applies only to the current desktop session. The browser version does not support this desktop bridge.
 
 JSLAB creates a session descriptor named `jslab-mcp-<pid>.json` in the operating system temporary directory. The descriptor contains a random authentication token and the port of a bridge listening exclusively on `127.0.0.1`. JSLAB removes its descriptor during normal shutdown. Treat the descriptor as a local credential and do not commit or share it.
 
@@ -990,9 +990,9 @@ Results contain bounded textual previews rather than a lossless serialization of
 
 The server exposes `jslab://agent-guide` from [AGENTS.md](../AGENTS.md) and `jslab://mcp-guide` from this documentation section. Agents should start with session status, consult `get_help` for unfamiliar functions, execute small steps, and inspect output and figures before continuing.
 
-Enabling access authorizes code execution with the desktop user's existing JSLAB permissions, including file, process, network and device access. The loopback bridge authenticates each request and rejects browser-origin requests. MCP is an interface to the existing runtime, not an additional execution sandbox. Close the shared session and restart without `--mcp` to disable access.
+Enabling access authorizes code execution with the desktop user's existing JSLAB permissions, including file, process, network and device access. The loopback bridge authenticates each request and rejects browser-origin requests. MCP is an interface to the existing runtime, not an additional execution sandbox. Use **Disconnect MCP** in **Settings** to disable access.
 
-If no session is found, check that JSLAB was started with `--mcp` under the same user and temporary-directory environment as the adapter. If multiple sessions are found, select one explicitly. If a selected session has exited, restart JSLAB and update its PID or descriptor path. Stale descriptors from crashes are ignored during automatic discovery.
+If no session is found, check that MCP sharing is enabled and that JSLAB uses the same user and temporary-directory environment as the adapter. If multiple sessions are found, select one explicitly. If a selected session has exited, restart JSLAB and update its PID or descriptor path. Stale descriptors from crashes are ignored during automatic discovery.
 
 ## Code references
 

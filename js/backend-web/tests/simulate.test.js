@@ -202,7 +202,20 @@ tests.add('Web Simulate resolves live workspace expressions and publishes a real
   const state = await gui_browser.evaluate(async () => {
     const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
     const binary = await caches.open('openmodelica-jslab-binary-v1');
+    const simulation = jslab_web._simulation_result;
+    const replay = await jslab_web.sandbox_api.publishSimulation({ ...simulation, model_name: 'Retired replay' });
+    const binding_replay = await jslab_web.bridge.resolveSimulateValue('web_sim_gain', simulation.request_id);
+    const api = jslab_web.ui_sandbox_api;
+    const open = api.openSimulationAnimation;
+    let animation_replay;
+    try {
+      api.openSimulationAnimation = () => { throw Error('A retired request reached the animation sandbox'); };
+      animation_replay = await jslab_web.bridge.openSimulationAnimation({ request_id: simulation.request_id }, frame);
+    } finally {
+      api.openSimulationAnimation = open;
+    }
     return { ...globalThis.web_simulation_check,
+      request_id: simulation.request_id, replay, binding_replay, animation_replay,
       compiled: frame.win_simulate.result?.success,
       dataLength: frame.win_simulate.result?.data?.x?.length,
       cacheFiles: (await binary.keys()).length,
@@ -210,6 +223,10 @@ tests.add('Web Simulate resolves live workspace expressions and publishes a real
   });
   assert.equal(state.error, undefined);
   assert.equal(state.result.ok, true);
+  assert.ok(state.request_id);
+  assert.equal(state.replay, false);
+  assert.equal(state.binding_replay.success, false);
+  assert.equal(state.animation_replay, false);
   assert.ok(Math.abs(state.result.value - Math.exp(-2)) < 1e-5);
   assert.equal(state.cacheFiles, 1, 'A model without standard-library classes needs only the solver binary');
   assert.ok(state.dataLength >= 21);
@@ -342,13 +359,18 @@ tests.add('Web 6-DOF playback preserves camera zoom and panning during live rota
   }, 'playback restart from the beginning');
   await gui_browser.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: before.x, y: before.y, deltaY: -120, deltaX: 0 });
   await gui_browser.evaluate(() => new Promise(resolve => setTimeout(resolve, 150)));
-  const zoom = await gui_browser.evaluate(() => {
+  const camera_before_drag = await gui_browser.evaluate(() => {
     const plot = jslab_web.window_manager.windows.get(web_animation_window_id).iframe.contentWindow.plot.plot_cont;
-    return plot._fullLayout.scene.aspectratio.x;
+    const scene = plot._fullLayout.scene;
+    return { zoom: scene.aspectratio.x, eye: { ...scene.camera.eye } };
   });
   await gui_browser.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: before.x, y: before.y, button: 'left', buttons: 1, clickCount: 1 });
   await gui_browser.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: before.x + 70, y: before.y + 30, button: 'left', buttons: 1 });
   await gui_browser.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: before.x + 70, y: before.y + 30, button: 'left', buttons: 0, clickCount: 1 });
+  await gui_browser.waitFor(eye => {
+    const plot = jslab_web.window_manager.windows.get(web_animation_window_id).iframe.contentWindow.plot.plot_cont;
+    return ['x', 'y', 'z'].some(key => Math.abs(plot._fullLayout.scene.camera.eye[key] - eye[key]) > 1e-3);
+  }, 'camera frame after the drag', 4000, camera_before_drag.eye);
   const rotated = await gui_browser.evaluate(() => {
     const plot = jslab_web.window_manager.windows.get(web_animation_window_id).iframe.contentWindow.plot.plot_cont;
     return { eye: { ...plot._fullLayout.scene.camera.eye }, center: { ...plot._fullLayout.scene.camera.center } };
@@ -365,7 +387,7 @@ tests.add('Web 6-DOF playback preserves camera zoom and panning during live rota
       eye: { ...scene.camera.eye }, frame: Number(managed.iframe.contentDocument.querySelector('input[type=range]').value),
       ranges: JSON.stringify(['xaxis', 'yaxis', 'zaxis'].map(key => scene[key].range)) };
   });
-  assert.ok(Math.abs(after.zoom - zoom) < 1e-9);
+  assert.ok(Math.abs(after.zoom - camera_before_drag.zoom) < 1e-9);
   assert.ok(['x', 'y', 'z'].some(key => Math.abs(after.center[key] - rotated.center[key]) > 1e-3));
   JSON.parse(after.ranges).forEach(function(range, axis) {
     range.forEach(function(value, end) {
@@ -441,6 +463,34 @@ tests.add('Closing Web Simulate during initialization settles the owning request
   assert.equal(state.error, undefined);
   assert.equal(state.result.success, false);
   assert.equal(state.result.error, 'Simulation stopped by user.');
+
+  const cancelled = await gui_browser.evaluate(async () => {
+    await jslab_web.windows._openSimulateWindow();
+    const api = jslab_web.ui_sandbox_api;
+    const open = api.openSimulationAnimation;
+    const publish = api.publishSimulation;
+    const previous = jslab_web._simulation_result;
+    let signal;
+    try {
+      jslab_web._simulation_result = {};
+      api.publishSimulation = () => true;
+      api.openSimulationAnimation = (_data, ownerSignal) => { signal = ownerSignal; return false; };
+      const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
+      await jslab_web.bridge.openSimulationAnimation({}, frame);
+      if(!signal || signal.aborted) return false;
+      jslab_web.window_manager.close('simulate-window');
+      const closed = signal.aborted;
+      await jslab_web.windows._openSimulateWindow();
+      api.openSimulationAnimation = () => { throw Error('The old frame opened an animation'); };
+      return closed && await jslab_web.bridge.openSimulationAnimation({}, frame) === false;
+    } finally {
+      jslab_web.window_manager.close('simulate-window');
+      api.openSimulationAnimation = open;
+      api.publishSimulation = publish;
+      jslab_web._simulation_result = previous;
+    }
+  });
+  assert.equal(cancelled, true);
 }, { tags: ['gui', 'web', 'simulate'], timeout_ms: 15000 });
 
 tests.add('Web Simulate imports an external block, preserves its labels and saves a portable executable project', async function(assert) {
@@ -1230,24 +1280,53 @@ tests.add('Web Simulate resolves inherited diagrams with the real compiler and k
   assert.equal(result.parameter, true);
 }, { tags: ['gui', 'web', 'simulate'], timeout_ms: 150000 });
 
-tests.add('Bundled 6-DOF animation opens its graphical playback controls', async function(assert) {
+tests.add('Bundled 6-DOF animation opens and closes its graphical playback controls', async function(assert) {
   const previous = await gui_browser.evaluate(() => Array.from(jslab_web.window_manager.windows.keys()));
-  const result = await gui_browser.evaluate(() => jslab_web.sandbox_api.evaluate(
-    'await getExamples(); await run("/workspace/examples/animateSimulateExample.jsl", undefined, false, true); true;'));
-  assert.equal(result.ok, true, JSON.stringify(result));
-  await gui_browser.waitFor(previous => Array.from(jslab_web.window_manager.windows.values()).some(win => {
-    const controls = win.iframe.contentDocument?.querySelector('.ui-animation');
-    return !previous.includes(win.id) && win.title === 'simulate-6dof.jslmo' &&
-      controls?.getBoundingClientRect().height > 0 && controls.querySelector('.ui-animation-slider');
-  }), '6-DOF playback controls are visible', 30000, previous);
-  const animation = await gui_browser.evaluate(previous => Array.from(jslab_web.window_manager.windows.values())
-    .find(win => !previous.includes(win.id) && win.title === 'simulate-6dof.jslmo' &&
-      win.iframe.contentDocument?.querySelector('.ui-animation-slider')).id, previous);
-  await gui_browser.click('.ui-animation-play', '[data-window-id=' + JSON.stringify(animation) + '] iframe');
-  await gui_browser.evaluate(async id => {
-    await jslab_web.sandbox_api.evaluate('await close(' + JSON.stringify(Number(id)) + ');');
-    jslab_web.window_manager.close('simulate-window');
+  const openAnimation = async () => {
+    const result = await gui_browser.evaluate(() => jslab_web.sandbox_api.evaluate(
+      'await getExamples(); await run("/workspace/examples/animateSimulateExample.jsl", undefined, false, true); true;'));
+    assert.equal(result.ok, true, JSON.stringify(result));
+    await gui_browser.waitFor(previous => Array.from(jslab_web.window_manager.windows.values()).some(win => {
+      const controls = win.iframe.contentDocument?.querySelector('.ui-animation');
+      return !previous.includes(win.id) && win.title === 'simulate-6dof.jslmo' &&
+        controls?.getBoundingClientRect().height > 0 && controls.querySelector('.ui-animation-slider');
+    }), '6-DOF playback controls are visible', 30000, previous);
+    return gui_browser.evaluate(previous => Array.from(jslab_web.window_manager.windows.values())
+      .find(win => !previous.includes(win.id) && win.title === 'simulate-6dof.jslmo' &&
+        win.iframe.contentDocument?.querySelector('.ui-animation-slider')).id, previous);
+  };
+  const animation = await openAnimation();
+  const closed = await gui_browser.evaluate(async id => {
+    const windows = jslab_web.window_manager;
+    const figures = jslab_web.ui_sandbox_api.jsl.inter.figures;
+    const figure = Object.values(figures.open_figures).find(item => String(item.wid) === String(id));
+    const controls = figure._animation_controls;
+    const view = figure.dom.defaultView;
+    const snapshot = view.plot.mesh_animation.snapshot;
+    const live_snapshot = snapshot().some(mesh => mesh.x.length > 0);
+    const playing = controls.playing;
+    view.dispatchEvent(new view.Event('resize'));
+    const removed = windows.close(id);
+    const index = controls.index;
+    await new Promise(resolve => setTimeout(resolve, 160));
+    return { playing, removed, live_snapshot, retired_snapshot: snapshot().length === 0, stopped: !controls.playing,
+      noLateFrames: controls.index === index, closedAgain: await figure.close() };
   }, animation);
+  assert.deepEqual(closed, { playing: true, removed: true, live_snapshot: true, retired_snapshot: true,
+    stopped: true, noLateFrames: true, closedAgain: false });
+  previous.push(animation);
+  const reopened = await openAnimation();
+  assert.ok(reopened !== animation);
+  const playing = await gui_browser.evaluate(id => {
+    const { figures } = jslab_web.ui_sandbox_api.jsl.inter;
+    const figure = Object.values(figures.open_figures).find(item => String(item.wid) === String(id));
+    return figure._animation_controls.playing;
+  }, reopened);
+  assert.equal(playing, true);
+  await gui_browser.evaluate(id => {
+    jslab_web.window_manager.close(id);
+    jslab_web.window_manager.close('simulate-window');
+  }, reopened);
 }, { tags: ['gui', 'web', 'simulate'], timeout_ms: 120000 });
 
 tests.add('Web Simulate unload settles pending requests and removes host listeners', async function(assert) {

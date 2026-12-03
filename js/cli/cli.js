@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+
 /**
  * @file JSLAB command-line entry point
  * @author Milos Petrasinovic <mpetrasinovic@pr-dc.com>

@@ -9,6 +9,7 @@
  * Formats errors independently of the currently executing script.
  */
 class PRDC_JSLAB_SOURCE_ERRORS {
+
   /**
    * Initializes the source errors instance.
    * @param {Object} evaluator Evaluator owning generated source records.
@@ -36,6 +37,11 @@ class PRDC_JSLAB_SOURCE_ERRORS {
 
   /**
    * Adds location capture to throws and explicit Promise rejections, preserving their values.
+   * @param {*} ast
+   * @param {*} recast
+   * @param {*} runtime_identifier
+   * @param {*} script
+   * @returns {void}
    */
   instrument(ast, recast, runtime_identifier, script) {
     const b = recast.types.builders;
@@ -101,8 +107,11 @@ class PRDC_JSLAB_SOURCE_ERRORS {
 
   /**
    * Maps a stack frame, preserving original paths and selected-line offsets.
+   * @param {*} frame
+   * @param {Map} [consumers] Consumers used by other frames in the same error report.
+   * @returns {Promise<*>}
    */
-  async mapFrame(frame) {
+  async mapFrame(frame, consumers) {
     const source = this.evaluator.debug_sources.get(frame.path);
     if(!source) {
       try {
@@ -112,7 +121,7 @@ class PRDC_JSLAB_SOURCE_ERRORS {
       }
     }
     try {
-      const position = await this.evaluator.getOriginalPosition(source.map, frame.line, frame.column - 1);
+      const position = await this.evaluator.getOriginalPosition(source.map, frame.line, frame.column - 1, consumers);
       return Object.assign({}, frame, { path: source.path,
         line: position.line || frame.line, column: position.column == null ? frame.column : position.column + 1,
         mapped: position.line != null });
@@ -159,22 +168,29 @@ class PRDC_JSLAB_SOURCE_ERRORS {
     }
     const frames = [];
     const seen = new Set();
-    for(const line of raw_stack.split(/\r?\n/).slice(0, 100)) {
-      const parsed = this.parseFrame(line);
-      if(!parsed) {
-        continue;
+    const consumers = new Map();
+    try {
+      for(const line of raw_stack.split(/\r?\n/).slice(0, 100)) {
+        const parsed = this.parseFrame(line);
+        if(!parsed) {
+          continue;
+        }
+        const mapped = await this.mapFrame(parsed, consumers);
+        if(!mapped.mapped && (/^node:/.test(mapped.path) || /[\\/]js[\\/]sandbox[\\/]/.test(mapped.path) ||
+            /\/js\/(debug-worker|sandbox-frame)\.js$/.test(mapped.path))) {
+          continue;
+        }
+        const key = mapped.path + ':' + mapped.line + ':' + mapped.column + ':' + mapped.function_name;
+        if(seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+        frames.push(mapped);
       }
-      const mapped = await this.mapFrame(parsed);
-      if(!mapped.mapped && (/^node:/.test(mapped.path) || /[\\/]js[\\/]sandbox[\\/]/.test(mapped.path) ||
-          /\/js\/(debug-worker|sandbox-frame)\.js$/.test(mapped.path))) {
-        continue;
+    } finally {
+      for(const consumer of consumers.values()) {
+        try { consumer.destroy(); } catch {}
       }
-      const key = mapped.path + ':' + mapped.line + ':' + mapped.column + ':' + mapped.function_name;
-      if(seen.has(key)) {
-        continue;
-      }
-      seen.add(key);
-      frames.push(mapped);
     }
     // CommonJS syntax errors carry a source header and caret, not a user frame.
     if(name === 'SyntaxError' && !explicit) {

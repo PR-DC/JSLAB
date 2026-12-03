@@ -12,6 +12,7 @@ class PRDC_JSLAB_SANDBOX_TESTS_COLOR_TEST_HELPER {
 
   /**
    * Creates color harness.
+   * @returns {Object}
    */
   static createColorHarness() {
     var jsl = {
@@ -58,10 +59,24 @@ tests.add('color accepts RGB arrays through rgb2hex conversion', function(assert
   assert.equal(harness.color.color([1, 0.5, 0]), '#FF8000');
 }, { tags: ['unit', 'color'] });
 
+tests.add('numeric colors wrap within the configured palette', function(assert) {
+  const { color } = PRDC_JSLAB_SANDBOX_TESTS_COLOR_TEST_HELPER.createColorHarness();
+  color.colororder = ['#112233', '#445566'];
+  assert.equal(color.color(2), '#112233');
+  assert.equal(color.color(3), '#445566');
+}, { tags: ['unit', 'color'] });
+
 tests.add('rgb2hex clamps values and supports 0..1 channel range', function(assert) {
   var harness = PRDC_JSLAB_SANDBOX_TESTS_COLOR_TEST_HELPER.createColorHarness();
   assert.equal(harness.color.rgb2hex(0, 0.5, 1), '#0080FF');
   assert.equal(harness.color.rgb2hex([300, -10, 127]), '#FF007F');
+}, { tags: ['unit', 'color'] });
+
+tests.add('rgb2hex uses the same scale for every channel of a color', function(assert) {
+  const { color } = PRDC_JSLAB_SANDBOX_TESTS_COLOR_TEST_HELPER.createColorHarness();
+  assert.equal(color.rgb2hex(1, 2, 3), '#010203');
+  assert.equal(color.color([1, 128, 0]), '#018000');
+  assert.equal(color.rgb2hex(1, 0.5, 0), '#FF8000');
 }, { tags: ['unit', 'color'] });
 
 tests.add('rgbToHsl and hslToRgb convert canonical red correctly', function(assert) {

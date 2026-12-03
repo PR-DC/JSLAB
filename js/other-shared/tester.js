@@ -79,6 +79,7 @@ class PRDC_TEST_ASSERT {
   /**
    * Forces test failure.
    * @param {string} [message]
+   * @returns {void}
    */
   static fail(message) {
     throw new Error(message || 'Assertion failed.');
@@ -88,6 +89,7 @@ class PRDC_TEST_ASSERT {
    * Asserts that value is truthy.
    * @param {*} value
    * @param {string} [message]
+   * @returns {boolean}
    */
   static ok(value, message) {
     if(!value) {
@@ -101,6 +103,7 @@ class PRDC_TEST_ASSERT {
    * @param {*} actual
    * @param {*} expected
    * @param {string} [message]
+   * @returns {boolean}
    */
   static equal(actual, expected, message) {
     if(actual !== expected) {
@@ -117,6 +120,7 @@ class PRDC_TEST_ASSERT {
    * @param {*} actual
    * @param {*} expected
    * @param {string} [message]
+   * @returns {boolean}
    */
   static notEqual(actual, expected, message) {
     if(actual === expected) {
@@ -130,6 +134,7 @@ class PRDC_TEST_ASSERT {
    * @param {*} actual
    * @param {*} expected
    * @param {string} [message]
+   * @returns {boolean}
    */
   static deepEqual(actual, expected, message) {
     if(!this._deepEqual(actual, expected, new WeakMap())) {
@@ -148,6 +153,7 @@ class PRDC_TEST_ASSERT {
    * @param {number} expected
    * @param {number} [epsilon=1e-9]
    * @param {string} [message]
+   * @returns {boolean}
    */
   static approx(actual, expected, epsilon = 1e-9, message) {
     if(typeof actual !== 'number' || typeof expected !== 'number') {
@@ -171,6 +177,7 @@ class PRDC_TEST_ASSERT {
    * @param {Function} fn
    * @param {(RegExp|string|Function)} [matcher]
    * @param {string} [message]
+   * @returns {(boolean|void)}
    */
   static throws(fn, matcher, message) {
     if(typeof fn !== 'function') {
@@ -192,6 +199,7 @@ class PRDC_TEST_ASSERT {
    * @param {(Promise|Function)} input
    * @param {(RegExp|string|Function)} [matcher]
    * @param {string} [message]
+   * @returns {Promise<(boolean|void)>}
    */
   static async rejects(input, matcher, message) {
     var promise = input;
@@ -205,11 +213,12 @@ class PRDC_TEST_ASSERT {
         this.fail(message || ('Thrown error did not match matcher: ' + this._formatError(err)));
       }
     }
-    if(!promise || typeof promise.then !== 'function') {
+    const then = promise?.then;
+    if(typeof then !== 'function') {
       this.fail(message || 'rejects() expects a Promise or function returning a Promise.');
     }
     try {
-      await promise;
+      await { then: (resolve, reject) => Reflect.apply(then, promise, [resolve, reject]) };
     } catch(err) {
       if(this._errorMatches(err, matcher)) {
         return true;
@@ -222,6 +231,7 @@ class PRDC_TEST_ASSERT {
   /**
    * Skips the current test.
    * @param {string} [message]
+   * @returns {void}
    */
   static skip(message) {
     throw new PRDC_JSLAB_TEST_SKIP(message || 'Skipped.');
@@ -259,7 +269,7 @@ class PRDC_TEST_ASSERT {
   }
 
   /**
-   * Checks whether error matches matcher.
+   * Matches errors by constructor, predicate, regular expression, or message text.
    * @param {*} err
    * @param {(RegExp|string|Function)} matcher
    * @returns {boolean}
@@ -269,6 +279,9 @@ class PRDC_TEST_ASSERT {
       return true;
     }
     if(typeof matcher === 'function') {
+      if(matcher === Error || Object.prototype.isPrototypeOf.call(Error.prototype, matcher.prototype)) {
+        return err instanceof matcher;
+      }
       return !!matcher(err);
     }
     var message = err && err.message ? err.message : String(err);
@@ -410,6 +423,10 @@ class PRDC_JSLAB_TESTER {
    * @param {Object} [options={}] Tester options.
    */
   constructor(folder, options = {}) {
+    const runtime = globalThis.jsl;
+    this._Promise = runtime?._Promise || Promise;
+    this._setTimeout = runtime?._setTimeout || setTimeout.bind(globalThis);
+    this._clearTimeout = runtime?._clearTimeout || clearTimeout.bind(globalThis);
     this.app_path = PRDC_JSLAB_SHARED_TESTER_HELPER.resolveAppPath();
     this._provided_options = Object.assign({}, options);
     this.folder = String(folder || '');
@@ -463,6 +480,7 @@ class PRDC_JSLAB_TESTER {
 
   /**
    * Applies tester options from process arguments.
+   * @returns {void}
    */
   _applyProcessArgs() {
     if(typeof process_arguments === 'undefined' || !Array.isArray(process_arguments)) {
@@ -533,6 +551,7 @@ class PRDC_JSLAB_TESTER {
 
   /**
    * Normalizes option types.
+   * @returns {void}
    */
   _normalizeOptions() {
     var normalize_tag_list = function(value) {
@@ -598,6 +617,7 @@ class PRDC_JSLAB_TESTER {
 
   /**
    * Collects test module files.
+   * @returns {void}
    */
   _collectModules() {
     try {
@@ -637,6 +657,7 @@ class PRDC_JSLAB_TESTER {
 
   /**
    * Loads tests from discovered modules.
+   * @returns {void}
    */
   _collectTests() {
     this.total_tests = 0;
@@ -761,9 +782,9 @@ class PRDC_JSLAB_TESTER {
     if(!isFinite(timeout_ms) || timeout_ms <= 0) {
       return promise;
     }
-    return new Promise((resolve, reject) => {
+    return new this._Promise((resolve, reject) => {
       var done = false;
-      var timer = setTimeout(function() {
+      var timer = this._setTimeout(function() {
         if(done) {
           return;
         }
@@ -771,19 +792,19 @@ class PRDC_JSLAB_TESTER {
         reject(new Error('Timeout after ' + timeout_ms + ' ms.'));
       }, timeout_ms);
 
-      promise.then(function(value) {
+      this._Promise.resolve(promise).then(value => {
         if(done) {
           return;
         }
         done = true;
-        clearTimeout(timer);
+        this._clearTimeout(timer);
         resolve(value);
-      }).catch(function(err) {
+      }, err => {
         if(done) {
           return;
         }
         done = true;
-        clearTimeout(timer);
+        this._clearTimeout(timer);
         reject(err);
       });
     });
@@ -806,7 +827,7 @@ class PRDC_JSLAB_TESTER {
 
     try {
       var result = await this._awaitWithTimeout(
-        Promise.resolve().then(() => {
+        this._Promise.resolve().then(() => {
           return test.run(PRDC_TEST_ASSERT);
         }),
         timeout_ms
@@ -1129,6 +1150,7 @@ class PRDC_JSLAB_TESTS {
   /**
    * Prepares writable application data for isolated native unit tests.
    * @param {string} [name='main'] Fixture namespace.
+   * @returns {void}
    */
   static ensureWritableAppData(name = 'main') {
     let appdata = process.env.APPDATA || '';
@@ -1154,6 +1176,7 @@ class PRDC_JSLAB_TESTS {
    * @param {Object} assert Assertion service.
    * @param {Array<Array<string>>} entries Module and export pairs.
    * @param {Function} load Caller-relative module loader.
+   * @returns {void}
    */
   static assertModuleExports(assert, entries, load) {
     for(const [module_path, export_name] of entries) {
@@ -1190,6 +1213,7 @@ class PRDC_JSLAB_TESTS {
    * @param {Object} assert Assertion service.
    * @param {Object} strings Translation catalog.
    * @param {Array<string>} ids Catalog identifiers.
+   * @returns {void}
    */
   static assertTranslations(assert, strings, ids) {
     for(const id of ids) {

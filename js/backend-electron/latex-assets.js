@@ -15,8 +15,10 @@ const { folder } = require('../../config/texlive.json');
  * Exposes only the bundled TeX Live directory through a local URL scheme.
  */
 class PRDC_JSLAB_ELECTRON_LATEX_ASSETS {
+
   /**
    * Registers the scheme before Electron creates any renderer.
+   * @returns {void}
    */
   static register() {
     protocol.registerSchemesAsPrivileged([{ scheme: 'jslab-tex', privileges: {

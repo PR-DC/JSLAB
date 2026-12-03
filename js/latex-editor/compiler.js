@@ -29,9 +29,20 @@ class PRDC_JSLAB_LATEX_EDITOR_COMPILER {
     });
     let use_wasm = browser;
     let wasm_preview = false;
+    let disposed = false;
+    const dispose = () => {
+      if(disposed) return;
+      disposed = true;
+      try {
+        if(!compiler.cancel()) compiler.stopWorker();
+      } finally {
+        host.dispose?.();
+      }
+    };
     return {
       onOpen: listener => host.onOpen(listener),
       onClose: listener => host.onClose(listener),
+      dispose,
       async request(action, ...args) {
         switch(action) {
           case 'detect':
@@ -44,14 +55,16 @@ class PRDC_JSLAB_LATEX_EDITOR_COMPILER {
             return selected;
           }
           case 'compile': {
+            if(disposed) return { cancelled: true };
             const result = use_wasm ? await compiler.compile(...args) : await host.request(action, ...args);
+            if(disposed) return { cancelled: true };
             if(result?.ok) wasm_preview = use_wasm;
             return result;
           }
           case 'cancel': return compiler.cancel() || host.request(action, ...args);
           case 'forward': if(wasm_preview) return compiler.forward(...args); break;
           case 'reverse': if(wasm_preview) return compiler.reverse(...args); break;
-          case 'close': compiler.cancel(); compiler.stopWorker(); break;
+          case 'close': dispose(); break;
         }
         return host.request(action, ...args);
       }
@@ -64,6 +77,7 @@ class PRDC_JSLAB_LATEX_EDITOR_COMPILER {
  * Accepts compiler output only for the current project and snapshot.
  */
 class PRDC_JSLAB_LATEX_EDITOR_BUILD {
+
   /**
    * Creates a tracker for a single editor window.
    * @param {Function} generateToken Creates an opaque build token.
@@ -74,6 +88,7 @@ class PRDC_JSLAB_LATEX_EDITOR_BUILD {
 
   /**
    * Invalidates any outstanding snapshot when the editor switches projects.
+   * @returns {void}
    */
   clear() {
     this.current = null;

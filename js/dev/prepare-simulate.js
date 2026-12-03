@@ -15,6 +15,7 @@ class PRDC_JSLAB_PREPARE_SIMULATE {
   /**
    * Excludes inactive solver versions without modifying installed libraries.
    * @param {Object} context Electron Builder packaging context.
+   * @returns {void}
    */
   static beforePack(context) {
     const root = context.packager.info.appDir;

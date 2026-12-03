@@ -42,16 +42,31 @@ class PRDC_JSLAB_LATEX_COMPILER {
    * Compiles one workspace document using WebAssembly and releases the worker.
    * @param {string} file Project-relative TeX source.
    * @param {Object} host Worker factory and project I/O callbacks.
+   * @param {AbortSignal} [signal] Cancels the worker and discards unfinished output.
    * @returns {Promise<Object>} Build status, log and PDF path on success.
    */
-  static async compileWasmFile(file, host) {
+  static async compileWasmFile(file, host, signal) {
     const compiler = new PRDC_JSLAB_LATEX_WASM_COMPILER(host);
+    const cancelled = { ok: false, cancelled: true, missing: [], log: '' };
+    let stop_error;
+    const stop = () => {
+      try {
+        compiler.cancel();
+      } catch(error) {
+        stop_error = error;
+      }
+    };
+    if(signal?.aborted) return cancelled;
+    signal?.addEventListener('abort', stop, { once: true });
     try {
       const result = await compiler.compile(file, { engine: 'pdflatex' });
+      if(stop_error) throw stop_error;
+      if(result?.cancelled) return cancelled;
       const log = result?.log || result?.output || '';
       if(result?.ok && result.pdf) return { ok: true, pdf: result.pdf, missing: [], log };
       return { ok: false, missing: [], log };
     } finally {
+      signal?.removeEventListener('abort', stop);
       compiler.stopWorker();
     }
   }

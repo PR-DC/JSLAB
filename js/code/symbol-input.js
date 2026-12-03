@@ -77,6 +77,7 @@ class PRDC_JSLAB_CODE_SYMBOL_INPUT {
 
   /**
    * Render all symbol groups and keys.
+   * @returns {void}
    */
   render() {
     this.container.innerHTML = '';
@@ -117,6 +118,7 @@ class PRDC_JSLAB_CODE_SYMBOL_INPUT {
 
   /**
    * Bind keyboard click handlers.
+   * @returns {void}
    */
   bindEvents() {
     var obj = this;

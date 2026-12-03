@@ -12,6 +12,8 @@ class PRDC_JSLAB_SHARED_DEBUGGER_COMMANDS_HELPER {
 
   /**
    * Parses debugger commands without evaluating user expressions in the UI.
+   * @param {string} text
+   * @returns {(null|Object)}
    */
   static parseDebuggerCommand(text) {
     const source = String(text).trim().replace(/;\s*$/, '');
@@ -86,6 +88,9 @@ class PRDC_JSLAB_SHARED_DEBUGGER_COMMANDS_HELPER {
 
   /**
    * Dispatches common console syntax through the selected host debugger adapter.
+   * @param {*} command
+   * @param {*} adapter
+   * @returns {Promise<Object>}
    */
   static async executeDebuggerCommand(command, adapter) {
     const parsed = typeof command === 'string' ? PRDC_JSLAB_SHARED_DEBUGGER_COMMANDS_HELPER.parseDebuggerCommand(command) : command;

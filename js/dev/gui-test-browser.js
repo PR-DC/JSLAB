@@ -124,6 +124,7 @@ const { PRDC_JSLAB_DEV_WEB_SERVER } = require('./web-server');
  * Minimal CDP client using Node's standard WebSocket implementation.
  */
 class PRDC_JSLAB_GUI_TEST_BROWSER {
+
   /**
    * Initializes the gui browser instance.
    */
@@ -138,6 +139,7 @@ class PRDC_JSLAB_GUI_TEST_BROWSER {
   /**
    * Connects.
    * @param {string} url Url.
+   * @returns {Promise<void>}
    */
   async connect(url) {
     this.socket = new WebSocket(url);
@@ -181,8 +183,10 @@ class PRDC_JSLAB_GUI_TEST_BROWSER {
    * @param {string} method Protocol method.
    * @param {Object} [params] Protocol arguments.
    * @param {number} [timeout_ms=10000] Response deadline in milliseconds.
+   * @param {string} [session_id] Attached target session, if the command targets a child.
+   * @returns {Promise}
    */
-  send(method, params = {}, timeout_ms = 10000) {
+  send(method, params = {}, timeout_ms = 10000, session_id) {
     var id = ++this.sequence;
     return new Promise((resolve, reject) => {
       var timer = setTimeout(() => {
@@ -190,7 +194,7 @@ class PRDC_JSLAB_GUI_TEST_BROWSER {
         reject(new Error('CDP timeout: ' + method + ' events=' + JSON.stringify(this.events.slice(-30).map(event => event.method))));
       }, timeout_ms);
       this.pending.set(id, { resolve, reject, timer });
-      this.socket.send(JSON.stringify({ id, method, params }));
+      this.socket.send(JSON.stringify({ id, method, params, sessionId: session_id }));
     });
   }
 
@@ -198,6 +202,7 @@ class PRDC_JSLAB_GUI_TEST_BROWSER {
    * Evaluates.
    * @param {*} fun Fun.
    * @param {*} args Args.
+   * @returns {Promise<*>}
    */
   async evaluate(fun, ...args) {
     var expression = fun;
@@ -221,6 +226,7 @@ class PRDC_JSLAB_GUI_TEST_BROWSER {
    * @param {*} [description] Description.
    * @param {number} [timeout] Timeout.
    * @param {...*} args Arguments passed to the condition.
+   * @returns {Promise<void>}
    */
   async waitFor(fun, description = 'browser condition', timeout = 20000, ...args) {
     var deadline = Date.now() + timeout;
@@ -237,6 +243,7 @@ class PRDC_JSLAB_GUI_TEST_BROWSER {
    * Resizes the real GUI window and waits for its content viewport.
    * @param {number} width Content width.
    * @param {number} height Content height.
+   * @returns {Promise<void>}
    */
   async resizeViewport(width, height) {
     this.viewport_resized = true;
@@ -245,6 +252,7 @@ class PRDC_JSLAB_GUI_TEST_BROWSER {
 
   /**
    * Restores the real window geometry after a resize scenario.
+   * @returns {Promise<void>}
    */
   async restoreViewport() {
     if(!this.viewport_resized) return;
@@ -254,6 +262,8 @@ class PRDC_JSLAB_GUI_TEST_BROWSER {
 
   /**
    * Waits for the renderer to report the native window's content bounds.
+   * @param {*} size
+   * @returns {Promise<void>}
    */
   async _setViewport(size) {
     const viewport = await this.evaluate(size => {
@@ -267,6 +277,7 @@ class PRDC_JSLAB_GUI_TEST_BROWSER {
   /**
    * Navigates to a page.
    * @param {string} url Destination URL.
+   * @returns {Promise<void>}
    */
   async navigate(url) {
     await this.send('Page.navigate', { url });
@@ -276,6 +287,7 @@ class PRDC_JSLAB_GUI_TEST_BROWSER {
    * Clicks a control using the browser's mouse input.
    * @param {string} selector Control selector.
    * @param {string} [frame_selector] Same-origin iframe containing the control.
+   * @returns {Promise<void>}
    */
   async click(selector, frame_selector = null) {
     var rect = await this.evaluate((selector, frame_selector) => {
@@ -303,6 +315,7 @@ class PRDC_JSLAB_GUI_TEST_BROWSER {
 
   /**
    * Handles install coverage.
+   * @returns {Promise<void>}
    */
   async installCoverage() {
     await this.send('Page.addScriptToEvaluateOnNewDocument', { source: `
@@ -315,6 +328,7 @@ class PRDC_JSLAB_GUI_TEST_BROWSER {
 
   /**
    * Collects Command Window errors at emission time, including across page reloads.
+   * @returns {Promise<void>}
    */
   async watchCommandWindowErrors() {
     const install = function() {
@@ -351,6 +365,7 @@ class PRDC_JSLAB_GUI_TEST_BROWSER {
 
   /**
    * Closes.
+   * @returns {Promise<void>}
    */
   async close() {
     if(this.socket) {

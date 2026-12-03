@@ -12,6 +12,7 @@ const path = require('path');
  * Shares file discovery, argument parsing and report ordering between source audits.
  */
 class PRDC_JSLAB_SOURCE_ANALYSIS {
+
   /**
    * Collects JavaScript sources recursively.
    * @param {string} rootDir Source root.
@@ -74,6 +75,7 @@ class PRDC_JSLAB_SOURCE_ANALYSIS {
         return String(a[keyName]).localeCompare(String(b[keyName]));
       });
   }
+
   /**
    * Runs a source audit and orders findings by location and diagnostic name.
    * @param {Object} opts Audit options.
@@ -104,6 +106,7 @@ class PRDC_JSLAB_SOURCE_ANALYSIS {
    * Writes an optional JSON source audit report.
    * @param {string} report_file Destination filename.
    * @param {Object} report Audit results.
+   * @returns {void}
    */
   static writeReportFile(report_file, report) {
     if(typeof report_file !== 'string' || !report_file.length) {

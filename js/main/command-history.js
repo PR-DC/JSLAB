@@ -60,6 +60,7 @@ class PRDC_JSLAB_COMMAND_HISTORY {
 
   /**
    * Renders the entire history efficiently using DocumentFragment.
+   * @returns {void}
    */
   renderHistory() {
     this.history_cont.innerHTML = '';
@@ -81,6 +82,7 @@ class PRDC_JSLAB_COMMAND_HISTORY {
   /**
    * Adds a command to the history, updating the UI and internal storage accordingly.
    * @param {string} cmd The command to be added to the history.
+   * @returns {void}
    */
   updateHistory(cmd) {
     if(this.full_history.length >= this.N_history_max) {
@@ -106,6 +108,7 @@ class PRDC_JSLAB_COMMAND_HISTORY {
 
   /**
    * Scrolls the history container to the bottom.
+   * @returns {void}
    */
   scrollToBottom() {
     this.history_cont.scrollTop = this.history_cont.scrollHeight;
@@ -114,6 +117,7 @@ class PRDC_JSLAB_COMMAND_HISTORY {
   /**
    * Selects a command from the history, placing it in the command input for potential modification and re-execution.
    * @param {string} cmd The command to select.
+   * @returns {void}
    */
   selectCommand(cmd) {
     const code_input = this.win.command_window.code_input;
@@ -125,6 +129,7 @@ class PRDC_JSLAB_COMMAND_HISTORY {
   /**
    * Evaluates a selected command from the history, directly executing it without modification.
    * @param {string} cmd The command to evaluate.
+   * @returns {void}
    */
   evalSelectedCommand(cmd) {
     this.win.eval.evalCommand(cmd);
@@ -132,6 +137,7 @@ class PRDC_JSLAB_COMMAND_HISTORY {
 
   /**
    * Clears the command history.
+   * @returns {void}
    */
   clearHistory() {
     this.full_history = [];
@@ -142,6 +148,7 @@ class PRDC_JSLAB_COMMAND_HISTORY {
 
   /**
    * Saves the current history to storage asynchronously.
+   * @returns {void}
    */
   saveHistory() {
     const { store } = this.win.platform;
@@ -151,6 +158,7 @@ class PRDC_JSLAB_COMMAND_HISTORY {
   /**
    * Sets the maximum number of commands to retain in the history.
    * @param {number} N - The desired maximum number of history entries
+   * @returns {void}
    */
   setMaxSize(N) {
     const { store } = this.win.platform;

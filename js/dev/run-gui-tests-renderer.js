@@ -9,9 +9,11 @@
  * Class for dev run gui tests renderer.
  */
 class PRDC_JSLAB_DEV_RUN_GUI_TESTS_RENDERER {
+
   /**
    * Runs.
    * @param {*} args Args.
+   * @returns {Promise<void>}
    */
   static async run(args) {
     var output = [];
@@ -30,13 +32,16 @@ class PRDC_JSLAB_DEV_RUN_GUI_TESTS_RENDERER {
       require('./gui-test-coverage').inventoryDesktop();
       const { PRDC_JSLAB_TESTER } = require('../other-shared/tester');
       // Select GUI modules before requiring them; ordinary unit modules may initialize native services.
+
       /**
        * Class for gui tester.
        */
       class PRDC_JSLAB_GUI_TESTER extends PRDC_JSLAB_TESTER {
+
       /**
        * Handles scan for test modules.
        * @param {*} folder Folder.
+       * @returns {*}
        */
         _scanForTestModules(folder) {
           return super._scanForTestModules(folder).filter(filename => require('path').basename(filename).startsWith('gui-'));

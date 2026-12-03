@@ -6,6 +6,7 @@
  */
 
 const { PRDC_JSLAB_ENV } = require('../sandbox/jslab-env-web');
+const { PRDC_JSLAB_EXECUTION } = require('../sandbox/jslab-execution');
 
 const { PRDC_JSLAB_LANGUAGE } = require('../other-shared/language');
 
@@ -16,6 +17,9 @@ class PRDC_JSLAB_WEB_INIT_WORKER {
 
   /**
    * Starts the ordinary scientific runtime with an in-memory file snapshot.
+   * @param {*} buffer
+   * @param {Object} [options] Options for the operation.
+   * @returns {Promise<void>}
    */
   static async initialize(buffer, options = {}) {
     if(options.remote_ui) {
@@ -68,16 +72,30 @@ class PRDC_JSLAB_WEB_INIT_WORKER {
     globalThis.Worker = ChildWorker;
     jsl = new PRDC_JSLAB_LIB('', false, PRDC_JSLAB_ENV);
     jsl.inter.execution._send = send;
+    if(options.child_source === undefined) {
+      jsl.inter.execution.onWorkspaceClear = () => send({ type: 'workspace-cleared' });
+      jsl.onStatsUpdated = stats => send({ type: 'workspace-stats', stats });
+      jsl.onStatsChange();
+    }
     if(remote) {
       jsl.inter.execution.remote_ui = remote;
       remote.guard = callback => jsl.inter.execution.wrap(callback);
+      remote.getCallbackGeneration = () => jsl.inter.execution.generation;
+      remote.createCallbackPromiseObserver = () => PRDC_JSLAB_EXECUTION.createCallbackPromiseObserver(jsl);
+      remote.onCallbackActivity = () => {
+        if(jsl.ready && !jsl.no_stats) jsl._scheduleActivityWorkspaceRefresh();
+      };
+      remote.onCallbackError = error => jsl.inter.eval.reportAsyncError(error);
+      remote.onInterrupt = () => jsl.inter.execution.cancel(jsl.inter.execution.current?.id || null);
     }
     jsl.current_path = '/workspace/';
     jsl.includes_path = '/includes/';
     jsl.saved_paths = ['/workspace/'];
     jsl.emitRuntimeMessage = (message, level) => send({ type: 'runtime-log', message: message, level: level || 'info' });
     jsl.emitUnavailable = message => jsl.emitRuntimeMessage(message, 'warn');
-    jsl.onWorkspaceUpdated = () => send({ type: 'workspace', workspace: jsl.getWorkspace() });
+    jsl.onWorkspaceUpdated = () => jsl._publishWorkspaceSnapshot(jsl.getWorkspace(), workspace => {
+      send({ type: 'workspace', workspace });
+    });
     debugger_runtime = new PRDC_JSLAB_WEB_DEBUGGER_RUNTIME(jsl, buffer);
     jsl.inter.execution.debugger_runtime = debugger_runtime;
     modules = new PRDC_JSLAB_WEB_WORKER_MODULES(jsl, files);
@@ -92,10 +110,7 @@ class PRDC_JSLAB_WEB_INIT_WORKER {
     jsl.inter.execution.beforeComplete = async () => {
       if(remote) {
         for(const figure of Object.values(jsl.inter.figures.open_figures)) {
-          await figure.ready;
-          if(figure.plot) {
-            await figure.plot.ready;
-          }
+          await figure._waitForDrawReady();
         }
       }
       await ui.flush();
@@ -103,20 +118,65 @@ class PRDC_JSLAB_WEB_INIT_WORKER {
     const bridge = globalThis.__JSLAB_WEB_BRIDGE__;
     if(remote) {
       const host = remote.root('bridge');
-      const refreshWorkspaceFiles = async paths => {
+      const refreshWorkspaceFiles = async (paths, signal) => {
         const imported = await ui.request({ kind: 'read-workspace-selection', paths });
-        for(const [path, data] of Object.entries(imported)) files.set(path, data);
-        modules.clear();
+        if(signal?.aborted) return;
+        modules.updateFiles(imported);
       };
-      bridge.showOpenDialog = async options => {
-        const selected = await host.showOpenDialog(options);
-        if(!selected) return false;
+      const withHostSignal = async (start, signal) => {
+        if(signal?.aborted) return false;
+        const controller = signal ? new window.AbortController() : undefined;
+        const abort = () => controller.abort();
+        signal?.addEventListener('abort', abort, { once: true });
+        try {
+          return await start(controller?.signal);
+        } finally {
+          signal?.removeEventListener('abort', abort);
+        }
+      };
+      bridge.showOpenDialog = async (options, signal) => {
+        const selected = await withHostSignal(owner => host.showOpenDialog(options, owner), signal);
+        if(!selected || signal?.aborted) return false;
         const paths = Array.from(selected);
-        await refreshWorkspaceFiles(paths);
-        return paths;
+        await refreshWorkspaceFiles(paths, signal);
+        return signal?.aborted ? false : paths;
       };
-      bridge.prepareExamples = async show => {
-        const folder = await host.prepareExamples(show);
+      bridge.showSaveDialog = (options, signal) =>
+        withHostSignal(owner => host.showSaveDialog(options, owner), signal);
+      bridge.saveLocalFile = (target, data, options, signal) =>
+        withHostSignal(owner => host.saveLocalFile(target, data, options, owner), signal);
+      bridge.svgToPdf = (data, width, height, fonts, signal) =>
+        withHostSignal(owner => host.svgToPdf(data, width, height, fonts, owner), signal);
+      const cachedPath = path => files.has(path) ? path :
+        Array.from(files.keys()).find(name => name.toLowerCase() === path.toLowerCase());
+      bridge.copyWorkspaceFileSync = (source, destination) => {
+        const to = host.copyWorkspaceFileSync(source, destination);
+        if(!to) return false;
+        const from = cachedPath(source);
+        if(from) modules.updateFiles({ [to]: files.get(from) });
+        return true;
+      };
+      bridge.moveWorkspaceFileSync = (source, destination) => {
+        const moved = host.moveWorkspaceFileSync(source, destination);
+        if(!moved) return moved;
+        const from = cachedPath(source);
+        const to = cachedPath(destination) || destination;
+        if(from && from !== to) {
+          files.set(to, files.get(from));
+          files.delete(from);
+          modules.clear();
+        }
+        return moved;
+      };
+      bridge.removeWorkspacePathSync = requested_path => {
+        const removed = host.removeWorkspacePathSync(requested_path);
+        if(!removed) return false;
+        const { path, recursive } = JSON.parse(removed);
+        modules.removeFiles(path, recursive);
+        return true;
+      };
+      bridge.prepareExamples = async () => {
+        const folder = await host.prepareExamples();
         await refreshWorkspaceFiles([folder]);
         return folder;
       };
@@ -146,7 +206,17 @@ class PRDC_JSLAB_WEB_INIT_WORKER {
     }
     if(options.child_source !== undefined) {
       jsl.inter.execution.onAsyncError = details => send({ type: 'target-user-error', details });
-      globalThis.postMessage = (data, transfer) => send({ type: 'target-user-message', data }, transfer || []);
+      globalThis.postMessage = (data, transfer = []) => {
+        if(!Array.isArray(transfer)) transfer = transfer?.transfer || [];
+        send({ type: 'target-user-message', data, transfer }, transfer);
+      };
+      globalThis.close = () => {
+        try {
+          send({ type: 'target-user-close' });
+        } finally {
+          closeWorker();
+        }
+      };
       debugger_runtime.begin(options);
       debugger_runtime.active = true;
       const result = await jsl.inter.eval.evalCodeFromMain(options.child_source, false, options.path || 'child-worker.jsl');
@@ -163,10 +233,6 @@ globalThis.global = globalThis;
 globalThis.__JSLAB_RUNTIME__ = 'web';
 globalThis.process_arguments = [];
 globalThis.process = { argv: [], env: {}, platform: 'browser', cwd: () => '/workspace/' };
-globalThis.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 16);
-globalThis.cancelAnimationFrame = clearTimeout;
-globalThis.requestIdleCallback = callback => setTimeout(() => callback({ timeRemaining: () => 5 }), 1);
-globalThis.cancelIdleCallback = clearTimeout;
 require("../other-shared/init-config");
 const { PRDC_JSLAB_LIB } = require("../sandbox/jslab");
 const { configureWasm } = require("../sandbox/jslab-wasm-loader");
@@ -177,6 +243,7 @@ const { PRDC_JSLAB_REMOTE_UI_CLIENT } = require("./remote-ui");
 const { PRDC_JSLAB_WEB_WORKER_UI } = require("./worker-ui");
 const { PRDC_JSLAB_WEB_WORKER_MODULES } = require("./worker-modules");
 const send = globalThis.postMessage.bind(globalThis);
+const closeWorker = globalThis.close?.bind(globalThis);
 let jsl;
 let debugger_runtime;
 let boot;
@@ -186,6 +253,13 @@ let remote;
 let ChildWorker;
 const files = new Map();
 
+addEventListener('messageerror', () => {
+  try {
+    send({ type: 'transport-error', error: 'Could not deserialize a debugger request in the worker.' });
+  } finally {
+    closeWorker?.();
+  }
+});
 
 addEventListener('message', async event => {
   if(event.__jslab_user_message) {
@@ -197,7 +271,7 @@ addEventListener('message', async event => {
   }
   event.stopImmediatePropagation();
   if(request.type === 'target-user-post') {
-    const forwarded = new MessageEvent('message', { data: request.data });
+    const forwarded = new MessageEvent('message', { data: request.data, ports: event.ports });
     Object.defineProperty(forwarded, '__jslab_user_message', { value: true });
     dispatchEvent(forwarded);
     if(!debugger_runtime?.active) {
@@ -206,10 +280,10 @@ addEventListener('message', async event => {
     return;
   }
   if(request.type === 'target-event') {
-    ChildWorker?.deliver(request);
+    ChildWorker?.deliver(request, event.ports);
     return;
   }
-  if(remote && ['remote-promise', 'remote-callback'].includes(request?.type)) {
+  if(remote && ['remote-promise', 'remote-callback', 'remote-scheduled', 'remote-listener-released'].includes(request?.type)) {
     try {
       remote.message(request);
     } catch(error) {
@@ -226,6 +300,7 @@ addEventListener('message', async event => {
     boot.catch(error => send({ type: 'boot-error', error: String(error.stack || error) }));
     return;
   }
+  let workspace_revision;
   try {
     await boot;
     if(request.type === 'operation') {
@@ -236,6 +311,8 @@ addEventListener('message', async event => {
         } else if(request.method === 'console-properties') {
           result = jsl.inter.format._consoleProperties(
             request.args.object_id, request.args.offset, request.args.limit);
+        } else if(request.method === 'clear-console-objects') {
+          jsl.inter.format._clearConsoleObjects();
         } else if(request.method === 'console-accessor') {
           result = jsl.inter.format._consoleAccessor(
             request.args.object_id, request.args.property);
@@ -246,7 +323,7 @@ addEventListener('message', async event => {
           result =
           jsl.inter.basic._isConsoleExpressionComplete(request.args.code);
         } else if(request.method === 'simulate-resolve') {
-          result = await jsl.inter.env._resolveSimulateValue(request.args.expression);
+          result = await jsl.inter.env._resolveSimulateValue(request.args.expression, request.args.request_id);
         } else if(request.method === 'simulate-result') {
           result = Boolean(jsl.inter.env._publishSimulateResult(request.args.data));
         } else if(request.method === 'language') {
@@ -279,8 +356,9 @@ addEventListener('message', async event => {
         if(debugger_runtime.active) {
           jsl.inter.execution.cancel(jsl.inter.execution.current?.id || null);
         } else {
-          await jsl.inter.execution.interrupt(null);
+          // Cleanup can send browser UI requests, which the stop command would abort.
           debugger_runtime.resetControl();
+          await jsl.inter.execution.interrupt(null);
           send({ type: 'debug-state', state: 'idle' });
         }
       }
@@ -294,15 +372,13 @@ addEventListener('message', async event => {
         jsl.current_path = request.cwd;
       }
       if(Array.isArray(request.saved_paths)) jsl.setSavedPaths(request.saved_paths);
-      for(const [path, text] of Object.entries(request.files || {})) {
-        if(files.get(path) !== text) {
-          modules.clear();
-        }
-        files.set(path, text);
+      if(request.files) {
+        modules.updateFiles(request.files, request.workspace_snapshot === true);
+        workspace_revision = request.workspace_snapshot ? request.workspace_revision : null;
       }
       debugger_runtime.begin({ breakpoints: request.breakpoints, pause_on_exceptions: request.pause_on_exceptions });
       debugger_runtime.active = true;
-      ui.tasks = [];
+      ui.resetTrackedTasks();
       const result = request.run_last ? await jsl.inter.eval.runLast() :
         await jsl.inter.eval.evalCodeFromMain(request.code, request.show_output, request.path || 'jslcmdwindow');
       debugger_runtime.active = false;
@@ -310,17 +386,18 @@ addEventListener('message', async event => {
         Atomics.store(debugger_runtime.control, 0, 0);
         await jsl.inter.execution.interrupt(null);
       }
-      send({ type: 'evaluated', id: request.id, result: {
+      send({ type: 'evaluated', id: request.id, workspace_revision, workspace_current: true, result: {
         success: result.success, interrupted: result.interrupted, error: result.error,
         error_details: result.error_details,
         value: result.value === null || ['undefined', 'number', 'string', 'boolean', 'bigint'].includes(typeof result.value) ? result.value : undefined,
-        preview: debugger_runtime._preview(result.value), workspace: jsl.getWorkspace()
+        preview: debugger_runtime._preview(result.value)
       } });
     }
   } catch(error) {
     if(debugger_runtime) {
       debugger_runtime.active = false;
     }
-    send({ type: 'evaluated', id: request.id, result: { success: false, error: String(error.stack || error) } });
+    send({ type: 'evaluated', id: request.id, workspace_revision,
+      result: { success: false, error: String(error.stack || error) } });
   }
 });

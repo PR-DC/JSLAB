@@ -12,6 +12,19 @@ const { PRDC_JSLAB_TEXT } = require('./text');
  */
 class PRDC_JSLAB_VALUE_SERIALIZER {
 
+  static #map_size = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;
+  static #set_size = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
+  static #typed_array_prototype = Object.getPrototypeOf(Uint8Array.prototype);
+  static #typed_array_tag = Object.getOwnPropertyDescriptor(this.#typed_array_prototype, Symbol.toStringTag).get;
+  static #typed_array_length = Object.getOwnPropertyDescriptor(this.#typed_array_prototype, 'length').get;
+  static #date_iso = Date.prototype.toISOString;
+  static #date_string = Date.prototype.toString;
+  static #regexp_source = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source').get;
+  static #regexp_flags = Object.entries({
+    d: 'hasIndices', g: 'global', i: 'ignoreCase', m: 'multiline',
+    s: 'dotAll', u: 'unicode', v: 'unicodeSets', y: 'sticky'
+  }).map(([flag, property]) => [flag, Object.getOwnPropertyDescriptor(RegExp.prototype, property)?.get]);
+
   /**
    * Escapes serialized text before insertion into HTML.
    */
@@ -19,6 +32,9 @@ class PRDC_JSLAB_VALUE_SERIALIZER {
 
   /**
    * Returns a constructor name from data descriptors without invoking accessors.
+   * @param {*} value
+   * @param {*} fallback
+   * @returns {*}
    */
   static className(value, fallback) {
     try {
@@ -32,20 +48,98 @@ class PRDC_JSLAB_VALUE_SERIALIZER {
   }
 
   /**
+   * Reads a data property through the prototype chain without invoking accessors.
+   * @param {*} value Value being inspected.
+   * @param {string} name Property name.
+   * @returns {*} Data value or undefined for an accessor or missing property.
+   */
+  static dataProperty(value, name) {
+    if(value === null || (typeof value !== 'object' && typeof value !== 'function')) return;
+    try {
+      for(let current = value; current; current = Object.getPrototypeOf(current)) {
+        const descriptor = Object.getOwnPropertyDescriptor(current, name);
+        if(descriptor) return Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
+      }
+    } catch{}
+  }
+
+  /**
+   * Reads the native size of a Map or Set without invoking overrides.
+   * @param {Map|Set} collection Collection to inspect.
+   * @returns {number} Number of entries.
+   */
+  static collectionSize(collection) {
+    const get_size = collection instanceof Map
+      ? PRDC_JSLAB_VALUE_SERIALIZER.#map_size : PRDC_JSLAB_VALUE_SERIALIZER.#set_size;
+    return get_size.call(collection);
+  }
+
+  /**
+   * Detects an indexed typed array using its native brand.
+   * @param {*} value Value to inspect.
+   * @returns {boolean} Whether the value is a typed array.
+   */
+  static isTypedArray(value) {
+    return PRDC_JSLAB_VALUE_SERIALIZER.#typed_array_tag.call(value) !== undefined;
+  }
+
+  /**
+   * Reads a typed array's native length without consulting user-defined properties.
+   * @param {*} value Value to inspect.
+   * @returns {number|undefined} Indexed length, if available.
+   */
+  static typedArrayLength(value) {
+    if(PRDC_JSLAB_VALUE_SERIALIZER.isTypedArray(value)) {
+      return PRDC_JSLAB_VALUE_SERIALIZER.#typed_array_length.call(value);
+    }
+  }
+
+  /**
+   * Formats the native timestamp without calling methods on the inspected object.
+   * @param {Date} value Date to describe.
+   * @returns {string} ISO timestamp or the native invalid-date label.
+   */
+  static dateText(value) {
+    try {
+      return this.#date_iso.call(value);
+    } catch {
+      return this.#date_string.call(value);
+    }
+  }
+
+  /**
+   * Formats the native pattern and flags without reading overridden properties.
+   * @param {RegExp} value Regular expression to describe.
+   * @returns {string} Pattern and flags in standard order.
+   */
+  static regExpText(value) {
+    const source = this.#regexp_source.call(value);
+    let flags = '';
+    for(const [flag, get] of this.#regexp_flags) {
+      if(get?.call(value)) flags += flag;
+    }
+    return '/' + source + '/' + flags;
+  }
+
+  /**
    * Returns a short type label without invoking user accessors.
+   * @param {*} value
+   * @returns {*}
    */
   static typeLabel(value) {
     if(Array.isArray(value)) {
       return 'Array(' + value.length + ')';
     }
     if(ArrayBuffer.isView(value)) {
-      return PRDC_JSLAB_VALUE_SERIALIZER.className(value, 'TypedArray') + '(' + value.length + ')';
+      const length = PRDC_JSLAB_VALUE_SERIALIZER.typedArrayLength(value);
+      if(length === undefined) return PRDC_JSLAB_VALUE_SERIALIZER.className(value, 'DataView');
+      return PRDC_JSLAB_VALUE_SERIALIZER.className(value, 'TypedArray') + '(' + length + ')';
     }
     if(value instanceof Map) {
-      return 'Map(' + value.size + ')';
+      return 'Map(' + PRDC_JSLAB_VALUE_SERIALIZER.collectionSize(value) + ')';
     }
     if(value instanceof Set) {
-      return 'Set(' + value.size + ')';
+      return 'Set(' + PRDC_JSLAB_VALUE_SERIALIZER.collectionSize(value) + ')';
     }
     return PRDC_JSLAB_VALUE_SERIALIZER.className(value, 'Object');
   }
@@ -53,7 +147,7 @@ class PRDC_JSLAB_VALUE_SERIALIZER {
   /**
    * Converts an arbitrary runtime value into a bounded JSON-safe tree.
    * Getters and toJSON hooks are never invoked. Only references in the active
-   * ancestor chain are circular; repeated sibling references are serialized again.
+   * ancestor chain are circular. Repeated references share the display limit.
    * @param {*} value Runtime value.
    * @param {Object} [options={}] Limits and formatting options.
    * @returns {*} JSON-safe value.
@@ -76,6 +170,7 @@ class PRDC_JSLAB_VALUE_SERIALIZER {
       max_string_length = 10000;
     }
     var ancestors = new WeakMap();
+    let remaining_values = 10000;
 
     function primitive(input) {
       if(input === undefined) {
@@ -115,6 +210,10 @@ class PRDC_JSLAB_VALUE_SERIALIZER {
     }
 
     function visit(input, depth, path) {
+      if(depth > 0) {
+        if(!remaining_values) return '[Truncated]';
+        remaining_values--;
+      }
       if(input === null || (typeof input !== 'object' && typeof input !== 'function')) {
         return primitive(input);
       }
@@ -128,31 +227,29 @@ class PRDC_JSLAB_VALUE_SERIALIZER {
         return '[' + PRDC_JSLAB_VALUE_SERIALIZER.typeLabel(input) + ']';
       }
       if(input instanceof Date) {
-        try {
-          return input.toISOString();
-        } catch(err) {
-          return String(input);
-        }
+        return PRDC_JSLAB_VALUE_SERIALIZER.dateText(input);
       }
       if(input instanceof RegExp) {
-        return String(input);
+        return PRDC_JSLAB_VALUE_SERIALIZER.regExpText(input);
       }
-      if(input instanceof Error) {
-        var error_descriptors = Object.getOwnPropertyDescriptors(input);
-        return {
-          name: error_descriptors.name?.value || PRDC_JSLAB_VALUE_SERIALIZER.className(input, 'Error'),
-          message: error_descriptors.message?.value || '',
-          stack: error_descriptors.stack?.value || ''
-        };
-      }
-
       ancestors.set(input, path);
       try {
+        if(input instanceof Error) {
+          const name = Object.getOwnPropertyDescriptor(input, 'name')?.value ||
+            PRDC_JSLAB_VALUE_SERIALIZER.className(input, 'Error');
+          const message = Object.getOwnPropertyDescriptor(input, 'message')?.value || '';
+          const stack = Object.getOwnPropertyDescriptor(input, 'stack')?.value || '';
+          return {
+            name: visit(name, depth + 1, path + '.name'),
+            message: visit(message, depth + 1, path + '.message'),
+            stack: visit(stack, depth + 1, path + '.stack')
+          };
+        }
         if(input instanceof Map) {
           var map_entries = [];
           var map_index = 0;
           for(const [key, entry_value] of Map.prototype.entries.call(input)) {
-            if(map_index >= max_properties) {
+            if(map_index >= max_properties || !remaining_values) {
               break;
             }
             map_entries.push([
@@ -162,61 +259,63 @@ class PRDC_JSLAB_VALUE_SERIALIZER {
             map_index++;
           }
           var map_result = { type: PRDC_JSLAB_VALUE_SERIALIZER.typeLabel(input), entries: map_entries };
-          if(input.size > map_entries.length) {
-            map_result.overflow = input.size - map_entries.length;
-          }
+          const overflow = PRDC_JSLAB_VALUE_SERIALIZER.collectionSize(input) - map_entries.length;
+          if(overflow > 0) map_result.overflow = overflow;
           return map_result;
         }
         if(input instanceof Set) {
           var set_values = [];
           var set_index = 0;
           for(const entry_value of Set.prototype.values.call(input)) {
-            if(set_index >= max_properties) {
+            if(set_index >= max_properties || !remaining_values) {
               break;
             }
             set_values.push(visit(entry_value, depth + 1, path + '.<entry:' + set_index + '>'));
             set_index++;
           }
           var set_result = { type: PRDC_JSLAB_VALUE_SERIALIZER.typeLabel(input), values: set_values };
-          if(input.size > set_values.length) {
-            set_result.overflow = input.size - set_values.length;
-          }
+          const overflow = PRDC_JSLAB_VALUE_SERIALIZER.collectionSize(input) - set_values.length;
+          if(overflow > 0) set_result.overflow = overflow;
           return set_result;
         }
-        if(Array.isArray(input) || ArrayBuffer.isView(input)) {
-          var length = Math.min(input.length, max_array_length);
+        const array = Array.isArray(input);
+        if(array || ArrayBuffer.isView(input)) {
+          const total = array ? input.length : PRDC_JSLAB_VALUE_SERIALIZER.typedArrayLength(input) ?? 0;
+          var length = Math.min(total, max_array_length);
           var array_result = [];
-          for(var index = 0; index < length; index++) {
+          for(var index = 0; index < length && remaining_values; index++) {
             var indexed = Object.getOwnPropertyDescriptor(input, String(index));
-            array_result.push(indexed && 'value' in indexed ?
-              visit(indexed.value, depth + 1, path + '[' + index + ']') : '[empty]');
+            if(indexed && 'value' in indexed) {
+              array_result.push(visit(indexed.value, depth + 1, path + '[' + index + ']'));
+            } else {
+              remaining_values--;
+              array_result.push('[empty]');
+            }
           }
-          if(input.length > length) {
-            array_result.push('… ' + (input.length - length) + ' more items');
+          if(total > array_result.length) {
+            array_result.push('… ' + (total - array_result.length) + ' more items');
           }
           return array_result;
         }
 
-        var descriptors = Object.getOwnPropertyDescriptors(input);
-        var keys = Reflect.ownKeys(descriptors);
+        var keys = Reflect.ownKeys(input);
         var result = Object.create(null);
         var shown = Math.min(keys.length, max_properties);
-        for(var key_index = 0; key_index < shown; key_index++) {
+        for(var key_index = 0; key_index < shown && remaining_values; key_index++) {
           var key = keys[key_index];
           var name = typeof key === 'symbol' ? '[' + String(key) + ']' : String(key);
-          var descriptor = descriptors[key];
+          var descriptor = Object.getOwnPropertyDescriptor(input, key);
+          if(!descriptor) continue;
           if('value' in descriptor) {
             result[name] = visit(descriptor.value, depth + 1, path + '.' + name);
-          } else if(descriptor.get && descriptor.set) {
-            result[name] = '[Getter/Setter]';
-          } else if(descriptor.get) {
-            result[name] = '[Getter]';
           } else {
-            result[name] = '[Setter]';
+            remaining_values--;
+            if(descriptor.get && descriptor.set) result[name] = '[Getter/Setter]';
+            else result[name] = descriptor.get ? '[Getter]' : '[Setter]';
           }
         }
-        if(keys.length > shown) {
-          result['…'] = keys.length - shown + ' more properties';
+        if(keys.length > key_index) {
+          result['…'] = keys.length - key_index + ' more properties';
         }
         return result;
       } catch(err) {

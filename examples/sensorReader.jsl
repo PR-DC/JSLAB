@@ -60,10 +60,7 @@ var header = ' PR-DC Log File\n Instrument: '  + I_ID +
 LOGGER.begin(temp_dir, N_data, N_buf, header);
 
 // Open serial port
-function serialErrorCallback(e) {
-  error(e);
-}
-COM.begin(I_port, I_baudrate, serialErrorCallback);
+COM.begin(I_port, I_baudrate, e => error(e));
 
 // Run test
 var stop = false;

@@ -17,6 +17,7 @@ class PRDC_JSLAB_SIMULATE_RUNTIME_TEST {
 
   /**
    * Validates test options and starts the owned test process or renderer.
+   * @returns {void}
    */
   run() {
     var obj = this;
@@ -112,6 +113,7 @@ class PRDC_JSLAB_SIMULATE_RUNTIME_TEST {
 
   /**
    * Stops only the process tree created for this test run.
+   * @returns {void}
    */
   _terminate() {
     var obj = this;
@@ -201,6 +203,7 @@ class PRDC_JSLAB_SIMULATE_RUNTIME_TEST_HOST {
 
   /**
    * Validates test options and starts the owned test process or renderer.
+   * @returns {void}
    */
   run() {
     var obj = this;
@@ -262,6 +265,8 @@ class PRDC_JSLAB_SIMULATE_RUNTIME_TEST_HOST {
 
   /**
    * Asks the launcher to terminate this host and its complete live process tree.
+   * @param {*} code
+   * @returns {void}
    */
   _finish(code) {
     var obj = this;

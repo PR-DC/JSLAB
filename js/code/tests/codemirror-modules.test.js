@@ -14,6 +14,7 @@ class PRDC_JSLAB_CODE_TESTS_CODEMIRROR_MODULES_TEST_HELPER {
    * Runs code mirror module.
    * @param {*} file_name File name.
    * @param {Object} options Options.
+   * @returns {Object}
    */
   static runCodeMirrorModule(file_name, options) {
     options = options || {};
@@ -93,7 +94,7 @@ class PRDC_JSLAB_CODE_TESTS_CODEMIRROR_MODULES_TEST_HELPER {
 
 const fs = require('fs');
 const path = require('path');
-const vm = require('vm');
+const vm = require('node:vm');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 var tests = new PRDC_JSLAB_TESTS();
 

@@ -69,6 +69,7 @@ class PRDC_JSLAB_PLOT_MESH_ANIMATION {
   /**
    * Changes shader matrices and requests an existing-scene redraw.
    * @param {Float32Array[]} matrices Native transforms in mesh order.
+   * @returns {void}
    */
   update(matrices) {
     if(matrices.length != this.entries.length) {
@@ -92,6 +93,7 @@ class PRDC_JSLAB_PLOT_MESH_ANIMATION {
 
   /**
    * Releases renderer hooks before replacing the plot.
+   * @returns {void}
    */
   dispose() {
     this.entries.forEach(entry => Object.assign(entry.mesh, entry.methods));

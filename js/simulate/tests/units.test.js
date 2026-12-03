@@ -4,7 +4,7 @@
  * PR-DC, Republic of Serbia
  * info@pr-dc.com
  */
-const vm = require('vm');
+const vm = require('node:vm');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 const { PRDC_JSLAB_LIB_ARRAY } = require('../../sandbox/array');
 const { unitOptions, convertUnitExpression } = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();

@@ -26,6 +26,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_GLOBALS_HELPER {
   /**
    * Parses args.
    * @param {*} argv Argv.
+   * @returns {*}
    */
   static parseArgs(argv) {
     const opts = {
@@ -83,6 +84,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_GLOBALS_HELPER {
 
   /**
    * Prints help.
+   * @returns {void}
    */
   static printHelp() {
     console.log("Sandbox bare-global checker");
@@ -102,6 +104,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_GLOBALS_HELPER {
   /**
    * Classifies usage.
    * @param {*} pathRef Path ref.
+   * @returns {string}
    */
   static classifyUsage(pathRef) {
     const parent = pathRef.parentPath;
@@ -132,6 +135,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_GLOBALS_HELPER {
    * Parses file code.
    * @param {*} filePath File path.
    * @param {string} code Code.
+   * @returns {*}
    */
   static parseFileCode(filePath, code) {
     return parser.parse(code, {
@@ -159,6 +163,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_GLOBALS_HELPER {
    * Handles analyze file.
    * @param {*} filePath File path.
    * @param {*} opts Opts.
+   * @returns {Object}
    */
   static analyzeFile(filePath, opts) {
     const code = fs.readFileSync(filePath, "utf8");
@@ -230,6 +235,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_GLOBALS_HELPER {
   /**
    * Normalizes path.
    * @param {*} filePath File path.
+   * @returns {*}
    */
   static normalizePath(filePath) {
     return filePath.split(path.sep).join("/");
@@ -238,6 +244,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_GLOBALS_HELPER {
   /**
    * Handles summarize.
    * @param {*} allFindings All findings.
+   * @returns {Object}
    */
   static summarize(allFindings) {
     const byName = new Map();
@@ -259,6 +266,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_GLOBALS_HELPER {
    * Prints text report.
    * @param {*} report Report.
    * @param {*} opts Opts.
+   * @returns {void}
    */
   static printTextReport(report, opts) {
     const {
@@ -315,6 +323,7 @@ class PRDC_JSLAB_DEV_CHECK_SANDBOX_GLOBALS_HELPER {
 
   /**
    * Runs the module entry point.
+   * @returns {void}
    */
   static main() {
     const opts = PRDC_JSLAB_DEV_CHECK_SANDBOX_GLOBALS_HELPER.parseArgs(process.argv.slice(2));

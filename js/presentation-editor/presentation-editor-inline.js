@@ -21,6 +21,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER {
 
   /**
    * Returns bridge.
+   * @returns {*}
    */
   static getBridge() {
     return this.platform.bridge;
@@ -30,6 +31,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER {
    * Returns the translation for the requested identifier.
    * @param {*} id Id.
    * @param {*} fallback Fallback.
+   * @returns {*}
    */
   static currentString(id, fallback) {
     var bridge = PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER.getBridge();
@@ -45,6 +47,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER {
   /**
    * Normalizes path.
    * @param {*} file_path File path.
+   * @returns {*}
    */
   static normalizePath(file_path) {
     return this.platform.normalizePresentationPath(file_path);
@@ -53,6 +56,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER {
   /**
    * Returns base name.
    * @param {*} file_path File path.
+   * @returns {*}
    */
   static getBaseName(file_path) {
     return this.platform.path.basename(this.normalizePath(file_path));
@@ -61,6 +65,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER {
   /**
    * Strips html.
    * @param {*} value Value.
+   * @returns {*}
    */
   static stripHtml(value) {
     var text = String(value || '').replace(/<script[\s\S]*?<\/script>/gi, ' ');
@@ -74,6 +79,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER {
   /**
    * Checks whether local reference.
    * @param {*} url_text Url text.
+   * @returns {*}
    */
   static isLocalReference(url_text) {
     return PRDC_JSLAB_PRESENTATION_CONTENT.isLocalReference(url_text);
@@ -82,6 +88,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER {
   /**
    * Returns the directory containing the path.
    * @param {*} virtual_path Virtual path.
+   * @returns {*}
    */
   static dirname(virtual_path) {
     return this.platform.path.dirname(this.normalizePath(virtual_path)) || this.platform.workspace_root;
@@ -91,6 +98,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER {
    * Joins a relative path to its base directory.
    * @param {*} base_path Base path.
    * @param {*} relative_path Relative path.
+   * @returns {*}
    */
   static joinPath(base_path, relative_path) {
     return this.platform.joinPresentationPath(base_path, relative_path);
@@ -99,6 +107,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER {
   /**
    * Returns extension.
    * @param {*} file_path File path.
+   * @returns {*}
    */
   static getExtension(file_path) {
     var name = PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER.getBaseName(file_path);
@@ -109,6 +118,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER {
   /**
    * Returns mime type.
    * @param {*} file_path File path.
+   * @returns {string}
    */
   static getMimeType(file_path) {
     var ext = PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER.getExtension(file_path);
@@ -157,6 +167,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER {
   /**
    * Collects slides.
    * @param {string} source Source.
+   * @returns {*}
    */
   static collectSlides(source) {
     return PRDC_JSLAB_PRESENTATION_EDITOR_SLIDES.collect(source);
@@ -164,6 +175,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER {
 
   /**
    * Builds blank slide html.
+   * @returns {*}
    */
   static buildBlankSlideHtml() {
     return [
@@ -178,6 +190,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER {
    * Returns slide summary.
    * @param {*} slide_html Slide html.
    * @param {number} index Index.
+   * @returns {*}
    */
   static getSlideSummary(slide_html, index) {
     var tmp = document.createElement('div');
@@ -272,6 +285,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_CODE_TAB {
    * Sets path.
    * @param {*} file_path File path.
    * @param {string} code Code.
+   * @returns {void}
    */
   setPath(file_path, code) {
     this.file_path = PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER.normalizePath(file_path);
@@ -283,6 +297,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_CODE_TAB {
 
   /**
    * Clears slide highlight.
+   * @returns {void}
    */
   clearSlideHighlight() {
     if(!this.slide_highlight_lines) {
@@ -297,6 +312,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_CODE_TAB {
 
   /**
    * Updates slide highlight.
+   * @returns {void}
    */
   updateSlideHighlight() {
     var source;
@@ -342,6 +358,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_CODE_TAB {
 
   /**
    * Returns value.
+   * @returns {*}
    */
   getValue() {
     return this.code_editor.getValue();
@@ -350,6 +367,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_CODE_TAB {
   /**
    * Sets slide.
    * @param {number} index Index.
+   * @returns {void}
    */
   setSlide(index) {
     var source;
@@ -381,6 +399,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_CODE_TAB {
 
   /**
    * Saves.
+   * @returns {void}
    */
   save() {
     var code = this.getValue();
@@ -391,6 +410,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_CODE_TAB {
 
   /**
    * Checks whether dirty.
+   * @returns {boolean}
    */
   isDirty() {
     return this.getValue().replace(/\r/g, '') != this.saved_code.replace(/\r/g, '');
@@ -398,6 +418,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_CODE_TAB {
 
   /**
    * Marks the edited source as having unsaved changes.
+   * @returns {void}
    */
   codeChanged() {
     this.tab.classList.add('changed');
@@ -406,6 +427,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_CODE_TAB {
 
   /**
    * Shows.
+   * @returns {void}
    */
   show() {
     document.querySelectorAll('#code .CodeMirror').forEach(function(el) {
@@ -426,6 +448,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
 
   /**
    * Initializes the inline presentation editor instance.
+   * @param {*} platform
    */
   constructor(platform) {
     super();
@@ -544,6 +567,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Sets path.
    * @param {*} root_path Root path.
+   * @returns {void}
    */
   setPath(root_path) {
     var normalized = PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER.normalizePath(root_path);
@@ -566,6 +590,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Handles tab code changed.
    * @param {*} tab Tab.
+   * @returns {void}
    */
   onTabCodeChanged(tab) {
     if(tab && tab.key == 'html') {
@@ -580,6 +605,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
 
   /**
    * Creates slide context menu.
+   * @returns {*}
    */
   _createSlideContextMenu() {
     var obj = this;
@@ -615,6 +641,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
    * @param {number} index Index.
    * @param {*} left Left.
    * @param {*} top Top.
+   * @returns {void}
    */
   _openSlideContextMenu(index, left, top) {
     var rect;
@@ -641,6 +668,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
 
   /**
    * Hides slide context menu.
+   * @returns {void}
    */
   _hideSlideContextMenu() {
     if(this.slide_context_menu) {
@@ -652,6 +680,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Handles slide context action.
    * @param {*} action Action.
+   * @returns {void}
    */
   _handleSlideContextAction(action) {
     var index = this.slide_context_index;
@@ -678,6 +707,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Returns current code.
    * @param {string} key Key.
+   * @returns {*}
    */
   getCurrentCode(key) {
     if(key == 'html') {
@@ -694,6 +724,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
 
   /**
    * Checks for unsaved changes.
+   * @returns {*}
    */
   hasUnsavedChanges() {
     return this.html_editor.isDirty() || this.js_editor.isDirty() || this.css_editor.isDirty();
@@ -701,6 +732,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
 
   /**
    * Checks for unsaved changes before closing the window.
+   * @returns {boolean}
    */
   beforeClose() {
     if(this.force_close || !this.hasUnsavedChanges()) {
@@ -739,6 +771,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Resolves close dialog.
    * @param {*} action Action.
+   * @returns {void}
    */
   _resolveCloseDialog(action) {
     const answer = this.close_answer;
@@ -750,6 +783,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
 
   /**
    * Saves code.
+   * @returns {void}
    */
   saveCode() {
     PRDC_JSLAB_PRESENTATION_EDITOR_SLIDES.save(this);
@@ -764,6 +798,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
 
   /**
    * Refreshes slides.
+   * @returns {void}
    */
   refreshSlides() {
     var obj = this;
@@ -819,6 +854,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Sets slide.
    * @param {number} index Index.
+   * @returns {void}
    */
   setSlide(index) {
     if(!this.slide_entries.length) {
@@ -839,6 +875,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Returns slide notes html.
    * @param {number} [index] Index.
+   * @returns {*}
    */
   getSlideNotesHtml(index = this.current_slide) {
     return this.getSlideBlockNotes(this.slide_entries[index]?.full) ?? '';
@@ -847,6 +884,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Returns slide notes text.
    * @param {number} [index] Index.
+   * @returns {*}
    */
   getSlideNotesText(index = this.current_slide) {
     return this.decodeSlideNotesHtml(this.getSlideNotesHtml(index));
@@ -855,6 +893,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Checks for slide notes.
    * @param {number} [index] Index.
+   * @returns {boolean}
    */
   hasSlideNotes(index = this.current_slide) {
     return this.getSlideBlockNotes(this.slide_entries[index]?.full) !== null;
@@ -864,6 +903,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
    * Sets slide notes text.
    * @param {number} [index] Index.
    * @param {*} [notes_text] Notes text.
+   * @returns {boolean}
    */
   setSlideNotesText(index = this.current_slide, notes_text = '') {
     var source = this.getCurrentCode('html');
@@ -893,6 +933,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Updates slide notes.
    * @param {number} [index] Index.
+   * @returns {void}
    */
   updateSlideNotes(index = this.current_slide) {
     var notes_html;
@@ -910,6 +951,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
    * @param {*} thumb Thumb.
    * @param {*} slide_index Slide index.
    * @param {*} render_token Render token.
+   * @returns {void}
    */
   _renderSlideThumbnail(thumb, slide_index, render_token) {
     var obj = this;
@@ -930,6 +972,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Returns drop target info.
    * @param {*} client_y Client y.
+   * @returns {*}
    */
   _getDropTargetInfo(client_y) {
     var items = [...this.slide_thumbnails.querySelectorAll('.slide-thumb')].filter(function(item) {
@@ -975,6 +1018,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Handles thumbnail drag over.
    * @param {Object} event Event.
+   * @returns {void}
    */
   _handleThumbnailDragOver(event) {
     var info;
@@ -992,6 +1036,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Handles thumbnail drop.
    * @param {Object} event Event.
+   * @returns {void}
    */
   _handleThumbnailDrop(event) {
     var target_index;
@@ -1018,6 +1063,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
 
   /**
    * Clears thumbnail drop indicator.
+   * @returns {void}
    */
   _clearThumbnailDropIndicator() {
     this.drop_slide_index = undefined;
@@ -1027,6 +1073,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
 
   /**
    * Schedules preview refresh.
+   * @returns {void}
    */
   schedulePreviewRefresh() {
     var obj = this;
@@ -1042,6 +1089,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Rebuilds html with slides.
    * @param {*} slides Slides.
+   * @returns {*}
    */
   _rebuildHtmlWithSlides(slides) {
     var source = this.getCurrentCode('html');
@@ -1058,6 +1106,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
    * Replaces html slides.
    * @param {*} next_slides Next slides.
    * @param {*} active_slide Active slide.
+   * @returns {void}
    */
   _replaceHtmlSlides(next_slides, active_slide) {
     var next_html = this._rebuildHtmlWithSlides(next_slides);
@@ -1069,6 +1118,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Inserts slide after.
    * @param {number} index Index.
+   * @returns {void}
    */
   insertSlideAfter(index) {
     var slides = PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER.collectSlides(this.getCurrentCode('html')).map(function(entry) {
@@ -1082,6 +1132,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Duplicates slide.
    * @param {number} index Index.
+   * @returns {void}
    */
   duplicateSlide(index) {
     var slides = PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER.collectSlides(this.getCurrentCode('html')).map(function(entry) {
@@ -1095,6 +1146,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Deletes slide.
    * @param {number} index Index.
+   * @returns {void}
    */
   deleteSlide(index) {
     var slides = PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER.collectSlides(this.getCurrentCode('html')).map(function(entry) {
@@ -1111,6 +1163,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
    * Moves slide.
    * @param {*} from_index From index.
    * @param {*} to_index To index.
+   * @returns {void}
    */
   moveSlide(from_index, to_index) {
     var slides = PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER.collectSlides(this.getCurrentCode('html')).map(function(entry) {
@@ -1125,6 +1178,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
 
   /**
    * Revokes resource urls.
+   * @returns {void}
    */
   _revokeResourceUrls() {
     Object.keys(this.resource_urls).forEach((key) => {
@@ -1139,6 +1193,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
    * Collects workspace files.
    * @param {*} dir_path Dir path.
    * @param {*} out Out.
+   * @returns {void}
    */
   _collectWorkspaceFiles(dir_path, out) {
     var obj = this;
@@ -1156,6 +1211,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Returns app asset text.
    * @param {*} asset_path Asset path.
+   * @returns {string}
    */
   _getAppAssetText(asset_path) {
     if(this.bridge && typeof this.bridge.getAppAssetSync == 'function') {
@@ -1167,6 +1223,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Builds presentation runtime source.
    * @param {Object} config Config.
+   * @returns {*}
    */
   _buildPresentationRuntimeSource(config) {
     var js_template = this._getAppAssetText('/js/windows/presentation-viewer.js');
@@ -1179,6 +1236,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
 
   /**
    * Builds presentation globals source.
+   * @returns {*}
    */
   _buildPresentationGlobalsSource() {
     return PRDC_JSLAB_PRESENTATION_CONTENT.globalsSource(id => PRDC_JSLAB_PRESENTATION_EDITOR_INLINE_HELPER.currentString(id, ''));
@@ -1186,6 +1244,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
 
   /**
    * Builds resource url map.
+   * @returns {void}
    */
   _buildResourceUrlMap() {
     var files = [];
@@ -1209,6 +1268,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
   /**
    * Resolves resource url.
    * @param {*} relative_path Relative path.
+   * @returns {*}
    */
   _resolveResourceUrl(relative_path) {
     var normalized = String(relative_path || '').replace(/\\/g, '/').replace(/^\.?\//, '');
@@ -1226,6 +1286,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
    * Rewrites css text.
    * @param {*} css_text Css text.
    * @param {*} base_dir Base dir.
+   * @returns {*}
    */
   _rewriteCssText(css_text, base_dir) {
     var obj = this;
@@ -1248,6 +1309,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
    * @param {*} element Element.
    * @param {*} attribute Attribute.
    * @param {*} base_dir Base dir.
+   * @returns {void}
    */
   _rewriteElementResource(element, attribute, base_dir) {
     var value = element.getAttribute(attribute);
@@ -1274,6 +1336,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
    * Builds preview document.
    * @param {*} slide_index Slide index.
    * @param {*} thumbnail_mode Thumbnail mode.
+   * @returns {*}
    */
   _buildPreviewDocument(slide_index, thumbnail_mode) {
     var html_text = this.getCurrentCode('html');
@@ -1457,6 +1520,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
 
   /**
    * Refreshes preview.
+   * @returns {void}
    */
   refreshPreview() {
     if(!this.root_path.length) {

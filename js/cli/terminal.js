@@ -29,6 +29,7 @@ class PRDC_JSLAB_CLI_TERMINAL_HELPER {
   /**
    * Prints terminal output and a returned value without HTML presentation markup.
    * @param {Object} result Sandbox operation result.
+   * @returns {void}
    */
   static printResult(result) {
     for(var entry of result.output || []) {
@@ -65,6 +66,7 @@ class PRDC_JSLAB_CLI_TERMINAL_HELPER {
    * @param {Object} session Owned runtime.
    * @param {Object} options CLI options.
    * @param {Function} interrupt Interrupt callback.
+   * @returns {Promise<void>}
    */
   static async runTerminal(session, options, interrupt) {
     var history_file = options.history_file || path.join(process.env.APPDATA || require('os').homedir(), 'JSLAB', 'cli-history.json');

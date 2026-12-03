@@ -135,6 +135,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
 
   /**
    * Saves the currently active script.
+   * @returns {*}
    */
   saveScript() {
     return this.getScriptByTab(this.active_tab)[0].save();
@@ -142,6 +143,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
 
   /**
    * Saves the currently active script under a new file name.
+   * @returns {*}
    */
   saveAsScript() {
     return this.getScriptByTab(this.active_tab)[0].saveAs();
@@ -149,6 +151,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
 
   /**
    * Opens search dialog for currently active script.
+   * @returns {void}
    */
   openSearchDialog() {
     this.getScriptByTab(this.active_tab)[0].openSearchDialog();
@@ -156,6 +159,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
 
   /**
    * Compiles arduino code.
+   * @returns {void}
    */
   compileArduino() {
     this.getScriptByTab(this.active_tab)[0].compileArduino();
@@ -163,6 +167,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
 
   /**
    * Uploads arduino code.
+   * @returns {void}
    */
   uploadArduino() {
     this.getScriptByTab(this.active_tab)[0].uploadArduino();
@@ -170,8 +175,10 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
 
   /**
    * Opens a script file from the filesystem into the editor.
+   * @returns {void}
    */
   openScriptFile() {
+    if(this.close_window) return;
     const { host } = this.win.platform;
     var obj = this;
     let options = {
@@ -184,6 +191,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
 
     host.invoke("dialog", "showOpenDialog", options)
       .then(function(result) {
+        if(obj.close_window) return;
         if(result.canceled) {
           return obj.win.editor.disp("@editor/openScriptFile: " + language.string(132));
         }
@@ -195,15 +203,17 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
           script.activate();
         }
       }).catch(function(err) {
-        obj.win.editor.errorInternal(err);
+        if(!obj.close_window) obj.win.editor.errorInternal(err);
       });
   }
 
   /**
    * Opens a script by its path if not already open, or activates it if it is already open.
    * @param {Array<string, number>} data - An array where the first element is the script path and the second is the line number.
+   * @returns {void}
    */
   openScript(data) {
+    if(this.close_window) return;
     const { fs } = this.win.platform;
     var script_path = data[0];
     var script_lineno = data[1];
@@ -223,6 +233,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
 
   /**
    * Executes the currently active script.
+   * @returns {void}
    */
   runScript() {
     var [script] = this.getScriptByTab(this.active_tab);
@@ -233,6 +244,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
 
   /**
    * Executes only the current section in the active script.
+   * @returns {void}
    */
   runCurrentSection() {
     var [script] = this.getScriptByTab(this.active_tab);
@@ -243,6 +255,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
 
   /**
    * Executes only the current line in the active script.
+   * @returns {void}
    */
   runCurrentLine() {
     var [script] = this.getScriptByTab(this.active_tab);
@@ -256,8 +269,10 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
    * @param {string} path - The file path of the script to load.
    * @param {number} lineno - The line number to navigate to in the newly created script.
    * @param {number} charpos - The char position to navigate to in the newly created script.
+   * @returns {void}
    */
   createScript(path, lineno, charpos) {
+    if(this.close_window) return;
     if(path === undefined) {
       path = this.win.platform.createScriptPath();
     }
@@ -270,6 +285,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
   /**
    * Toggles the comment state of the selected lines in the currently active script tab.
    * This action uses the active tab's associated script editor to apply or remove comments.
+   * @returns {void}
    */
   toggleComment() {
     this.getScriptByTab(this.active_tab)[0].toggleComment();
@@ -278,6 +294,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
   /**
    * Inserts text in the currently active script editor.
    * @param {string} text Text to insert.
+   * @returns {void}
    */
   insertTextInActiveScript(text) {
     var [script] = this.getScriptByTab(this.active_tab);
@@ -289,6 +306,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
   /**
    * Activates the script associated with the given tab element.
    * @param {HTMLElement} tab The tab element associated with the script to activate.
+   * @returns {void}
    */
   activateScriptByTab(tab) {
     this.tabs.setCurrentTab(tab);
@@ -297,6 +315,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
   /**
    * Activates the script associated with the given filesystem path.
    * @param {string} script_path The path to the script to activate.
+   * @returns {void}
    */
   activateScriptByPath(script_path) {
     var [script, i] = this.getScriptByPath(script_path);
@@ -342,6 +361,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
    * Updates the name displayed on a script's tab.
    * @param {HTMLElement} tab The tab element associated with the script.
    * @param {string} name The new name to display on the tab.
+   * @returns {void}
    */
   setScriptNameByTab(tab, name) {
     this.tabs.updateTab(tab, {
@@ -353,6 +373,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
   /**
    * Removes the script associated with the given tab element from the manager and UI.
    * @param {HTMLElement} tab The tab element associated with the script to remove.
+   * @returns {void}
    */
   removeScriptByTab(tab) {
     var [script, i] = this.getScriptByTab(tab);
@@ -366,6 +387,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
 
   /**
    * Initiates the closure of all open scripts, optionally persisting their state for future sessions.
+   * @returns {void}
    */
   closeAllScripts() {
     var obj = this;
@@ -431,37 +453,39 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
   /**
    * Handles user interaction with the script closing dialog, determining whether to save changes, discard them, or cancel the closure.
    * @param {string} choice Selected dialog action.
+   * @returns {Promise<void>}
    */
   async closingDialogButton(choice) {
     if(this.reload_answer) {
       this.reload_answer(choice);
       return;
     }
-    var [script, i] = this.getScriptByTab(this.active_tab);
-    var tab = this.scripts[i].tab;
-    var script_path = this.scripts[i].path;
-    if(choice === 'save' || choice === 'discard') {
-      if(choice === 'save') {
-        if(!await this.scripts[i].save()) {
-          return;
-        }
-        script_path = this.scripts[i].path;
-      }
-      this.scripts[i].removeCodeEditor();
-      this.scripts.splice(i, 1);
-      this.tabs.removeTab(tab);
-    } else {
-      this.scripts[i].closing = false;
+    const [script] = this.getScriptByTab(this.active_tab);
+    if(!script) return;
+    if(choice !== 'save' && choice !== 'discard') {
+      script.closing = false;
       this.close_dialog.hide();
       script.code_editor.focus();
+      return;
     }
-    if(this.close_window && script_path !== undefined) {
-      this.last_script_paths.push(script_path);
+    if(choice === 'save' && !await script.save()) return;
+    const index = this.scripts.indexOf(script);
+    if(index < 0) return;
+    if(choice === 'save' && script.path !== undefined &&
+        script.code_editor.getValue().replace(/\r/g, '') !== script.saved_code.replace(/\r/g, '')) return;
+
+    if(this.close_window && script.path !== undefined && !this.last_script_paths.includes(script.path)) {
+      this.last_script_paths.push(script.path);
     }
+    script.removeCodeEditor();
+    this.scripts.splice(index, 1);
+    this.tabs.removeTab(script.tab);
   }
 
   /**
    * Updates body class based on active extension of script
+   * @param {*} script
+   * @returns {void}
    */
   updateActiveExtension(script) {
     const { path } = this.win.platform;

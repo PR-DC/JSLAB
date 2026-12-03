@@ -12,6 +12,7 @@ class PRDC_JSLAB_ELECTRON_TESTS_CHROMIUM_DEBUGGER_HELPER {
 
   /**
    * Creates an isolated test harness.
+   * @returns {Promise<Object>}
    */
   static async harness() {
     const commands = [];
@@ -47,6 +48,7 @@ class PRDC_JSLAB_ELECTRON_TESTS_CHROMIUM_DEBUGGER_HELPER {
 
   /**
    * Pauses frames.
+   * @returns {Object}
    */
   static pauseFrames() {
     return { reason: 'other', callFrames: [{ callFrameId: 'frame-1', functionName: 'calculate',
@@ -85,13 +87,43 @@ tests.add('Ctrl+C coalesces repeated requests, consumes idle termination and wai
   await first;
   const operations = h.commands.slice(command_start);
   assert.deepEqual(operations.map(command => command.method),
-    ['Debugger.pause', 'Runtime.evaluate', 'Runtime.evaluate', 'Debugger.resume', 'Target.setAutoAttach',
+    ['Debugger.pause', 'Runtime.evaluate', 'Debugger.resume', 'Target.setAutoAttach',
       'Runtime.evaluate', 'Target.setAutoAttach', 'Runtime.releaseObjectGroup']);
-  assert.equal(operations[1].args.expression, 'void 0');
-  assert.ok(operations[2].args.expression.includes('cancel("a")'));
-  assert.equal(operations[3].args.terminateOnResume, true);
-  assert.ok(operations[5].args.expression.includes('interrupt("a")'));
+  assert.ok(operations[1].args.expression.includes('cancel("a")'));
+  assert.equal(operations[2].args.terminateOnResume, true);
+  assert.ok(operations[4].args.expression.includes('interrupt("a")'));
   assert.equal(h.completions.length, 1);
+  assert.equal(h.controller.state, 'idle');
+  h.controller.dispose();
+}, { tags: ['unit', 'debugger'] });
+
+tests.add('Ctrl+C waits for pause acknowledgement before waking an idle sandbox', async function(assert) {
+  const h = await PRDC_JSLAB_ELECTRON_TESTS_CHROMIUM_DEBUGGER_HELPER.harness();
+  h.controller.reserve();
+  const operations = [];
+  let acknowledge, entered;
+  const requested = new Promise(resolve => { entered = resolve; });
+  const pause_acknowledged = new Promise(resolve => { acknowledge = resolve; });
+  h.transport.sendCommand = async (method, args) => {
+    operations.push([method, args.expression]);
+    if(method === 'Debugger.pause') {
+      entered();
+      await pause_acknowledged;
+    }
+    if(args.expression === 'debugger;') {
+      await h.controller._message('Debugger.paused', PRDC_JSLAB_ELECTRON_TESTS_CHROMIUM_DEBUGGER_HELPER.pauseFrames());
+    }
+    return { result: { value: { success: true } } };
+  };
+  const stop = h.controller.interrupt();
+  await requested;
+  assert.deepEqual(operations, [['Debugger.pause', undefined]]);
+  acknowledge();
+  await stop;
+  assert.deepEqual(operations.slice(0, 3), [
+    ['Debugger.pause', undefined], ['Runtime.evaluate', 'debugger;'],
+    ['Runtime.evaluate', 'globalThis.__jsl_internal__.inter.execution.cancel(null)']
+  ]);
   assert.equal(h.controller.state, 'idle');
   h.controller.dispose();
 }, { tags: ['unit', 'debugger'] });
@@ -166,6 +198,80 @@ tests.add('original source breakpoints bind to generated positions and are remov
   assert.ok(h.commands.some(command => command.method === 'Debugger.removeBreakpoint'));
   await assert.rejects(h.controller.setBreakpoint('test.jsl', 0), /positive/);
   h.controller.dispose();
+}, { tags: ['unit', 'debugger'] });
+
+tests.add('concurrent debugger source registrations wait for the same breakpoint binding', async function(assert) {
+  const h = await PRDC_JSLAB_ELECTRON_TESTS_CHROMIUM_DEBUGGER_HELPER.harness();
+  const map = new SourceMapGenerator();
+  map.addMapping({ source: 'test.jsl', original: { line: 5, column: 0 }, generated: { line: 8, column: 2 } });
+  const source = { url: 'jslab://test.js', path: 'test.jsl', map: map.toJSON() };
+  await h.controller.setBreakpoint(source.path, 5);
+  let entered, release, completed = false;
+  const binding_started = new Promise(resolve => { entered = resolve; });
+  const binding_finished = new Promise(resolve => { release = resolve; });
+  const send = h.transport.sendCommand;
+  h.transport.sendCommand = async (method, args, session) => {
+    if(method === 'Debugger.setBreakpointByUrl') {
+      entered();
+      await binding_finished;
+    }
+    return send(method, args, session);
+  };
+
+  const first = h.controller.registerSource(source);
+  await binding_started;
+  const second = h.controller.registerSource(source).then(() => { completed = true; });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(completed, false);
+  } finally {
+    release();
+    await Promise.all([first, second]);
+    h.controller.dispose();
+  }
+  assert.equal(h.commands.filter(command => command.method === 'Debugger.setBreakpointByUrl').length, 1);
+}, { tags: ['unit', 'debugger'] });
+
+tests.add('a closing sandbox releases source maps that are still loading', async function(assert) {
+  const h = await PRDC_JSLAB_ELECTRON_TESTS_CHROMIUM_DEBUGGER_HELPER.harness();
+  const map = new SourceMapGenerator();
+  map.addMapping({ source: 'test.jsl', original: { line: 5, column: 0 }, generated: { line: 8, column: 2 } });
+  let started;
+  const loading = new Promise(resolve => { started = resolve; });
+  const pending = h.controller.registerSource({ url: 'jslab://test.js', path: 'test.jsl',
+    get map() { started(); return map.toJSON(); } });
+  await loading;
+  h.contents.emit('destroyed');
+  await pending;
+  assert.equal(h.controller.sources.size, 0);
+}, { tags: ['unit', 'debugger'] });
+
+tests.add('a live edit releases its new source map if the sandbox closes during loading', async function(assert) {
+  const h = await PRDC_JSLAB_ELECTRON_TESTS_CHROMIUM_DEBUGGER_HELPER.harness();
+  const map = new SourceMapGenerator();
+  map.addMapping({ source: 'test.jsl', original: { line: 1, column: 0 }, generated: { line: 1, column: 0 } });
+  const source = { url: 'jslab://test.js', path: 'test.jsl', map: map.toJSON() };
+  await h.controller.registerSource(source);
+  h.controller.script_urls = new Map([['1', source.url]]);
+  h.controller.state = 'paused';
+  let started;
+  const loading = new Promise(resolve => { started = resolve; });
+  const edited = { url: 'jslab://edit.js', get map() { started(); return map.toJSON(); } };
+  let rewrite_expression;
+  h.transport.sendCommand = async (method, params) => {
+    if(method === 'Runtime.evaluate' && params.expression.includes('rewriteCode')) {
+      rewrite_expression = params.expression;
+      return { result: { value: { success: true, value: { code: '//# sourceURL=' + edited.url, debug_source: edited } } } };
+    }
+    return method === 'Debugger.setScriptSource' ? { status: 'Ok' } : {};
+  };
+
+  const pending = h.controller.updateScript(source.path, '42');
+  await loading;
+  h.contents.emit('destroyed');
+  await assert.rejects(pending, /Sandbox is closed/);
+  assert.ok(rewrite_expression.includes('rewriteCode("42", false)'));
+  assert.equal(h.controller.sources.size, 0);
 }, { tags: ['unit', 'debugger'] });
 
 tests.add('worker pauses and resumes are coordinated while UI remains outside the target', async function(assert) {

@@ -7,6 +7,7 @@
 
 
 var { PRDC_JSLAB_DEVICE_GAMEPAD } = require('./device-gamepad');
+const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
 
 /**
  * Class for JSLAB device submodule.
@@ -20,6 +21,7 @@ class PRDC_JSLAB_LIB_DEVICE {
    * @param {CanvasRenderingContext2D} context Canvas drawing context.
    * @param {number} width Canvas width.
    * @param {number} height Canvas height.
+   * @returns {void}
    */
   static drawAudioWaveform(analyser, data, context, width, height) {
     analyser.getByteTimeDomainData(data);
@@ -60,47 +62,26 @@ class PRDC_JSLAB_LIB_DEVICE {
    * @returns {boolean} True if the driver is found, false otherwise.
    */
   checkDriver(driver_name) {
-    var val = this.jsl.inter.env.execSync('driverquery');
-    if(val.state == 'success') {
-      var output = val.data.split(/[\r\n]+/);
-      var output_lc = output.map(function(x) {
-        return x.toLowerCase();
-      });
-      if(!Array.isArray(driver_name)) {
-        driver_name = [driver_name];
-      }
-      driver_name = driver_name.map(function(x) {
-        return x.toLowerCase();
-      });
-      var data_out = [];
-      for(var i = 0; i < driver_name.length; i++) {
-        var idx = output_lc.map(function(x) {
-          return x.startsWith(driver_name[i]);
-        }).findIndex(function(x) {
-          return x == true;
-        });
-        if(idx >= 0) {
-          data_out[i] = output[idx];
-        } else {
-          data_out[i] = '';
-        }
-      }
-      if(data_out.every(function(x) {
-        return x.length;
-      })) {
-        if(this.jsl.debug) {
-          this.jsl.inter.env.disp('@checkDriver: ' + data_out);
-        }
-        return true;
-      } else {
-        return false;
-      }
-    } else {
-      if(this.jsl.debug) {
-        this.jsl.inter.env.error('@checkDriver: ' + val.data);
-      }
+    const { env } = this.jsl.inter;
+    let output;
+    try {
+      output = env.execSync('driverquery /fo csv /nh', { encoding: 'utf8', stdio: 'pipe' });
+    } catch(error) {
+      if(this.jsl.debug) env.error('@checkDriver: ' + error.message);
       return false;
     }
+    if(typeof output !== 'string') return false;
+
+    const rows = new Map();
+    for(const line of output.split(/\r?\n/)) {
+      const entry = /^"((?:[^"]|"")*)",/.exec(line);
+      if(entry) rows.set(entry[1].replaceAll('""', '"').toLowerCase(), line);
+    }
+    const names = Array.isArray(driver_name) ? driver_name : [driver_name];
+    const matches = names.map(name => rows.get(name.toLowerCase()));
+    if(matches.some(line => !line)) return false;
+    if(this.jsl.debug) env.disp('@checkDriver: ' + matches);
+    return true;
   }
 
   /**
@@ -242,26 +223,43 @@ ${this.jsl.inter.format.replaceEditorLinks(data.compiler_err)}`);
   /**
    * Registers a callback function to be called when a gamepad is connected.
    * @param {Function} callback - The function to execute when a gamepad connects.
+   * @returns {void}
    */
   onGamepadConnected(callback) {
-    var obj = this;
-    var listener = event => this._gamepadEvent(event, callback);
-    this.jsl.inter.env.context.addEventListener("gamepadconnected", listener);
-    this.jsl.addForCleanup(this, function() {
-      obj.jsl.inter.env.context.removeEventListener("gamepadconnected", listener);
-    });
+    this._listenGamepad('gamepadconnected', callback);
   }
 
   /**
    * Registers a callback function to be called when a gamepad is disconnected.
    * @param {Function} callback - The function to execute when a gamepad disconnects.
+   * @returns {void}
    */
   onGamepadDisconnected(callback) {
-    var obj = this;
-    var listener = event => this._gamepadEvent(event, callback);
-    this.jsl.inter.env.context.addEventListener("gamepaddisconnected", listener);
-    this.jsl.addForCleanup(this, function() {
-      obj.jsl.inter.env.context.removeEventListener("gamepaddisconnected", listener);
+    this._listenGamepad('gamepaddisconnected', callback);
+  }
+
+  /**
+   * Subscribes to the host's gamepad events for the current workspace.
+   * @param {string} type Gamepad event name.
+   * @param {Function} callback Workspace event handler.
+   * @returns {void}
+   */
+  _listenGamepad(type, callback) {
+    const { env, execution } = this.jsl.inter;
+    const generation = execution?.generation;
+    let active = true;
+    const isCurrent = () => active && execution?.generation === generation;
+    const alreadyObserved = PRDC_JSLAB_EXECUTION.createCallbackPromiseObserver(this.jsl);
+    const notify = event => PRDC_JSLAB_EXECUTION.invokeActivityCallback(this.jsl,
+      this._gamepadEvent, this, [event, callback], isCurrent, alreadyObserved);
+    const listener = execution?.wrap(notify) ?? notify;
+    const release = env.onGamepadEvent?.(type, listener);
+    if(!release) env.context.addEventListener(type, listener);
+    this.jsl.addForCleanup(this, () => {
+      if(!active) return;
+      active = false;
+      if(release) release();
+      else env.context.removeEventListener(type, listener);
     });
   }
 
@@ -311,45 +309,72 @@ ${this.jsl.inter.format.replaceEditorLinks(data.compiler_err)}`);
   /**
    * Opens a new window to display the webcam feed from the specified device.
    * @param {string} device_id - The unique identifier of the webcam device to use.
-   * @returns {Promise<WebcamResult>} An object containing the window instance, video element, and media stream.
+   * @returns {Promise<WebcamResult|false>} Preview resources, or false if startup was stopped.
    */
   async webcam(device_id) {
     const windows = this.jsl.inter.windows;
     const wid = windows.openWindow('blank.html');
     const preview = windows.getWindow(wid);
-    await preview.setTitle(this.jsl.inter.lang.currentString(529));
-    var win = preview.context;
-    win.document.body.innerHTML += '<video id="video"></video>';
-    var dom = win.document.getElementById('video');
-    dom.muted = true;
-    Object.assign(dom.style, {
-      position: 'absolute',
-      top: '50%',
-      left: '50%',
-      transform: 'translate(-50%, -50%)',
-      width: '100%',
-      height: '100%',
-      objectFit: 'contain'
-    });
+    const media = PRDC_JSLAB_LIB_DEVICE._createMediaWait(this.jsl);
+    let stopped = false;
+    let stream, dom;
+    const stop = (detach_video = true) => {
+      stopped = true;
+      media.cancel();
+      unregister();
+      const current_stream = stream;
+      const video = dom;
+      stream = dom = undefined;
+      try {
+        PRDC_JSLAB_LIB_DEVICE._stopMediaStream(current_stream);
+      } finally {
+        if(detach_video && video) video.srcObject = null;
+      }
+    };
+    const unregister = this.jsl.addForCleanup(preview, stop);
+    PRDC_JSLAB_LIB_DEVICE._bindMediaPreviewClose(this.jsl, preview, () => stop(false));
     try {
-      var constraints = {
+      await media.wait(preview.setTitle(this.jsl.inter.lang.currentString(529)));
+      if(stopped) {
+        return false;
+      }
+      const win = preview.context;
+      win.document.body.innerHTML += '<video id="video"></video>';
+      dom = win.document.getElementById('video');
+      dom.muted = true;
+      Object.assign(dom.style, {
+        position: 'absolute',
+        top: '50%',
+        left: '50%',
+        transform: 'translate(-50%, -50%)',
+        width: '100%',
+        height: '100%',
+        objectFit: 'contain'
+      });
+      stream = await media.wait(this.jsl.inter.env.navigator.mediaDevices.getUserMedia({
         video: { deviceId: { exact: device_id } },
         audio: false
-      };
-      var stream = await this.jsl.inter.env.navigator.mediaDevices.getUserMedia(constraints);
-    } catch(err) {
-      this.jsl._console.log(err, constraints);
+      }), PRDC_JSLAB_LIB_DEVICE._stopMediaStream);
+      if(stopped) {
+        stop();
+        return false;
+      }
+      dom.srcObject = stream;
+      await media.wait(dom.play());
+      return stopped ? false : { win, dom, stream };
+    } catch(error) {
+      if(stopped) {
+        return false;
+      }
+      try {
+        stop();
+      } finally {
+        await preview.close();
+      }
+      this.jsl._console.log(error);
       this.jsl.inter.env.error('@capture: ' + this.jsl.inter.lang.string(222));
+      return false;
     }
-    dom.srcObject = stream;
-    const stop = () => {
-      for(const track of stream.getTracks()) track.stop();
-      dom.srcObject = null;
-    };
-    preview.onClosed = stop;
-    this.jsl.addForCleanup(this, stop);
-    await dom.play();
-    return { win, dom, stream };
   }
 
 
@@ -358,10 +383,11 @@ ${this.jsl.inter.format.replaceEditorLinks(data.compiler_err)}`);
    * @param {Object} opts - Configuration options for webcam capture.
    * @param {function} frameCallback - Callback invoked with each frame's image data buffer.
    * @param {function} [editCallback] - Optional callback to edit each frame before processing.
+   * @returns {*}
    */
   webcamCapture(opts, frameCallback, editCallback) {
-    opts.type = 'webcam';
-    return this.capture(opts, frameCallback, editCallback);
+    const { id, ...settings } = opts;
+    return this.capture({ id, ...settings, type: 'webcam' }, frameCallback, editCallback);
   }
 
   /**
@@ -373,17 +399,29 @@ ${this.jsl.inter.format.replaceEditorLinks(data.compiler_err)}`);
   }
 
   /**
-   * Displays the available desktop sources by generating and injecting HTML elements for each source.
-   * @returns {void}
+   * Displays desktop source previews without blocking the workspace during discovery.
+   * @returns {Promise<void>} Completion of discovery and display.
    */
-  showDesktopSources() {
+  async showDesktopSources() {
+    const { env, execution } = this.jsl.inter;
+    const generation = execution?.generation;
+    const signal = execution?.signal();
+    if(signal?.aborted) return;
+    let sources;
+    try {
+      sources = await PRDC_JSLAB_EXECUTION.waitForOperation(env.getDesktopSources(true), signal,
+        this.jsl._Promise || Promise);
+    } catch(error) {
+      if(execution?.generation === generation) throw error;
+      return;
+    }
+    if(execution?.generation !== generation || !Array.isArray(sources)) return;
     var html = '';
-    var sources = this.jsl.inter.env.getDesktopSources();
     for(const source of sources) {
       var { width, height } = source.thumbnail.getSize();
       html += '<div style="padding:10px; margin: 10px; border: #ccc 1px solid; border-radius: 5px;"><div><b>Name:</b> ' + source.name + '</div><div><b>Id:</b> ' + source.id + '</div><div><b>DisplayId:</b> ' + source.display_id + '</div><img style="padding-top: 10px; width:' + width + 'px; height:' + height + 'px;" src="' + source.thumbnail.toDataURL() + '"></img></div>';
     }
-    this.jsl.inter.env.disp(html);
+    env.disp(html);
   }
 
   /**
@@ -391,10 +429,11 @@ ${this.jsl.inter.format.replaceEditorLinks(data.compiler_err)}`);
    * @param {Object} opts - Configuration options for desktop capture.
    * @param {function} frameCallback - Callback invoked with each frame's image data buffer.
    * @param {function} [editCallback] - Optional callback to edit each frame before processing.
+   * @returns {Promise<Object|false>} Capture controls or false if startup was stopped.
    */
   desktopCapture(opts, frameCallback, editCallback) {
-    opts.type = 'desktop';
-    this.capture(opts, frameCallback, editCallback);
+    const { id, ...settings } = opts;
+    return this.capture({ id, ...settings, type: 'desktop' }, frameCallback, editCallback);
   }
 
   /**
@@ -404,7 +443,7 @@ ${this.jsl.inter.format.replaceEditorLinks(data.compiler_err)}`);
    * @param {string} opts.type - Type of capture ('webcam' or 'desktop').
    * @param {function} frameCallback - Callback invoked with each frame's image data buffer.
    * @param {function} [editCallback] - Optional callback to edit each frame before processing.
-   * @returns {Object} An object containing control functions and resources for the capture session.
+   * @returns {Promise<Object|false>} Capture controls and resources, or false if startup was stopped.
    * @returns {function} return.stop - Function to stop the capture.
    * @returns {CanvasRenderingContext2D} return.ctx - The 2D rendering context of the OffscreenCanvas.
    * @returns {OffscreenCanvas} return.offscreenCanvas - The OffscreenCanvas used for rendering frames.
@@ -445,107 +484,205 @@ ${this.jsl.inter.format.replaceEditorLinks(data.compiler_err)}`);
       this.jsl.inter.env.error('@capture: ' + this.jsl.inter.lang.string(222));
     }
 
-    try {
-      var stream = await this.jsl.inter.env.navigator.mediaDevices.getUserMedia(constraints);
-    } catch(err) {
-      this.jsl._console.log(err);
-      this.jsl._console.log(constraints);
-      this.jsl.inter.env.error('@capture: ' + this.jsl.inter.lang.string(222));
-    }
-
-    var videoTrack = stream.getVideoTracks()[0];
-    var settings = videoTrack.getSettings();
-
-    var width = settings.width || 1280;
-    var height = settings.height || 720;
-
-    // Initialize OffscreenCanvas with retrieved width and height
-    var offscreenCanvas = new this.jsl.inter.OffscreenCanvas(width, height);
-    var ctx = offscreenCanvas.getContext('2d', {willReadFrequently: true});
-
-    /**
-     * Stops the frame capture by setting active to false.
-     */
-    function stop() {
+    const NativePromise = this.jsl._Promise || Promise;
+    const media = PRDC_JSLAB_LIB_DEVICE._createMediaWait(this.jsl);
+    let stream, videoTrack, reader, unregister;
+    const unregisterCapture = () => {
+      const remove = unregister;
+      unregister = undefined;
+      remove?.();
+    };
+    const stopTracks = () => {
+      const current = stream;
+      stream = undefined;
+      PRDC_JSLAB_LIB_DEVICE._stopMediaStream(current);
+    };
+    const stop = () => {
+      if(!active) return;
       active = false;
-      void Promise.resolve(reader.cancel()).catch(() => {});
-    }
-
-    /**
-     * Continuously reads frames from the media stream, processes them, and invokes callbacks.
-     */
-    async function getFrames() {
-      while(active) {
-        var { value, done } = await reader.read();
-        if(done) {
-          break;
+      unregisterCapture();
+      try {
+        stopTracks();
+      } finally {
+        media.cancel();
+        try {
+          if(reader) void NativePromise.resolve(reader.cancel()).catch(() => {});
+        } catch{}
+      }
+    };
+    const onTrackEnded = () => {
+      try {
+        stop();
+      } catch(error) {
+        this.jsl.inter.env.error(String(error), false);
+      }
+    };
+    const release = async () => {
+      active = false;
+      try {
+        videoTrack?.removeEventListener?.('ended', onTrackEnded);
+      } finally {
+        try {
+          stopTracks();
+        } finally {
+          try {
+            await reader?.releaseLock();
+          } finally {
+            unregisterCapture();
+          }
         }
+      }
+    };
+    unregister = this.jsl.addForCleanup(this, stop);
 
-        var frame = value;
-        ctx.drawImage(frame, 0, 0, width, height);
-
-        if(typeof editCallback === 'function') {
-          editCallback(frame, width, height);
+    let processing = false;
+    try {
+      try {
+        stream = await media.wait(this.jsl.inter.env.navigator.mediaDevices.getUserMedia(constraints),
+          PRDC_JSLAB_LIB_DEVICE._stopMediaStream);
+      } catch(err) {
+        if(!active) {
+          return false;
         }
-
-        var imageData = ctx.getImageData(0, 0, width, height);
-        frameCallback(imageData.data.buffer, width, height, frame);
-        frame.close();
+        this.jsl._console.log(err, constraints);
+        this.jsl.inter.env.error('@capture: ' + this.jsl.inter.lang.string(222));
+        return false;
+      }
+      if(!active) {
+        return false;
       }
 
-      // Cleanup after capturing frames
-      videoTrack.stop();
-      reader.releaseLock();
-      for(const track of stream.getTracks()) track.stop();
+      videoTrack = stream.getVideoTracks()[0];
+      videoTrack.addEventListener?.('ended', onTrackEnded, { once: true });
+      if(!active || videoTrack.readyState === 'ended') return false;
+      const settings = videoTrack.getSettings();
+      const width = settings.width || 1280;
+      const height = settings.height || 720;
+      const offscreenCanvas = new this.jsl.inter.OffscreenCanvas(width, height);
+      const ctx = offscreenCanvas.getContext('2d', {willReadFrequently: true});
+      const env = this.jsl.inter.env;
+      const trackProcessor = env.createVideoReader ? null : new this.jsl.inter.MediaStreamTrackProcessor({ track: videoTrack });
+      try {
+        const opening = trackProcessor ? trackProcessor.readable.getReader() : env.createVideoReader(videoTrack);
+        const completion = PRDC_JSLAB_EXECUTION.callbackCompletion(opening, NativePromise);
+        reader = completion ? await media.wait(opening, late_reader => late_reader?.releaseLock(), completion) : opening;
+        if(active && reader.ready && !(await media.wait(reader.ready))) return false;
+      } catch(error) {
+        if(active) throw error;
+        return false;
+      }
+      if(!active) {
+        return false;
+      }
+
+      const { jsl } = this;
+      const execution = jsl.inter.execution;
+      const generation = execution?.generation;
+      const refresh = () => {
+        if(jsl.ready && !jsl.no_stats && execution?.generation === generation) {
+          jsl._scheduleActivityWorkspaceRefresh();
+        }
+      };
+      const invoke = (callback, ...args) => {
+        let result, completion;
+        try {
+          result = callback(...args);
+          completion = PRDC_JSLAB_EXECUTION.callbackCompletion(result, NativePromise);
+        } finally {
+          refresh();
+        }
+        if(completion) {
+          return media.wait(result, undefined, completion)?.finally(() => {
+            if(active) refresh();
+          });
+        }
+      };
+      const getFrames = async () => {
+        try {
+          while(active) {
+            const next = await media.wait(reader.read(), late => late?.value?.close());
+            if(!next || next.done) {
+              break;
+            }
+            const frame = next.value;
+            try {
+              if(!active) {
+                break;
+              }
+              ctx.drawImage(frame, 0, 0, width, height);
+              if(typeof editCallback === 'function') {
+                await invoke(editCallback, frame, width, height);
+              }
+              if(active) {
+                const imageData = ctx.getImageData(0, 0, width, height);
+                await invoke(frameCallback, imageData.data.buffer, width, height, frame);
+              }
+            } finally {
+              frame.close();
+            }
+          }
+        } catch(error) {
+          if(active) {
+            env.error(String(error), false);
+          }
+        } finally {
+          await release();
+        }
+      };
+      processing = true;
+      void getFrames().catch(error => env.error(String(error), false));
+      return { stop, ctx, offscreenCanvas, videoTrack, trackProcessor, reader };
+    } finally {
+      if(!processing) {
+        await release();
+      }
     }
-
-    // Initialize MediaStreamTrackProcessor and reader
-    const env = this.jsl.inter.env;
-    var trackProcessor = env.createVideoReader ? null : new this.jsl.inter.MediaStreamTrackProcessor({ track: videoTrack });
-    var reader = trackProcessor ? trackProcessor.readable.getReader() : await env.createVideoReader(videoTrack);
-
-    this.jsl.addForCleanup(this, stop);
-
-    // Start processing frames
-    getFrames();
-
-    // Return control functions and resources
-    return { stop, ctx, offscreenCanvas, videoTrack, trackProcessor, reader };
   }
 
   /**
    * Gets supported camera resolutions for a specific device.
    * @param {string} device_id - The camera device ID.
-   * @returns {Promise<Array<Object>>} Supported resolutions.
+   * @returns {Promise<Array<Object>>} Supported resolutions found before the scan completed or stopped.
    */
   async getCameraResolutions(device_id) {
     const resolutions = [];
-    for(const resolution of this._camera_resolutions) {
-      var constraints = {
-        audio: false,
-        video: {
-          deviceId: { exact: device_id },
-          width: { exact: resolution.width },
-          height: { exact: resolution.height }
+    const media = PRDC_JSLAB_LIB_DEVICE._createMediaWait(this.jsl);
+    const stopStream = PRDC_JSLAB_LIB_DEVICE._stopMediaStream;
+    let canceled = false;
+    const unregister = this.jsl.addForCleanup(resolutions, () => {
+      canceled = true;
+      media.cancel();
+    });
+    try {
+      for(const resolution of this._camera_resolutions) {
+        if(canceled) break;
+        const constraints = {
+          audio: false,
+          video: {
+            deviceId: { exact: device_id },
+            width: { exact: resolution.width },
+            height: { exact: resolution.height }
+          }
+        };
+        try {
+          const stream = await media.wait(this.jsl.inter.env.navigator.mediaDevices.getUserMedia(constraints), stopStream);
+          stopStream(stream);
+          if(!canceled) resolutions.push(resolution);
+        } catch(error) {
+          if(!canceled) this.jsl._console.log(error);
         }
-      };
-      try {
-        const stream = await this.jsl.inter.env.navigator.mediaDevices.getUserMedia(constraints);
-        for(const track of stream.getTracks()) track.stop();
-        resolutions.push(resolution);
-      } catch(err) {
-        this.jsl._console.log(err);
       }
-      ;
+      return resolutions;
+    } finally {
+      unregister();
     }
-    return resolutions;
   }
 
   /**
    * Displays an audio waveform on the canvas.
    * @param {string} device_id - The microphone device ID.
    * @param {number} [fftSize=2048] - FFT size for analysis.
-   * @returns {Object} Controls to stop or reset the waveform.
+   * @returns {Promise<Object|false>} Waveform controls or false if startup was stopped.
    */
   async showAudioWaveform(device_id, fftSize =  2048) {
     var obj = this;
@@ -556,67 +693,130 @@ ${this.jsl.inter.format.replaceEditorLinks(data.compiler_err)}`);
     if(!win) {
       return false;
     }
-    await windows.setWindowTitle(wid, this.jsl.inter.lang.currentString(530));
-    var draw_loop;
-    const env = this.jsl.inter.env;
-    var audio_ctx = env.createAudioContext?.() ?? new this.jsl.inter.AudioContext();
-    var analyser = audio_ctx.createAnalyser();
-    analyser.fftSize = fftSize;
-    var buffer_length = analyser.frequencyBinCount;
-    var data = new Uint8Array(buffer_length);
-
-    var canvas = win.canvas;
-    var canvas_ctx = canvas.getContext("2d");
-    var canvas_width = 1000;
-    var canvas_height = 500;
-    canvas.width = canvas_width;
-    canvas.height = canvas_height;
-    canvas.style.width = '100vw';
-    canvas.style.height = '100vh';
-
-    canvas_ctx.lineWidth = 1;
-    canvas_ctx.strokeStyle = "#000";
-    reset();
-
-    var constraints = {
-      audio: {
-        deviceId: { exact: device_id }
-      }
+    const preview = windows.getWindow(wid);
+    if(!preview) return false;
+    const media = PRDC_JSLAB_LIB_DEVICE._createMediaWait(this.jsl);
+    let draw_loop, audio_ctx, stream, audio_close;
+    let stopped = false;
+    let retired = false;
+    const retire = () => {
+      retired = true;
+      return stop(false);
     };
-    var stream = await this.jsl.inter.env.navigator.mediaDevices.getUserMedia(constraints);
-    var source = audio_ctx.createMediaStreamSource(stream);
-    source.connect(analyser);
-
-    _update();
+    const unregister = this.jsl.addForCleanup(preview, async () => {
+      try {
+        retire();
+      } finally {
+        await audio_close;
+      }
+    });
+    PRDC_JSLAB_LIB_DEVICE._bindMediaPreviewClose(this.jsl, preview, retire);
+    const env = this.jsl.inter.env;
+    const canvas_width = 1000;
+    const canvas_height = 500;
+    let analyser, data, canvas_ctx;
+    try {
+      await media.wait(windows.setWindowTitle(wid, this.jsl.inter.lang.currentString(530)));
+      if(stopped) {
+        return false;
+      }
+      audio_ctx = env.createAudioContext?.() ?? new this.jsl.inter.AudioContext();
+      analyser = audio_ctx.createAnalyser();
+      analyser.fftSize = fftSize;
+      data = new Uint8Array(analyser.frequencyBinCount);
+      const canvas = win.canvas;
+      canvas_ctx = canvas.getContext("2d");
+      canvas.width = canvas_width;
+      canvas.height = canvas_height;
+      canvas.style.width = '100vw';
+      canvas.style.height = '100vh';
+      canvas_ctx.lineWidth = 1;
+      canvas_ctx.strokeStyle = "#000";
+      reset();
+      stream = await media.wait(env.navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: device_id } } }),
+        PRDC_JSLAB_LIB_DEVICE._stopMediaStream);
+      if(stopped) {
+        stop(false);
+        return false;
+      }
+      audio_ctx.createMediaStreamSource(stream).connect(analyser);
+      _update();
+    } catch(error) {
+      if(stopped) {
+        return false;
+      }
+      stop(false);
+      await preview.close();
+      throw error;
+    }
 
     function _update() {
-      draw_loop = obj.jsl.context.requestAnimationFrame(function() {
-        _update();
+      if(stopped) {
+        return;
+      }
+      const stream_ended = env.drawAudioWaveform ?
+        env.drawAudioWaveform(analyser, canvas_ctx, canvas_width, canvas_height, stream) === false :
+        stream.active === false;
+      if(stream_ended) {
+        stop(false);
+        return;
+      }
+      if(!env.drawAudioWaveform) PRDC_JSLAB_LIB_DEVICE.drawAudioWaveform(analyser, data, canvas_ctx, canvas_width, canvas_height);
+      draw_loop = obj.jsl._requestAnimationFrame(() => {
+        draw_loop = undefined;
+        try {
+          _update();
+        } catch(error) {
+          stop(false);
+          env.error(String(error), false);
+        }
       });
-
-      if(env.drawAudioWaveform) env.drawAudioWaveform(analyser, canvas_ctx, canvas_width, canvas_height);
-      else PRDC_JSLAB_LIB_DEVICE.drawAudioWaveform(analyser, data, canvas_ctx, canvas_width, canvas_height);
     }
 
     function stop(reset_view = true) {
-      if(draw_loop === undefined) return;
-      obj.jsl.context.cancelAnimationFrame(draw_loop);
-      draw_loop = undefined;
-      for(const track of stream.getTracks()) track.stop();
-      void audio_ctx.close().catch(() => {});
-      if(reset_view) reset();
+      stopped = true;
+      media.cancel();
+      const failures = [];
+      const release = action => {
+        try {
+          action();
+        } catch(error) {
+          failures.push(error);
+        }
+      };
+      if(draw_loop !== undefined) {
+        const frame = draw_loop;
+        draw_loop = undefined;
+        release(() => obj.jsl._cancelAnimationFrame(frame));
+      }
+      if(stream) {
+        const current = stream;
+        stream = undefined;
+        release(() => PRDC_JSLAB_LIB_DEVICE._stopMediaStream(current));
+      }
+      if(audio_ctx) {
+        const current = audio_ctx;
+        audio_ctx = undefined;
+        const NativePromise = obj.jsl._Promise || Promise;
+        release(() => { audio_close = NativePromise.resolve(current.close()).catch(() => {}).finally(unregister); });
+      }
+      if(!audio_close) unregister();
+      if(reset_view && canvas_ctx) release(reset);
+      if(failures.length === 1) throw failures[0];
+      if(failures.length > 1) {
+        throw new AggregateError(failures, failures.map(String).join('\n'));
+      }
+      return audio_close;
     }
 
     function reset() {
+      if(retired) return;
       canvas_ctx.clearRect(0, 0, canvas_width, canvas_height);
       canvas_ctx.beginPath();
       canvas_ctx.moveTo(0, canvas_height / 2);
       canvas_ctx.lineTo(canvas_width, canvas_height / 2);
       canvas_ctx.stroke();
     }
-
-    this.jsl.addForCleanup(this, stop);
-    windows.getWindow(wid).onClosed = () => stop(false);
 
     return { win, stop, reset };
   }
@@ -625,20 +825,52 @@ ${this.jsl.inter.format.replaceEditorLinks(data.compiler_err)}`);
    * Records video from the specified canvas element, webcam deviceId, or desktop sourceId and returns a MediaRecorder augmented with an async stopRecording() that finalizes and saves the file.
    * @param {(HTMLCanvasElement|string)} source - Canvas element, webcam deviceId, or desktop sourceId to capture.
    * @param {Object} [opts={}] - Optional settings: type ('canvas' | 'webcam' | 'desktop'), fps, mimeType, and videoBitsPerSecond.
-   * @returns {MediaRecorder} - MediaRecorder that streams the capture and provides a helper to stop and save.
+   * @param {AbortSignal} [startup_signal] Optional source window lifetime during media acquisition.
+   * @returns {Promise<MediaRecorder|false>} Recorder with a stop-and-save helper, or false if startup did not complete.
    */
-  async startVideoRecording(source, opts = {}) {
+  async startVideoRecording(source, opts = {}, startup_signal) {
     var obj = this;
     var preferredMime = 'video/mp4;codecs="avc1.640028"';
     var fallbackMime  = 'video/webm;codecs=vp9,opus';
 
     const env = this.jsl.inter.env;
+    const media = PRDC_JSLAB_LIB_DEVICE._createMediaWait(this.jsl);
     var standardMimeType = (env.isRecordingTypeSupported?.(preferredMime) ?? MediaRecorder.isTypeSupported(preferredMime)) ?
       preferredMime : fallbackMime;
 
-    var stream;
+    let stream, recorder, complete_native, stop_result, save_lifetime;
+    let cancelled = false;
+    const chunks = [];
+    const release = () => {
+      const current = stream;
+      stream = undefined;
+      PRDC_JSLAB_LIB_DEVICE._stopMediaStream(current);
+    };
+    const discard = async () => {
+      cancelled = true;
+      media.cancel();
+      save_lifetime?.abort();
+      unregister();
+      try {
+        if(recorder && env.discardMediaRecording) {
+          await env.discardMediaRecording(recorder);
+        } else if(recorder && recorder.state !== 'inactive') {
+          recorder.stop();
+        }
+      } finally {
+        chunks.length = 0;
+        complete_native?.resolve();
+        release();
+      }
+    };
+    const unregister = this.jsl.addForCleanup({}, discard);
     if(opts.type == 'canvas') {
-      stream = source.captureStream(opts.fps);
+      try {
+        stream = source.captureStream(opts.fps);
+      } catch(error) {
+        unregister();
+        throw error;
+      }
     } else {
       var constraints;
       if(opts.type === 'webcam') {
@@ -661,28 +893,47 @@ ${this.jsl.inter.format.replaceEditorLinks(data.compiler_err)}`);
           audio: false
         };
       }
+      const cancelStartup = () => {
+        cancelled = true;
+        media.cancel();
+        unregister();
+      };
+      if(startup_signal?.aborted) {
+        cancelStartup();
+        return false;
+      }
+      startup_signal?.addEventListener('abort', cancelStartup, { once: true });
       try {
-        stream = await this.jsl.inter.env.navigator.mediaDevices.getUserMedia(constraints);
+        stream = await media.wait(env.navigator.mediaDevices.getUserMedia(constraints),
+          PRDC_JSLAB_LIB_DEVICE._stopMediaStream);
       } catch(err) {
+        unregister();
+        if(cancelled) return false;
         this.jsl._console.log(err);
         this.jsl._console.log(constraints);
         this.jsl.inter.env.error('@startVideoRecording: ' + this.jsl.inter.lang.string(222));
+        return false;
+      } finally {
+        startup_signal?.removeEventListener('abort', cancelStartup);
       }
     }
 
+    if(cancelled) {
+      release();
+      return false;
+    }
     var mimeType = opts.mimeType || standardMimeType;
     var ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
     const recorder_options = {
       mimeType: mimeType,
       videoBitsPerSecond: opts.videoBitsPerSecond || 8_000_000
     };
-    var recorder = env.createMediaRecorder?.(stream, recorder_options) ?? new MediaRecorder(stream, recorder_options);
-
-    var chunks = [];
-    if(!env.saveMediaRecording) recorder.ondataavailable = e => chunks.push(e.data);
-
     const saveRecording = async function() {
-      for(const track of stream.getTracks()) track.stop();
+      release();
+      if(cancelled) return;
+      save_lifetime = new AbortController();
+      const workspace = obj.jsl.inter.execution?.signal();
+      const signal = workspace ? AbortSignal.any([workspace, save_lifetime.signal]) : save_lifetime.signal;
 
       var options = {
         title: obj.jsl.inter.lang.currentString(236),
@@ -691,56 +942,197 @@ ${this.jsl.inter.format.replaceEditorLinks(data.compiler_err)}`);
           {name: ext, extensions: [ext]},
         ]
       };
-      var save_target = await obj.jsl.inter.file_system._chooseSaveTarget(options);
+      var save_target = await media.wait(obj.jsl.inter.file_system._chooseSaveTarget(options, signal));
+      if(cancelled) return;
       if(env.saveMediaRecording) {
-        await env.saveMediaRecording(recorder, save_target, { mimeType });
+        await media.wait(env.saveMediaRecording(recorder, save_target, { mimeType }));
         return;
       }
       if(save_target) {
-        const buffer = Buffer.from(await new Blob(chunks, { type: mimeType }).arrayBuffer());
+        const bytes = await media.wait(new Blob(chunks, { type: mimeType }).arrayBuffer());
+        if(cancelled) return;
+        const buffer = Buffer.from(bytes);
         var video_path = typeof save_target == 'object' ? save_target.filePath : save_target;
         if(typeof obj.jsl.inter.env.saveLocalFile == 'function' &&
             save_target && typeof save_target == 'object') {
-          await obj.jsl.inter.env.saveLocalFile(save_target, buffer, {
+          await media.wait(env.saveLocalFile(save_target, buffer, {
             mimeType: mimeType,
             filePath: video_path
-          });
+          }, signal));
           return;
         }
         obj.jsl.inter.env.writeFileSync(video_path, buffer);
       }
     };
-    if(!env.stopMediaRecorder) recorder.onstop = saveRecording;
-
-    var recording = true;
-    recorder.start(1000);
-
-    const stop = async function() {
-      if(recording) {
-        recording = false;
-        if(env.stopMediaRecorder) {
-          await env.stopMediaRecorder(recorder);
-          await saveRecording();
-        } else {
-          recorder.stop();
-        }
+    const finish = async () => {
+      try {
+        await saveRecording();
+      } finally {
+        save_lifetime = undefined;
+        chunks.length = 0;
+        unregister();
       }
     };
-    if(env._setRemoteMethod) env._setRemoteMethod(recorder, 'stopRecording', stop);
-    else recorder.stopRecording = stop;
+    let native_done;
+    try {
+      recorder = env.createMediaRecorder?.(stream, recorder_options) ?? new MediaRecorder(stream, recorder_options);
+      if(startup_signal?.aborted) {
+        await discard();
+        return false;
+      }
+      if(!env.stopMediaRecorder) {
+        native_done = new (this.jsl._Promise || Promise)((resolve, reject) => {
+          complete_native = { resolve, reject };
+        });
+        void native_done.catch(error => {
+          if(!stop_result) env.error(String(error), false);
+        });
+        recorder.ondataavailable = event => { if(!cancelled) chunks.push(event.data); };
+        recorder.onstop = () => finish().then(complete_native.resolve, complete_native.reject);
+        recorder.onerror = event => {
+          cancelled = true;
+          unregister();
+          release();
+          chunks.length = 0;
+          complete_native.reject(event.error || new Error(this.jsl.inter.lang.string(222)));
+        };
+      }
+      if(env.startMediaRecorder) {
+        const starting = media.wait(env.startMediaRecorder(recorder, 1000));
+        const started = await PRDC_JSLAB_EXECUTION.waitForOperation(starting, startup_signal, this.jsl._Promise || Promise);
+        if(cancelled) return false;
+        if(!started || startup_signal?.aborted) {
+          await discard();
+          return false;
+        }
+      } else {
+        recorder.start(1000);
+      }
+      const stop = () => stop_result ??= (async () => {
+        try {
+          if(env.stopMediaRecorder) {
+            const stopped = await media.wait(env.stopMediaRecorder(recorder));
+            if(cancelled) return;
+            if(stopped) {
+              await finish();
+            } else {
+              await discard();
+            }
+          } else {
+            if(recorder.state !== 'inactive') recorder.stop();
+            await native_done;
+          }
+        } catch(error) {
+          try {
+            await discard();
+          } finally {
+            throw error;
+          }
+        }
+      })();
+      if(env._setRemoteMethod) env._setRemoteMethod(recorder, 'stopRecording', stop);
+      else recorder.stopRecording = stop;
+    } catch(error) {
+      try {
+        await discard();
+      } finally {
+        throw error;
+      }
+    }
     return recorder;
+  }
+
+  /**
+   * Releases media on window close and reports cleanup failures.
+   * @param {Object} jsl Owning runtime.
+   * @param {Object} preview Managed preview window.
+   * @param {Function} cleanup Releases the resources owned by the preview.
+   * @returns {void}
+   */
+  static _bindMediaPreviewClose(jsl, preview, cleanup) {
+    const report = error => jsl.inter.env.error(String(error), false);
+    preview._closedSignal().addEventListener('abort', () => {
+      try {
+        PRDC_JSLAB_EXECUTION.observeCallbackResult(cleanup(), jsl._Promise || Promise, report);
+      } catch(error) {
+        report(error);
+      }
+    }, { once: true });
+  }
+
+  /**
+   * Creates a cancelable wait for one media operation at a time.
+   * @param {Object} jsl Owning runtime.
+   * @returns {Object} Wait and cancellation functions for this media lifecycle.
+   */
+  static _createMediaWait(jsl) {
+    const NativePromise = jsl._Promise || Promise;
+    let canceled = false, finish;
+    return {
+      wait(value, disposeLate, result = PRDC_JSLAB_EXECUTION.callbackCompletion(value, NativePromise)) {
+        if(!result && !canceled) return value;
+        const discard = value => {
+          if(!disposeLate) return;
+          try {
+            void NativePromise.resolve(disposeLate(value)).catch(() => {});
+          } catch{}
+        };
+        if(canceled) {
+          if(result) void result.then(discard, () => {});
+          else void NativePromise.resolve().then(() => discard(value));
+          return;
+        }
+        return new NativePromise((resolve, reject) => {
+          const cancel = finish = () => {
+            finish = undefined;
+            resolve();
+          };
+          void result.then(value => {
+            if(finish === cancel) finish = undefined;
+            if(canceled) discard(value);
+            else resolve(value);
+          }, error => {
+            if(finish === cancel) finish = undefined;
+            if(!canceled) reject(error);
+          });
+        });
+      },
+      cancel() {
+        canceled = true;
+        finish?.();
+      }
+    };
+  }
+
+  /**
+   * Stops every track in a stream, even if an individual track reports a failure.
+   * @param {MediaStream} [stream] Acquired media stream.
+   * @returns {void}
+   */
+  static _stopMediaStream(stream) {
+    const errors = [];
+    for(const track of stream?.getTracks() || []) {
+      try {
+        track.stop();
+      } catch(error) {
+        errors.push(error);
+      }
+    }
+    if(errors.length === 1) throw errors[0];
+    if(errors.length > 1) throw new AggregateError(errors, errors.map(String).join('\n'));
   }
 
   /**
    * Converts gamepad event payloads before forwarding a device event.
    * @param {Object} event Host gamepad event.
    * @param {Function} callback Device event handler.
+   * @returns {*} Handler result.
    */
   _gamepadEvent(event, callback) {
-    if(event.gamepad) {
-      event.gamepad = event.gamepad.map(gamepad => gamepad.toJSON());
+    if(Array.isArray(event.gamepad)) {
+      event.gamepad = event.gamepad.map(gamepad => gamepad.toJSON?.() ?? gamepad);
     }
-    callback(event);
+    return callback(event);
   }
 
 }

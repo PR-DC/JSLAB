@@ -7,6 +7,7 @@
 
 const { PRDC_JSLAB_SYMBOLIC_MATH_SYMPY } = require('./sym-math-sympy');
 const { PRDC_JSLAB_SYMBOLIC_MATH_GIAC } = require('./sym-math-giac');
+const NativePromise = Promise;
 
 /**
  * Selects the symbolic backend for the current workspace. The selected
@@ -15,6 +16,7 @@ const { PRDC_JSLAB_SYMBOLIC_MATH_GIAC } = require('./sym-math-giac');
 class PRDC_JSLAB_SYMBOLIC_MATH {
 
   /**
+   * Creates the symbolic backend selected by workspace configuration.
    * @param {Object} jsl JSLAB workspace.
    */
   constructor(jsl) {
@@ -29,6 +31,16 @@ class PRDC_JSLAB_SYMBOLIC_MATH {
   }
 
   static #script_loads = new Map();
+  static #temporary_exports = new Set();
+
+  /**
+   * Identifies a configurable global reserved for a pending classic script.
+   * @param {string} name Global property name.
+   * @returns {boolean} Whether workspace cleanup should preserve the property.
+   */
+  static _isTemporaryFactoryExport(name) {
+    return PRDC_JSLAB_SYMBOLIC_MATH.#temporary_exports.has(name);
+  }
 
   /**
    * Loads a classic CAS runtime script in a document or sandbox worker.
@@ -45,17 +57,24 @@ class PRDC_JSLAB_SYMBOLIC_MATH {
           // Predeclare a configurable property so the classic script's
           // global declaration can be removed before returning to JSLAB.
           Object.defineProperty(globalThis, export_name, { configurable: true, writable: true });
+          PRDC_JSLAB_SYMBOLIC_MATH.#temporary_exports.add(export_name);
         }
         try {
           if(typeof globalThis.importScripts === 'function') {
             globalThis.importScripts(key);
           } else {
-            await new Promise((resolve, reject) => {
+            await new NativePromise((resolve, reject) => {
               const script = document.createElement('script');
+              const finish = (callback, value) => {
+                script.onload = null;
+                script.onerror = null;
+                script.remove();
+                callback(value);
+              };
               script.src = key;
               script.async = true;
-              script.onload = resolve;
-              script.onerror = () => reject(new Error('Unable to load symbolic runtime from ' + key));
+              script.onload = () => finish(resolve);
+              script.onerror = () => finish(reject, new Error('Unable to load symbolic runtime from ' + key));
               document.head.appendChild(script);
             });
           }
@@ -68,6 +87,7 @@ class PRDC_JSLAB_SYMBOLIC_MATH {
           if(previous_export) {
             Object.defineProperty(globalThis, export_name, previous_export);
           } else {
+            PRDC_JSLAB_SYMBOLIC_MATH.#temporary_exports.delete(export_name);
             delete globalThis[export_name];
           }
         }

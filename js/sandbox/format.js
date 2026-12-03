@@ -7,7 +7,7 @@
 
 const { PRDC_JSLAB_TEXT } = require('../other-shared/text');
 
-const { safeStringify: sharedSafeStringify } = require('../other-shared/value-serializer');
+const { PRDC_JSLAB_VALUE_SERIALIZER, safeStringify: sharedSafeStringify } = require('../other-shared/value-serializer');
 
 /**
  * Class for JSLAB format submodule.
@@ -30,6 +30,7 @@ class PRDC_JSLAB_LIB_FORMAT {
   /**
    * Retrieves the MIME type based on the file extension.
    * @param {string} filePath - The path to the file.
+   * @param {string} file_path
    * @returns {string} The corresponding MIME type.
    */
   getContentType(file_path) {
@@ -123,17 +124,8 @@ class PRDC_JSLAB_LIB_FORMAT {
    * @returns {String} Formatted bytes string with appropriate unit.
    */
   formatBytes(bytes, decimals = 2) {
-    if(!+bytes) {
-      return '0 Bytes';
-    }
-
-    const k = 1024;
-    const dm = decimals < 0 ? 0 : decimals;
     const units = ['Bytes', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB', 'ZiB', 'YiB'];
-
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-
-    return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${units[i]}`;
+    return this._formatWithUnits(bytes, decimals, 1024, units);
   }
 
   /**
@@ -143,17 +135,8 @@ class PRDC_JSLAB_LIB_FORMAT {
    * @returns {String} Formatted bits per second string with appropriate unit.
    */
   formatBPS(bps, decimals = 2) {
-    if(!+bps) {
-      return '0 bps';
-    }
-
-    const k = 1000;
-    const dm = decimals < 0 ? 0 : decimals;
     const units = ["bps", "kbps", "Mbps", "Gbps", "Tbps", "Pbps", "Ebps", "Zbps", "Ybps"];
-
-    const i = Math.floor(Math.log(bps) / Math.log(k));
-
-    return `${parseFloat((bps / Math.pow(k, i)).toFixed(dm))} ${units[i]}`;
+    return this._formatWithUnits(bps, decimals, 1000, units);
   }
 
   /**
@@ -163,18 +146,32 @@ class PRDC_JSLAB_LIB_FORMAT {
    * @returns {String} Formatted number string with metric prefix.
    */
   formatPrefix(number, decimals = 2) {
-    if(!+number) {
-      return '0 ';
-    }
-
-    const k = 1000;
-    const dm = decimals < 0 ? 0 : decimals;
     const units = ["", "k", "M", "G", "T", "P", "E", "Z", "Y"];
-
-    const i = Math.floor(Math.log(number) / Math.log(k));
-
-    return `${parseFloat((number / Math.pow(k, i)).toFixed(dm))} ${units[i]}`;
+    return this._formatWithUnits(number, decimals, 1000, units);
   }
+
+  /**
+   * Formats a signed quantity using the largest available unit it reaches.
+   * @param {number} value Quantity in base units.
+   * @param {number} decimals Decimal places for the displayed quantity.
+   * @param {number} base Ratio between successive units.
+   * @param {string[]} units Available units in increasing order.
+   * @returns {string} Formatted quantity and selected unit.
+   */
+  _formatWithUnits(value, decimals, base, units) {
+    value = +value;
+    if(!value || !Number.isFinite(value)) return `${value || 0} ${units[0]}`;
+    const magnitude = Math.abs(value);
+    let unit = 0;
+    let scale = 1;
+    while(unit < units.length - 1 && magnitude >= scale * base) {
+      scale *= base;
+      unit++;
+    }
+    const rounded = (value / scale).toFixed(Math.max(0, decimals));
+    return `${parseFloat(rounded)} ${units[unit]}`;
+  }
+
   /**
    * Formats a number to a specified number of decimal places.
    * @param {Number} number The number to format.
@@ -321,7 +318,7 @@ class PRDC_JSLAB_LIB_FORMAT {
    * @returns {boolean} True if the value is a typed array, false otherwise.
    */
   isTypedArray(value) {
-    return ArrayBuffer.isView(value) && !(value instanceof DataView);
+    return PRDC_JSLAB_VALUE_SERIALIZER.isTypedArray(value);
   }
 
   /**
@@ -355,7 +352,7 @@ class PRDC_JSLAB_LIB_FORMAT {
   }
 
   /**
-   * Compares mixed values for stable sorting.
+   * Compares null and undefined first, then numbers and dates, then case-insensitive text.
    * @param {*} a - First value.
    * @param {*} b - Second value.
    * @returns {number} Comparison result.
@@ -365,12 +362,9 @@ class PRDC_JSLAB_LIB_FORMAT {
       return 0;
     }
 
-    if(a === null || typeof a === 'undefined') {
-      return -1;
-    }
-    if(b === null || typeof b === 'undefined') {
-      return 1;
-    }
+    const a_missing = a === null || a === undefined;
+    const b_missing = b === null || b === undefined;
+    if(a_missing || b_missing) return Number(b_missing) - Number(a_missing);
 
     if(a instanceof Date) {
       a = a.getTime();
@@ -379,7 +373,11 @@ class PRDC_JSLAB_LIB_FORMAT {
       b = b.getTime();
     }
 
-    if(typeof a === 'number' && typeof b === 'number') {
+    const a_numeric = typeof a === 'number';
+    const b_numeric = typeof b === 'number';
+    if(a_numeric !== b_numeric) return a_numeric ? -1 : 1;
+    if(a_numeric) {
+      if(a === b) return 0;
       if(Number.isNaN(a) && Number.isNaN(b)) {
         return 0;
       }
@@ -420,13 +418,7 @@ class PRDC_JSLAB_LIB_FORMAT {
       return i;
     });
 
-    indices.sort((i, j) => {
-      var cmp = this.compareMixedValues(getter(i), getter(j));
-      if(cmp === 0) {
-        cmp = i - j;
-      }
-      return cmp * factor;
-    });
+    indices.sort((i, j) => factor * this.compareMixedValues(getter(i), getter(j)));
     return indices;
   }
 
@@ -507,27 +499,33 @@ class PRDC_JSLAB_LIB_FORMAT {
    * @returns {Array<string>} Parsed fields.
    */
   parseCsvLine(line, delimiter = ',') {
+    if(!line.includes('"')) {
+      return delimiter ? line.split(delimiter) : [line];
+    }
     var out = [];
     var current = '';
     var in_quotes = false;
+    var span_start = 0;
 
     for(var i = 0; i < line.length; i++) {
       var ch = line[i];
       if(ch === '"') {
+        current += line.slice(span_start, i);
         if(in_quotes && line[i + 1] === '"') {
           current += '"';
           i += 1;
         } else {
           in_quotes = !in_quotes;
         }
-      } else if(ch === delimiter && !in_quotes) {
-        out.push(current);
+        span_start = i + 1;
+      } else if(delimiter && !in_quotes && line.startsWith(delimiter, i)) {
+        out.push(current + line.slice(span_start, i));
         current = '';
-      } else {
-        current += ch;
+        i += delimiter.length - 1;
+        span_start = i + 1;
       }
     }
-    out.push(current);
+    out.push(current + line.slice(span_start));
     return out;
   }
 
@@ -538,18 +536,29 @@ class PRDC_JSLAB_LIB_FORMAT {
    * @returns {Array<Array<string>>} Parsed rows.
    */
   parseCsvText(text, delimiter = ',') {
-    var rows = [];
-    var buffer = '';
-    var in_quotes = false;
+    const rows = [];
+    for(const line of this._csvRecords(text)) {
+      if(line.trim().length || (delimiter && line.includes(delimiter))) {
+        rows.push(this.parseCsvLine(line, delimiter));
+      }
+    }
+    return rows;
+  }
 
+  /**
+   * Yields complete CSV records, allowing line breaks inside quoted fields.
+   * @param {string} text CSV text.
+   * @returns {Iterable<string>} Records in source order.
+   */
+  *_csvRecords(text) {
+    let start = 0;
+    let in_quotes = false;
     for(var i = 0; i < text.length; i++) {
       var ch = text[i];
       var next = text[i + 1];
-      buffer += ch;
 
       if(ch === '"') {
         if(in_quotes && next === '"') {
-          buffer += next;
           i += 1;
         } else {
           in_quotes = !in_quotes;
@@ -557,38 +566,31 @@ class PRDC_JSLAB_LIB_FORMAT {
       }
 
       if(!in_quotes && (ch === '\n' || ch === '\r')) {
+        yield text.slice(start, i);
         if(ch === '\r' && next === '\n') {
           i += 1;
         }
-        var line = buffer.trimEnd();
-        if(line.length) {
-          if(line.endsWith('\n') || line.endsWith('\r')) {
-            line = line.slice(0, -1);
-          }
-          rows.push(this.parseCsvLine(line, delimiter));
-        }
-        buffer = '';
+        start = i + 1;
       }
     }
 
-    if(buffer.trim().length) {
-      rows.push(this.parseCsvLine(buffer.trimEnd(), delimiter));
-    }
-    return rows;
+    if(start < text.length) yield text.slice(start);
   }
 
   /**
-   * Detects CSV delimiter from the first non-empty line.
+   * Detects CSV delimiter from the first non-empty record.
    * @param {string} text - Input text.
    * @param {string} [fallback=','] - Fallback delimiter.
    * @returns {string} Detected delimiter.
    */
   detectDelimiter(text, fallback = ',') {
-    var line = String(text || '')
-      .split(/\r?\n/)
-      .find(function(item) {
-        return item.trim().length > 0;
-      });
+    let line;
+    for(const record of this._csvRecords(String(text || ''))) {
+      if(record.trim().length) {
+        line = record;
+        break;
+      }
+    }
     if(!line) {
       return fallback;
     }
@@ -658,53 +660,26 @@ class PRDC_JSLAB_LIB_FORMAT {
    * @returns {*} Aggregated result.
    */
   aggregateValues(values, method) {
-    var valid = values.filter((value) => {
-      return !this.isMissingValue(value);
-    });
-    var m = String(method || '').toLowerCase();
-    if(m === 'count') {
-      return valid.length;
-    }
-    if(!valid.length) {
-      return null;
-    }
-    if(m === 'first') {
-      return valid[0];
-    }
-    if(m === 'last') {
-      return valid[valid.length - 1];
-    }
-
-    var numeric = valid.filter(function(value) {
-      return typeof value === 'number' && !Number.isNaN(value);
-    });
-    if(['sum', 'mean', 'min', 'max'].includes(m)) {
-      if(!numeric.length) {
-        return null;
-      }
-      if(m === 'sum') {
-        return numeric.reduce(function(acc, value) {
-          return acc + value;
-        }, 0);
-      }
-      if(m === 'mean') {
-        return numeric.reduce(function(acc, value) {
-          return acc + value;
-        }, 0) / numeric.length;
-      }
-      if(m === 'min') {
-        return numeric.reduce(function(acc, value) {
-          return Math.min(acc, value);
-        }, numeric[0]);
-      }
-      if(m === 'max') {
-        return numeric.reduce(function(acc, value) {
-          return Math.max(acc, value);
-        }, numeric[0]);
+    const m = String(method || '').toLowerCase();
+    const numeric = ['sum', 'mean', 'min', 'max'].includes(m);
+    let count = 0, result = null;
+    for(let index = 0; index < values.length; index++) {
+      const value = values[index];
+      if(this.isMissingValue(value)) continue;
+      if(m === 'count') {
+        count++;
+      } else if(!numeric) {
+        if(m !== 'last') return value;
+        result = value;
+      } else if(typeof value === 'number' && !Number.isNaN(value)) {
+        count++;
+        if(m === 'min') result = Math.min(result ?? Infinity, value);
+        else if(m === 'max') result = Math.max(result ?? -Infinity, value);
+        else result = (result ?? 0) + value;
       }
     }
-
-    return valid[0];
+    if(m === 'count') return count;
+    return m === 'mean' && count ? result / count : result;
   }
 
   /**
@@ -808,7 +783,7 @@ class PRDC_JSLAB_LIB_FORMAT {
    * @returns {boolean} - True if the object has the key, false otherwise.
    */
   hasKey(object, key) {
-    return object.hasOwnProperty(key);
+    return Object.hasOwn(object, key);
   }
 
   /**
@@ -831,21 +806,26 @@ class PRDC_JSLAB_LIB_FORMAT {
   }
 
   /**
-   * Normalizes an angle to the range of -180 to 180 degrees.
+   * Normalizes an angle to the range [-180, 180) degrees.
    * @param {number} angle - The angle to normalize.
    * @returns {number} The normalized angle.
    */
   normalizeAngle(angle) {
-    return ((angle + 180) % 360 + 360) % 360 - 180;
+    const wrapped = angle % 360;
+    if(wrapped >= 180) return wrapped - 360;
+    if(wrapped < -180) return wrapped + 360;
+    return wrapped === 0 ? 0 : wrapped;
   }
 
   /**
-   * Normalizes an angle to the range of 0 to 360 degrees.
+   * Normalizes an angle to the range [0, 360) degrees.
    * @param {number} angle - The angle to normalize.
    * @returns {number} The normalized angle.
    */
   normalizeAngle360(angle) {
-    return (angle % 360 + 360) % 360;
+    let wrapped = angle % 360;
+    if(wrapped < 0) wrapped += 360;
+    return wrapped === 0 || wrapped === 360 ? 0 : wrapped;
   }
 
   /**
@@ -887,7 +867,13 @@ class PRDC_JSLAB_LIB_FORMAT {
    * @returns {Array} An array containing the pretty-printed data as a string and a boolean indicating if the data was an object.
    */
   prettyPrint(data) {
-    if(Array.isArray(data)) {
+    let array;
+    try {
+      array = Array.isArray(data);
+    } catch {
+      return [this._consoleValue(data), true];
+    }
+    if(array) {
       return [this._consoleValue(data), true];
     }
     var pretty_method = this._getFormattingMethod(data, 'toPrettyString');
@@ -909,56 +895,99 @@ class PRDC_JSLAB_LIB_FORMAT {
    * Creates a JSON-safe DevTools-style remote value without traversing nested objects.
    * Object identities are retained so properties can be requested only when expanded.
    * @param {*} value Runtime value.
+   * @param {boolean} [retain_handle=true] Whether callers need to expand this object later.
    * @returns {Object} Remote value descriptor.
    */
-  _consoleValue(value) {
+  _consoleValue(value, retain_handle = true) {
+    const registry = this._console_objects;
     var type = typeof value;
     var descriptor = {
       __jslab_console_value__: true,
-      type: type,
-      description: this._consoleValueDescription(value)
+      type: type
     };
 
-    if(value === null) {
-      descriptor.type = 'object';
-      descriptor.subtype = 'null';
-      return descriptor;
-    }
-    if(type !== 'object' && type !== 'function') {
-      return descriptor;
-    }
-
-    var id = this._console_object_ids.get(value);
-    if(!id || !this._console_objects.has(id)) {
-      id = String(++this._console_object_serial);
-      this._console_object_ids.set(value, id);
-      this._console_objects.set(id, value);
-      while(this._console_objects.size > this._console_object_limit) {
-        this._console_objects.delete(this._console_objects.keys().next().value);
+    try {
+      descriptor.description = this._consoleValueDescription(value);
+      if(value === null) {
+        descriptor.subtype = 'null';
+        return descriptor;
       }
+      if(type !== 'object' && type !== 'function') return descriptor;
+      if(registry !== this._console_objects) return descriptor;
+      descriptor.subtype = this._consoleValueSubtype(value);
+      descriptor.class_name = this._consoleValueClassName(value);
+      descriptor.preview = this._consoleValuePreview(value);
+    } catch {
+      return { __jslab_console_value__: true, type, description: this._consoleObjectUnavailable().error };
     }
-    descriptor.object_id = id;
-    descriptor.subtype = this._consoleValueSubtype(value);
-    descriptor.class_name = this._consoleValueClassName(value);
-    descriptor.preview = this._consoleValuePreview(value);
+    if(registry !== this._console_objects) return descriptor;
+
+    if(retain_handle) {
+      var id = this._console_object_ids.get(value);
+      if(!id || !registry.has(id)) {
+        id = String(++this._console_object_serial);
+        this._console_object_ids.set(value, id);
+        registry.set(id, value);
+        while(registry.size > this._console_object_limit) {
+          registry.delete(registry.keys().next().value);
+        }
+      }
+      descriptor.object_id = id;
+    }
     return descriptor;
   }
 
   /**
-   * Handles console value class name.
+   * Releases console-owned object references while keeping handle IDs unique.
+   * @returns {void}
+   */
+  _clearConsoleObjects() {
+    this._console_objects = new Map();
+    this._console_object_ids = new WeakMap();
+  }
+
+  /**
+   * Describes a retired console handle consistently for properties and accessors.
+   * @returns {Object} Failure returned to the console.
+   */
+  _consoleObjectUnavailable() {
+    return { success: false, error: this.jsl?.inter?.lang?.string(629) ||
+      'Console object is no longer available.' /* lang-fixed */ };
+  }
+
+  /**
+   * Reads the class label from prototype data properties without invoking getters.
    * @private
+   * @param {*} value Value to describe.
+   * @returns {string} Class label shown in the console.
    */
   _consoleValueClassName(value) {
     try {
-      return value?.constructor?.name || (typeof value === 'function' ? 'Function' : 'Object');
-    } catch(err) {
-      return typeof value === 'function' ? 'Function' : 'Object';
-    }
+      const constructor = this._getFormattingMethod(Object.getPrototypeOf(value), 'constructor');
+      const name = constructor && this._consoleFunctionName(constructor);
+      if(name) return name;
+    } catch{}
+    return typeof value === 'function' ? 'Function' : 'Object';
+  }
+
+  /**
+   * Reads a function's own name without invoking an accessor.
+   * @param {Function} value Function to describe.
+   * @returns {string} Name or an empty string when unavailable.
+   */
+  _consoleFunctionName(value) {
+    try {
+      const name = Object.getOwnPropertyDescriptor(value, 'name')?.value;
+      if(typeof name === 'string') return name;
+    } catch{}
+    return '';
   }
 
   /**
    * Handles console value subtype.
    * @private
+   * @param {*} value
+   * @returns {(string|void)}
    */
   _consoleValueSubtype(value) {
     if(Array.isArray(value)) {
@@ -985,7 +1014,7 @@ class PRDC_JSLAB_LIB_FORMAT {
     if(value instanceof Error) {
       return 'error';
     }
-    if(ArrayBuffer.isView(value)) {
+    if(this.isTypedArray(value)) {
       return 'typedarray';
     }
     if(value instanceof ArrayBuffer) {
@@ -1000,6 +1029,8 @@ class PRDC_JSLAB_LIB_FORMAT {
   /**
    * Handles console value description.
    * @private
+   * @param {*} value
+   * @returns {*}
    */
   _consoleValueDescription(value) {
     if(value === null) {
@@ -1025,41 +1056,57 @@ class PRDC_JSLAB_LIB_FORMAT {
       return String(value);
     }
     if(type === 'function') {
-      var name = value.name || '';
+      var name = this._consoleFunctionName(value);
       return 'ƒ ' + name + '()';
     }
     if(value instanceof Date) {
-      try {
-        return value.toISOString();
-      } catch(err) {
-        return String(value);
-      }
+      return PRDC_JSLAB_VALUE_SERIALIZER.dateText(value);
     }
-    if(value instanceof RegExp || value instanceof Error) {
-      return String(value);
+    if(value instanceof RegExp) {
+      return PRDC_JSLAB_VALUE_SERIALIZER.regExpText(value);
+    }
+    if(value instanceof Error) {
+      const name = PRDC_JSLAB_VALUE_SERIALIZER.dataProperty(value, 'name');
+      const message = PRDC_JSLAB_VALUE_SERIALIZER.dataProperty(value, 'message');
+      const label = typeof name === 'string' ? name : this._consoleValueClassName(value);
+      return typeof message === 'string' && message ? (label ? label + ': ' + message : message) : label;
     }
     var class_name = this._consoleValueClassName(value);
-    if(Array.isArray(value) || ArrayBuffer.isView(value)) {
-      return class_name + '(' + value.length + ')';
+    const indexed_length = this._consoleIndexedLength(value);
+    if(indexed_length !== undefined) {
+      return class_name + '(' + indexed_length + ')';
     }
     if(value instanceof Map || value instanceof Set) {
-      return class_name + '(' + value.size + ')';
+      return class_name + '(' + PRDC_JSLAB_VALUE_SERIALIZER.collectionSize(value) + ')';
     }
     return class_name;
   }
 
   /**
+   * Reads the indexed length without consulting a typed array's property overrides.
+   * @param {*} value Console value to inspect.
+   * @returns {number|undefined} Length of an array or typed array.
+   */
+  _consoleIndexedLength(value) {
+    if(Array.isArray(value)) return value.length;
+    return PRDC_JSLAB_VALUE_SERIALIZER.typedArrayLength(value);
+  }
+
+  /**
    * Handles console value preview.
    * @private
+   * @param {*} value
+   * @returns {Object}
    */
   _consoleValuePreview(value) {
     var parts = [];
     var overflow = false;
     var max_properties = 5;
     try {
+      const indexed_length = this._consoleIndexedLength(value);
       if(value instanceof Map) {
         var map_index = 0;
-        for(const entry of value) {
+        for(const entry of Map.prototype.entries.call(value)) {
           if(map_index++ >= max_properties) {
             overflow = true;
             break;
@@ -1068,32 +1115,32 @@ class PRDC_JSLAB_LIB_FORMAT {
         }
       } else if(value instanceof Set) {
         var set_index = 0;
-        for(const entry of value) {
+        for(const entry of Set.prototype.values.call(value)) {
           if(set_index++ >= max_properties) {
             overflow = true;
             break;
           }
           parts.push(this._consolePreviewText(entry));
         }
-      } else if(Array.isArray(value) || ArrayBuffer.isView(value)) {
-        var preview_length = Math.min(value.length, max_properties);
+      } else if(indexed_length !== undefined) {
+        var preview_length = Math.min(indexed_length, max_properties);
         for(var preview_i = 0; preview_i < preview_length; preview_i++) {
           var indexed = Object.getOwnPropertyDescriptor(value, String(preview_i));
-          parts.push(indexed && 'value' in indexed ? this._consolePreviewText(indexed.value) : 'empty');
+          if(!indexed) parts.push('empty');
+          else parts.push('value' in indexed ? this._consolePreviewText(indexed.value) : '(...)');
         }
-        overflow = value.length > max_properties;
+        overflow = indexed_length > max_properties;
       } else {
-        var descriptors = Object.getOwnPropertyDescriptors(value);
-        var keys = Reflect.ownKeys(descriptors).filter(function(key) {
-          var descriptor = descriptors[key];
-          return typeof key !== 'symbol' && descriptor && descriptor.enumerable;
-        });
-        overflow = keys.length > max_properties;
-        keys.slice(0, max_properties).forEach((key) => {
-          var property = descriptors[key];
-          parts.push((Array.isArray(value) ? '' : key + ': ') +
-            ('value' in property ? this._consolePreviewText(property.value) : '(...)'));
-        });
+        for(const key of Reflect.ownKeys(value)) {
+          if(typeof key === 'symbol') continue;
+          const property = Object.getOwnPropertyDescriptor(value, key);
+          if(!property?.enumerable) continue;
+          if(parts.length === max_properties) {
+            overflow = true;
+            break;
+          }
+          parts.push(key + ': ' + ('value' in property ? this._consolePreviewText(property.value) : '(...)'));
+        }
       }
     } catch(err) {
       overflow = true;
@@ -1104,13 +1151,14 @@ class PRDC_JSLAB_LIB_FORMAT {
   /**
    * Handles console preview text.
    * @private
+   * @param {*} value
+   * @returns {*}
    */
   _consolePreviewText(value) {
-    if(value === null || (typeof value !== 'object' && typeof value !== 'function')) {
-      var text = this._consoleValueDescription(value);
-      return text.length > 80 ? text.slice(0, 77) + '...' : text;
-    }
-    return this._consoleValueDescription(value);
+    const limit = 80;
+    // Escaping can only expand a string, so the preview needs at most this prefix.
+    const text = this._consoleValueDescription(typeof value === 'string' ? value.slice(0, limit) : value);
+    return text.length > limit ? text.slice(0, limit - 3) + '...' : text;
   }
 
   /**
@@ -1122,22 +1170,45 @@ class PRDC_JSLAB_LIB_FORMAT {
    * @returns {Object} Property page.
    */
   _consoleProperties(object_id, offset = 0, limit = 100) {
-    var value = this._console_objects.get(String(object_id));
-    if(value === undefined) {
-      return { success: false, error: this.jsl?.inter?.lang?.string(629) ||
-      'Console object is no longer available.' /* lang-fixed */ };
-    }
+    const registry = this._console_objects;
+    const value = registry.get(String(object_id));
+    if(value === undefined) return this._consoleObjectUnavailable();
+    const describe = item => {
+      if(registry !== this._console_objects) throw Error(this._consoleObjectUnavailable().error);
+      return this._consoleValue(item);
+    };
     offset = Math.max(0, Number(offset) || 0);
     limit = Math.min(200, Math.max(1, Number(limit) || 100));
     var properties = [];
     var entries = [];
+    const addProperty = key => {
+      if(registry !== this._console_objects) throw Error(this._consoleObjectUnavailable().error);
+      const property = Object.getOwnPropertyDescriptor(value, key);
+      if(registry !== this._console_objects) throw Error(this._consoleObjectUnavailable().error);
+      if(!property) return;
+      const item = {
+        name: typeof key === 'symbol' ? '[' + String(key) + ']' : String(key),
+        property: typeof key === 'symbol' ? undefined : String(key),
+        enumerable: !!property.enumerable,
+        configurable: !!property.configurable
+      };
+      if('value' in property) {
+        item.value = describe(property.value);
+        item.writable = !!property.writable;
+      } else {
+        item.accessor = true;
+        item.getter = typeof property.get === 'function';
+        item.setter = typeof property.set === 'function';
+      }
+      properties.push(item);
+    };
     try {
       if(value instanceof Map) {
-        var map_total = value.size;
+        var map_total = PRDC_JSLAB_VALUE_SERIALIZER.collectionSize(value);
         var map_i = 0;
         for(const [entry_key, entry_value] of Map.prototype.entries.call(value)) {
           if(map_i >= offset) {
-            entries.push({ name: String(map_i), key: this._consoleValue(entry_key), value: this._consoleValue(entry_value) });
+            entries.push({ name: String(map_i), key: describe(entry_key), value: describe(entry_value) });
           }
           map_i++;
           if(map_i >= offset + limit) {
@@ -1148,11 +1219,11 @@ class PRDC_JSLAB_LIB_FORMAT {
           next_offset: offset + entries.length < map_total ? offset + entries.length : undefined };
       }
       if(value instanceof Set) {
-        var set_total = value.size;
+        var set_total = PRDC_JSLAB_VALUE_SERIALIZER.collectionSize(value);
         var set_i = 0;
         for(const entry_value of Set.prototype.values.call(value)) {
           if(set_i >= offset) {
-            entries.push({ name: String(set_i), value: this._consoleValue(entry_value) });
+            entries.push({ name: String(set_i), value: describe(entry_value) });
           }
           set_i++;
           if(set_i >= offset + limit) {
@@ -1162,35 +1233,29 @@ class PRDC_JSLAB_LIB_FORMAT {
         return { success: true, entries: entries, total: set_total,
           next_offset: offset + entries.length < set_total ? offset + entries.length : undefined };
       }
-      if(Array.isArray(value) || ArrayBuffer.isView(value)) {
-        var indexed_total = value.length + 1;
-        var indexed_end = Math.min(value.length, offset + limit);
+      const indexed_length = this._consoleIndexedLength(value);
+      if(indexed_length !== undefined) {
+        var indexed_total = indexed_length + 1;
+        var indexed_end = Math.min(indexed_length, offset + limit);
         for(var indexed_i = offset; indexed_i < indexed_end; indexed_i++) {
-          var indexed_descriptor = Object.getOwnPropertyDescriptor(value, String(indexed_i));
-          if(indexed_descriptor) {
-            properties.push({ name: String(indexed_i), enumerable: true,
-              configurable: !!indexed_descriptor.configurable,
-              writable: !!indexed_descriptor.writable,
-              value: this._consoleValue(indexed_descriptor.value) });
-          }
+          addProperty(String(indexed_i));
         }
-        if(offset <= value.length && offset + limit > value.length) {
+        if(offset <= indexed_length && offset + limit > indexed_length) {
           properties.push({ name: 'length', enumerable: false, configurable: false,
-            writable: Array.isArray(value), value: this._consoleValue(value.length) });
+            writable: Array.isArray(value), value: describe(indexed_length) });
         }
         var indexed_next = offset + limit < indexed_total ? offset + limit : undefined;
         if(indexed_next === undefined) {
           var indexed_prototype = Object.getPrototypeOf(value);
           if(indexed_prototype !== null) {
             properties.push({ name: '[[Prototype]]', internal: true,
-              value: this._consoleValue(indexed_prototype) });
+              value: describe(indexed_prototype) });
           }
         }
         return { success: true, properties: properties, total: indexed_total,
           next_offset: indexed_next };
       }
-      var descriptors = Object.getOwnPropertyDescriptors(value);
-      var keys = Reflect.ownKeys(descriptors);
+      var keys = Reflect.ownKeys(value);
       var property_order = new Intl.Collator(undefined, { numeric: true, sensitivity: 'variant' });
       keys.sort(function(a, b) {
         if(typeof a === 'symbol') {
@@ -1202,32 +1267,16 @@ class PRDC_JSLAB_LIB_FORMAT {
         }
         return property_order.compare(String(a), String(b));
       });
-      keys.slice(offset, offset + limit).forEach((key) => {
-        var property = descriptors[key];
-        var item = {
-          name: typeof key === 'symbol' ? '[' + String(key) + ']' : String(key),
-          property: typeof key === 'symbol' ? undefined : String(key),
-          enumerable: !!property.enumerable,
-          configurable: !!property.configurable
-        };
-        if('value' in property) {
-          item.value = this._consoleValue(property.value);
-          item.writable = !!property.writable;
-        } else {
-          item.accessor = true;
-          item.getter = typeof property.get === 'function';
-          item.setter = typeof property.set === 'function';
-        }
-        properties.push(item);
-      });
-      if(offset + properties.length >= keys.length) {
+      const next_offset = offset + limit < keys.length ? offset + limit : undefined;
+      for(const key of keys.slice(offset, offset + limit)) addProperty(key);
+      if(registry !== this._console_objects) return this._consoleObjectUnavailable();
+      if(next_offset === undefined) {
         var prototype = Object.getPrototypeOf(value);
         if(prototype !== null) {
-          properties.push({ name: '[[Prototype]]', internal: true, value: this._consoleValue(prototype) });
+          properties.push({ name: '[[Prototype]]', internal: true, value: describe(prototype) });
         }
       }
-      return { success: true, properties: properties, total: keys.length,
-        next_offset: offset + Math.min(limit, properties.length) < keys.length ? offset + limit : undefined };
+      return { success: true, properties: properties, total: keys.length, next_offset };
     } catch(err) {
       return { success: false, error: err && err.message ? err.message : String(err) };
     }
@@ -1242,18 +1291,19 @@ class PRDC_JSLAB_LIB_FORMAT {
    * @private
    */
   _consoleAccessor(object_id, property) {
-    var value = this._console_objects.get(String(object_id));
-    if(value === undefined) {
-      return { success: false, error: this.jsl?.inter?.lang?.string(629) ||
-      'Console object is no longer available.' /* lang-fixed */ };
-    }
+    const registry = this._console_objects;
+    const value = registry.get(String(object_id));
+    if(value === undefined) return this._consoleObjectUnavailable();
     try {
       var descriptor = Object.getOwnPropertyDescriptor(value, String(property));
+      if(registry !== this._console_objects) return this._consoleObjectUnavailable();
       if(!descriptor || typeof descriptor.get !== 'function') {
         return { success: false, error: this.jsl?.inter?.lang?.string(633) ||
           'Getter is not available.' /* lang-fixed */ };
       }
-      return { success: true, value: this._consoleValue(descriptor.get.call(value)) };
+      const result = descriptor.get.call(value);
+      if(registry !== this._console_objects) return this._consoleObjectUnavailable();
+      return { success: true, value: this._consoleValue(result) };
     } catch(err) {
       return { success: false, error: err && err.message ? err.message : String(err) };
     }
@@ -1320,23 +1370,20 @@ class PRDC_JSLAB_LIB_FORMAT {
 
   /**
    * Finds a formatting data method without invoking getters.
+   * @param {*} value
+   * @param {*} name
+   * @returns {*}
    */
   _getFormattingMethod(value, name) {
-    if(value === null || (typeof value !== 'object' && typeof value !== 'function')) {
-      return;
-    }
-    try {
-      for(var current = value; current; current = Object.getPrototypeOf(current)) {
-        var descriptor = Object.getOwnPropertyDescriptor(current, name);
-        if(descriptor) {
-          return typeof descriptor.value === 'function' ? descriptor.value : undefined;
-        }
-      }
-    } catch(err) {}
+    const property = PRDC_JSLAB_VALUE_SERIALIZER.dataProperty(value, name);
+    return typeof property === 'function' ? property : undefined;
   }
 
   /**
    * Stores a one-shot legacy stringify depth without modifying the inspected value.
+   * @param {*} data
+   * @param {*} depth
+   * @returns {*}
    */
   _setSafeStringifyDepth(data, depth) {
     if(data !== null && (typeof data === 'object' || typeof data === 'function')) {
@@ -1405,7 +1452,10 @@ class PRDC_JSLAB_LIB_FORMAT {
    * @returns {number} The count of decimal places.
    */
   countDecimalPlaces(num) {
-    return num > 1 ? 0 : (num.toString().split('.')[1] || '').match(/^0*/)[0].length + 1;
+    const [mantissa, exponent = '0'] = String(num).split('e');
+    const decimal = mantissa.indexOf('.');
+    const fraction_length = decimal < 0 ? 0 : mantissa.length - decimal - 1;
+    return Math.max(0, fraction_length - Number(exponent));
   }
 
   /**
@@ -1414,9 +1464,11 @@ class PRDC_JSLAB_LIB_FORMAT {
    * @returns {string} The updated text with file links replaced by HTML spans.
    */
   replaceEditorLinks(text) {
-    var regex = /(.+?):(\d+):(\d+):/g;
+    // Consume the rest of a plain line so the search cannot restart at each character.
+    const regex = /(.+?):(\d+):(\d+):|.+/g;
 
     return text.replace(regex, (match, filePath, lineNumber, charPos) => {
+      if(filePath === undefined) return match;
       return `<span class="open-editor" file_path="${filePath}" line_number="${lineNumber}" char_pos="${charPos}">${match}</span>`;
     });
   }
@@ -1541,7 +1593,7 @@ class PRDC_JSLAB_LIB_FORMAT {
       return " ".repeat(left) + s + " ".repeat(right);
     };
 
-    function normalizeAlign(align, nCol) {
+    const normalizeAlign = (align, nCol) => {
       if(Array.isArray(align)) {
         if(align.length !== nCol) {
           throw new Error(this.jsl.inter.lang.string(285));
@@ -1556,7 +1608,7 @@ class PRDC_JSLAB_LIB_FORMAT {
         return Array.from({ length: nCol }, () => align[0] || "c");
       }
       return Array.from({ length: nCol }, () => "c");
-    }
+    };
 
     let optPos = args.length; // index where options start
     for(let i = 0; i < args.length; i++) {
@@ -1718,8 +1770,7 @@ class PRDC_JSLAB_LIB_FORMAT {
 
     // widths
     const vnWidth = varNames.map((x) => x.length);
-    const rnWidth = rowNames.map((x) => x.length);
-    const maxRnWidth = rn_tab ? Math.max(...rnWidth, 0) : 0;
+    const maxRnWidth = rn_tab ? rowNames.reduce((width, name) => Math.max(width, name.length), 0) : 0;
 
     const colDataWidth = Array(N_col).fill(0);
     for(let j = 0; j < N_col; j++) {

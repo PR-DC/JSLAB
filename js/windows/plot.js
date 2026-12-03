@@ -19,8 +19,14 @@ class PRDC_JSLAB_PLOT_VIEWER {
     this.plot_cont;
 
     this.update_queue = new Map();
-    this.frame_requested = false;
+    this._draw_queue = [];
+    this._image_captures = new Set();
+    this.update_frame = undefined;
     this.drawing = false;
+    this._onWindowResize = () => this.resize();
+    globalThis.addEventListener?.('resize', this._onWindowResize);
+    globalThis.addEventListener?.('beforeunload', () => this._close(), { once: true });
+    globalThis.__JSLAB_RENDERER_CLOSE__ = () => this._close();
   }
 
   /**
@@ -92,8 +98,11 @@ class PRDC_JSLAB_PLOT_VIEWER {
 
   /**
    * Set a new plot container to the figure content.
+   * @returns {void}
    */
   setCont() {
+    if(this.closed) return;
+    this.remove();
     this.plot_cont = document.createElement('div');
     this.plot_cont.className = 'plot-cont';
     this.figure_content.appendChild(this.plot_cont);
@@ -105,14 +114,127 @@ class PRDC_JSLAB_PLOT_VIEWER {
    * @param {Array} traces - Data traces for the plot.
    * @param {Object} layout - Layout configuration for the plot.
    * @param {Object} config - Additional configuration settings for the plot.
+   * @returns {Promise<Element|undefined>} Container that was successfully drawn.
    */
   async newPlot(plot_in, traces, layout, config) {
-    if(this.mesh_animation) {
-      this.mesh_animation.dispose();
-      this.mesh_animation = null;
+    return this._drawPlot(layout, [traces, layout, { ...config, responsive: false }]);
+  }
+
+  /**
+   * Draws a plot on a container that has not been used by an earlier plot.
+   * @param {Object} layout Layout used to determine which fonts to load.
+   * @param {Array} args Plotly newPlot arguments following the container.
+   * @returns {Promise<Element|undefined>} Container that was successfully drawn.
+   */
+  async _drawPlot(layout, args) {
+    if(this.closed || !this.plot_cont) return;
+    if(this._render_container === this.plot_cont || this.drawing) this.setCont();
+    const container = this.plot_cont;
+    this._render_container = container;
+    const build = this._building = { container };
+    const canceled = new Promise(resolve => { build.cancel = () => resolve(false); });
+    this._cancelUpdates();
+    try {
+      this._disposeMeshAnimation();
+      const draw = async () => {
+        await this._loadLayoutFonts(layout);
+        if(!this._ownsContainer(container)) return false;
+        await Plotly.newPlot(container, ...args);
+        return true;
+      };
+      if(await Promise.race([draw(), canceled]) && this._ownsContainer(container)) return container;
+    } catch(error) {
+      if(this._ownsContainer(container)) throw error;
+    } finally {
+      if(this._building === build) {
+        this._building = undefined;
+        this._startNextDraw();
+        this._scheduleUpdate();
+      }
     }
-    await this._loadLayoutFonts(layout);
-    await Plotly.newPlot(this.plot_cont, traces, layout, config);
+  }
+
+  /**
+   * Checks whether a captured container still owns rendering in this figure.
+   * @param {Element} container Container captured by a plot operation.
+   * @returns {boolean} Whether the operation can still use the figure.
+   */
+  _ownsContainer(container) {
+    return !this.closed && Boolean(container) && this.plot_cont === container;
+  }
+
+  /**
+   * Queues a renderer operation so it can safely share Plotly's mutable graph state.
+   * @param {Element} container Plot container owned by the operation.
+   * @param {Function} draw Starts the operation when the renderer is ready.
+   * @param {Function} [prepare] Optional async preparation outside the draw queue's active slot.
+   * @returns {Promise<*>|undefined} Operation result or undefined after removal.
+   */
+  _enqueueDraw(container, draw, prepare) {
+    if(!this._ownsContainer(container)) return;
+    const task = { container, draw, ready: !prepare, needs_preparation: Boolean(prepare) };
+    task.completion = new Promise((resolve, reject) => {
+      task.resolve = resolve;
+      task.reject = reject;
+      this._draw_queue.push(task);
+    });
+    if(prepare) this._prepareDraw(task, prepare);
+    else this._startNextDraw();
+    return task.completion;
+  }
+
+  /**
+   * Prepares a queued draw while ready operations continue to use the renderer.
+   * @param {Object} task Draw waiting for preparation.
+   * @param {Function} prepare Reads prerequisites such as fonts.
+   * @returns {Promise<void>} Preparation completion.
+   */
+  async _prepareDraw(task, prepare) {
+    try {
+      await prepare();
+      if(!this._ownsContainer(task.container)) return;
+      task.ready = true;
+      this._startNextDraw();
+    } catch(error) {
+      if(!this._ownsContainer(task.container)) return;
+      this._draw_queue.splice(this._draw_queue.indexOf(task), 1);
+      task.reject(error);
+      this._startNextDraw();
+    }
+  }
+
+  /**
+   * Runs ready mutations, preserving the order of layout changes that load fonts.
+   * @returns {Promise<void>}
+   */
+  async _startNextDraw() {
+    if(this._active_draw || this._building) return;
+    const first_prepared = this._draw_queue.find(task => task.needs_preparation);
+    const index = this._draw_queue.findIndex(task => task.ready && (!task.needs_preparation || task === first_prepared));
+    if(index === -1) return;
+    const [task] = this._draw_queue.splice(index, 1);
+    this._active_draw = task;
+    try {
+      const result = await task.draw();
+      if(this._ownsContainer(task.container)) task.resolve(result);
+    } catch(error) {
+      if(this._ownsContainer(task.container)) task.reject(error);
+    } finally {
+      if(this._active_draw === task) {
+        this._active_draw = undefined;
+        this._startNextDraw();
+      }
+    }
+  }
+
+  /**
+   * Settles operations before removing their container, even if Plotly is still awaiting work.
+   * @returns {void}
+   */
+  _cancelDraws() {
+    this._active_draw?.resolve();
+    this._active_draw = undefined;
+    for(const task of this._draw_queue.splice(0)) task.resolve();
   }
 
   /**
@@ -121,9 +243,10 @@ class PRDC_JSLAB_PLOT_VIEWER {
    * @returns {boolean} Whether shader-based rigid playback is available.
    */
   initMeshAnimation(snapshot) {
+    if(this.closed || !this.plot_cont?.data) return false;
     try {
+      this._disposeMeshAnimation();
       this.mesh_animation = new PRDC_JSLAB_PLOT_MESH_ANIMATION(this, snapshot);
-      window.addEventListener('beforeunload', () => this.mesh_animation?.dispose(), { once: true });
       return true;
     } catch(error) {
       return false;
@@ -133,30 +256,36 @@ class PRDC_JSLAB_PLOT_VIEWER {
   /**
    * Applies native rigid transforms without recalculating Plotly traces.
    * @param {Float32Array[]} matrices World transforms in initial mesh order.
+   * @returns {void}
    */
   updateMeshTransforms(matrices) {
-    this.mesh_animation.update(matrices);
+    this.mesh_animation?.update(matrices);
+  }
+
+  /**
+   * Restores mesh draw methods and releases the world-coordinate snapshot.
+   * @returns {void}
+   */
+  _disposeMeshAnimation() {
+    const animation = this.mesh_animation;
+    this.mesh_animation = null;
+    animation?.dispose();
   }
 
   /**
    * Queues trace-update objects for the next animation-frame batch flush.
-   * @param {Object} traces - The trace data to apply styling changes to.
-   * @param {number} N - The index or length of data for styling adjustments.
+   * @param {Object|Object[]} traces Trace updates to apply.
+   * @param {number|number[]} [N] Trace indices, or all traces when omitted.
+   * @returns {void}
    */
   updateData(traces, N) {
-    var obj = this;
+    if(this.closed || !this.plot_cont?.data) return;
     traces = Array.isArray(traces) ? traces : [traces];
     var idxs = typeof N === 'undefined'
       ? this.plot_cont.data.map((_, i) => i)
       : (Array.isArray(N) ? N : [N]);
 
-    idxs.forEach(function(idx, k) {
-      if(idx == null || Number.isNaN(idx)) {
-        return;
-      }
-      var update = (traces.length === idxs.length) ? traces[k] : traces[0];
-      obj.update_queue.set(idx, { ...obj.update_queue.get(idx), ...update });
-    });
+    idxs.forEach((idx, k) => this._queueTraceUpdate(idx, traces.length === idxs.length ? traces[k] : traces[0]));
 
     this._scheduleUpdate();
   }
@@ -164,86 +293,163 @@ class PRDC_JSLAB_PLOT_VIEWER {
   /**
    * Queues trace-update objects for the next animation-frame batch flush.
    * @param {Object|Object[]} data - Single trace or array of traces, each with an `id` and properties to restyle.
+   * @returns {void}
    */
   updateDataById(data) {
-    var obj = this;
-    var list = Array.isArray(data) ? data : [data];
-
-    list.forEach(function(item) {
-      if(!item || !item.id) {
-        return;
+    if(this.closed || !this.plot_cont?.data) return;
+    const list = Array.isArray(data) ? data : [data];
+    const batch = list.length > 1 ? { refreshed: false } : undefined;
+    for(const item of list) {
+      const id = item?.id;
+      if(id || id === 0) {
+        const index = this._traceIndexById(id, batch);
+        this._queueTraceUpdate(index < 0 && typeof id === 'number' ? id : index, item);
       }
-      obj.update_queue.set(item.id, { ...obj.update_queue.get(item.id), ...item });
-    });
+    }
 
     this._scheduleUpdate();
   }
 
   /**
+   * Resolves a trace ID against the current Plotly data array.
+   * @param {number|string} key Trace ID supplied by the caller.
+   * @param {Object} [batch] Tracks whether misses have already refreshed the lookup in this batch.
+   * @returns {number} Trace index or -1 if the ID is missing.
+   */
+  _traceIndexById(key, batch) {
+    if(key == null) return -1;
+    const data = this.plot_cont.data;
+    const cached_index = this._trace_lookup?.indices.get(key);
+    if(this._trace_lookup?.data !== data || this._trace_lookup.length !== data.length ||
+        (cached_index !== undefined && data[cached_index]?.id !== key) ||
+        (cached_index === undefined && batch?.refreshed === false)) {
+      const indices = new Map();
+      data.forEach((trace, index) => {
+        if(trace && !indices.has(trace.id)) indices.set(trace.id, index);
+      });
+      this._trace_lookup = { data, length: data.length, indices };
+      if(batch) batch.refreshed = true;
+    }
+    return this._trace_lookup.indices.get(key) ?? (batch ? -1 : data.findIndex(trace => trace?.id === key));
+  }
+
+  /**
+   * Keeps the latest value of each property for an existing trace until its next draw.
+   * @param {number|string} key Trace index or ID supplied by the caller.
+   * @param {Object} update Latest trace values.
+   * @returns {void}
+   */
+  _queueTraceUpdate(key, update) {
+    const index = typeof key === 'number' ? key : this._traceIndexById(key);
+    if(!Number.isInteger(index) || index < 0 || !update) return;
+    const trace = this.plot_cont.data[index];
+    if(!trace) return;
+    const has_id = typeof trace.id === 'string' || typeof trace.id === 'number';
+    const id = has_id && this._traceIndexById(trace.id) === index ? trace.id : undefined;
+    const queue_key = id ?? trace;
+    const entry = this.update_queue.get(queue_key) || { trace, index, id, properties: new Map() };
+    entry.trace = trace;
+    entry.index = index;
+    const { properties } = entry;
+    const set = (name, value) => {
+      properties.delete(name);
+      const normalized = Array.isArray(value) && value.length === 1 && Array.isArray(value[0]) ? value[0] : value;
+      properties.set(name, normalized);
+    };
+    for(const [name, value] of Object.entries(update)) {
+      if(name === 'id') continue;
+      if(value && typeof value === 'object' && !Array.isArray(value) && !ArrayBuffer.isView(value)) {
+        for(const [property, nested] of Object.entries(value)) set(name + '.' + property, nested);
+      } else {
+        set(name, value);
+      }
+    }
+    if(properties.size) this.update_queue.set(queue_key, entry);
+  }
+
+  /**
    * Schedules the latest queued data after the current Plotly draw completes.
+   * @returns {void}
    */
   _scheduleUpdate() {
-    if(this.frame_requested || this.drawing || !this.update_queue.size) {
+    if(this.closed || !this.plot_cont || this.update_frame !== undefined ||
+        this._building?.container === this.plot_cont || this.drawing || !this.update_queue.size) {
       return;
     }
-    this.frame_requested = true;
-    requestAnimationFrame(() => this._flushUpdates());
+    const container = this.plot_cont;
+    const frame = requestAnimationFrame(() => {
+      if(this.update_frame !== frame || !this._ownsContainer(container)) return;
+      this._flushUpdates().catch(error => {
+        if(this._ownsContainer(container)) console.error(error);
+      });
+    });
+    this.update_frame = frame;
+  }
+
+  /**
+   * Releases pending work owned by a plot container.
+   * @returns {void}
+   */
+  _cancelUpdates() {
+    if(this.update_frame !== undefined) {
+      cancelAnimationFrame(this.update_frame);
+      this.update_frame = undefined;
+    }
+    this.update_queue.clear();
+  }
+
+  /**
+   * Releases the plot while its renderer and graphics context are still available.
+   * @returns {void}
+   */
+  _close() {
+    if(this.closed) return;
+    this.closed = true;
+    globalThis.removeEventListener?.('resize', this._onWindowResize);
+    this.remove();
+  }
+
+  /**
+   * Removes the current plot container without forwarding queued updates to its replacement.
+   * @returns {void}
+   */
+  remove() {
+    const container = this.plot_cont;
+    this.plot_cont = undefined;
+    this._render_container = undefined;
+    this._building?.cancel();
+    this._building = undefined;
+    this._trace_lookup = undefined;
+    this.drawing = false;
+    this._cancelUpdates();
+    this._cancelResize();
+    this._cancelDraws();
+    for(const resolve of this._image_captures) resolve();
+    this._image_captures.clear();
+    try {
+      this._disposeMeshAnimation();
+    } finally {
+      if(container) {
+        try { Plotly.purge?.(container); } finally { container.remove(); }
+      }
+    }
   }
 
   /**
    * Flushes all queued updates (internal).
+   * @returns {Promise<void>}
    */
   async _flushUpdates() {
-    var obj = this;
-    this.frame_requested = false;
-    if(this.drawing || !this.update_queue.size) {
+    this.update_frame = undefined;
+    if(this.closed || !this.plot_cont || this.drawing || !this.update_queue.size) {
       return;
     }
-    var updates = this.update_queue;
-    this.update_queue = new Map();
-
-    var restyle_indices = [];
-    var restyle_props = {};
-
-    updates.forEach((update, key) => {
-      var idx = (typeof key === 'number')
-        ? key
-        : obj.plot_cont.data.findIndex(t => t.id === key);
-
-      var flat = {};
-      for(var prop in update) {
-        if(prop === 'id') {
-          continue;
-        }
-        var val = update[prop];
-
-        if(val && typeof val === 'object' && !Array.isArray(val) && !ArrayBuffer.isView(val)) {
-          for(var sub in val) {
-            flat[`${prop}.${sub}`] = val[sub];
-          }
-        } else {
-          flat[prop] = val;
-        }
-      }
-
-      if(idx !== -1 && obj.plot_cont.data[idx]) {
-        var slot = restyle_indices.push(idx) - 1;
-        for(var prop in flat) {
-          if(!restyle_props[prop]) {
-            restyle_props[prop] = [];
-          }
-          var v = flat[prop];
-          restyle_props[prop][slot] =
-            Array.isArray(v) && v.length === 1 && Array.isArray(v[0]) ? v[0] : v;
-        }
-      }
-    });
-
-    if(restyle_indices.length) {
-      this.drawing = true;
-      try {
-        await Plotly.restyle(this.plot_cont, restyle_props, restyle_indices);
-      } finally {
+    const container = this.plot_cont;
+    const draw = this.drawing = {};
+    try {
+      await this._enqueueDraw(container, () => this._applyUpdates(container));
+    } finally {
+      if(this.drawing === draw) {
         this.drawing = false;
         this._scheduleUpdate();
       }
@@ -251,57 +457,281 @@ class PRDC_JSLAB_PLOT_VIEWER {
   }
 
   /**
+   * Waits for earlier draws and applies queued trace data before an export reads the plot.
+   * @returns {Promise<*>|undefined} Completion of the export flush.
+   */
+  flushUpdates() {
+    if(!this._building && !this._active_draw && !this._draw_queue.length && !this.drawing && !this.update_queue.size) return;
+    const container = this.plot_cont;
+    const flush = () => this._enqueueDraw(container, () => this._applyUpdates(container));
+    // Ordinary draws can overtake layout preparation, but exports must include it.
+    const preparing = this._draw_queue.filter(task => !task.ready).map(task => task.completion);
+    return preparing.length ? Promise.allSettled(preparing).then(flush) : flush();
+  }
+
+  /**
+   * Applies the latest queued properties to each trace when the renderer becomes available.
+   * @param {Element} container Plot that owns the queued traces.
+   * @returns {Promise<*>|undefined} Plotly restyle completion.
+   */
+  _applyUpdates(container) {
+    var updates = this.update_queue;
+    this.update_queue = new Map();
+
+    const restyle_indices = [];
+    const restyle_props = new Map();
+    const lookup = {};
+    for(const entry of updates.values()) {
+      const index = this._queuedTraceIndex(container.data, entry, lookup);
+      if(index < 0) continue;
+      const slot = restyle_indices.push(index) - 1;
+      for(const [name, value] of entry.properties) {
+        let values = restyle_props.get(name);
+        if(!values) {
+          values = [];
+          restyle_props.set(name, values);
+        }
+        values[slot] = value;
+      }
+    }
+
+    if(restyle_indices.length) {
+      // Plotly rejects a restyle containing both an attribute and one of its descendants.
+      for(const name of restyle_props.keys()) {
+        for(const separator of name.matchAll(/[.\[]/g)) {
+          if(restyle_props.has(name.slice(0, separator.index))) {
+            return this._applyOverlappingUpdates(container, updates);
+          }
+        }
+      }
+      // Plotly repeats short property arrays across the selected traces.
+      for(const values of restyle_props.values()) values.length = restyle_indices.length;
+      return Plotly.restyle(container, Object.fromEntries(restyle_props), restyle_indices);
+    }
+  }
+
+  /**
+   * Resolves a queued trace after reordering or cloning by Plotly.
+   * @param {Array} data Current Plotly traces.
+   * @param {Object} entry Original trace, index and optional trace ID.
+   * @param {Object} [lookup] Shared lookup for a batch reading the same trace array synchronously.
+   * @returns {number} Current index or -1 if the trace cannot be identified.
+   */
+  _queuedTraceIndex(data, { trace, index, id }, lookup) {
+    if(data[index] === trace) return index;
+    if(lookup) {
+      if(!lookup.traces) {
+        lookup.traces = new Map();
+        lookup.ids = new Map();
+        data.forEach((candidate, position) => {
+          if(!lookup.traces.has(candidate)) lookup.traces.set(candidate, position);
+          const candidate_id = candidate?.id;
+          if(typeof candidate_id === 'string' || typeof candidate_id === 'number') {
+            lookup.ids.set(candidate_id, lookup.ids.has(candidate_id) ? -1 : position);
+          }
+        });
+      }
+      return lookup.traces.get(trace) ?? lookup.ids.get(id) ?? -1;
+    }
+    const moved = data.indexOf(trace);
+    if(moved >= 0 || id === undefined) return moved;
+    const sameId = candidate => candidate?.id === id;
+    const named = data.findIndex(sameId);
+    return named === data.findLastIndex(sameId) ? named : -1;
+  }
+
+  /**
+   * Batches overlapping attributes while preserving the update order of each trace.
+   * @param {Element} container Plot that owns the queued traces.
+   * @param {Map} updates Latest ordered properties by trace identity.
+   * @returns {Promise<void>} Restyle completion.
+   */
+  async _applyOverlappingUpdates(container, updates) {
+    const pending = new Map();
+    for(const entry of updates.values()) {
+      const properties = entry.properties.entries();
+      pending.set(entry, { properties, current: properties.next() });
+    }
+    while(pending.size && this._ownsContainer(container)) {
+      const first = pending.values().next().value;
+      const [name] = first.current.value;
+      const indices = new Set();
+      const values = [];
+      const lookup = {};
+      for(const [entry, cursor] of pending) {
+        const [property, value] = cursor.current.value;
+        if(property !== name) continue;
+        const index = this._queuedTraceIndex(container.data, entry, lookup);
+        if(index < 0) {
+          pending.delete(entry);
+          continue;
+        }
+        if(indices.has(index)) continue;
+        indices.add(index);
+        values.push(value);
+        cursor.current = cursor.properties.next();
+        if(cursor.current.done) pending.delete(entry);
+      }
+      if(indices.size) await Plotly.restyle(container, { [name]: values }, Array.from(indices));
+    }
+  }
+
+  /**
    * Updates the layout of the existing plot.
    * @param {Object} layout - Layout configuration to apply to the plot.
+   * @returns {Promise<void>|undefined} Completion of the layout change.
    */
-  async relayout(layout) {
-    await this._loadLayoutFonts(layout);
-    await Plotly.relayout(this.plot_cont, layout);
+  relayout(layout) {
+    const container = this.plot_cont;
+    return this._enqueueDraw(container, () => Plotly.relayout(container, layout), () => {
+      // Keep all layout changes ordered, but only prepare fonts when the layout changes them.
+      if(layout && (Object.hasOwn(layout, 'font') || Object.hasOwn(layout, 'font.family') ||
+          Object.hasOwn(layout, 'font.size') || Object.hasOwn(layout.legend ?? {}, 'font') ||
+          Object.hasOwn(layout, 'legend.font.family') || Object.hasOwn(layout, 'legend.font.size'))) {
+        return this._loadLayoutFonts(layout);
+      }
+    });
   }
 
   /**
    * Restyles the plot with updated trace data.
    * @param {Object} traces - The trace data to apply styling changes to.
    * @param {number} N - The index or length of data for styling adjustments.
+   * @returns {Promise<*>|undefined} Completion of the trace style change.
    */
   restyle(traces, N) {
-    Plotly.restyle(this.plot_cont, traces, N);
+    const container = this.plot_cont;
+    return this._enqueueDraw(container, async () => {
+      this._trace_lookup = undefined;
+      try {
+        return await Plotly.restyle(container, traces, N);
+      } finally {
+        if(this._ownsContainer(container)) this._trace_lookup = undefined;
+      }
+    });
   }
 
   /**
-   * Resizes the plot to fit its container.
+   * Queues an autosize at the next frame, sharing it with other pending resize requests.
+   * @returns {Promise<void>|undefined} Resize completion or cancellation on removal.
    */
   resize() {
-    Plotly.Plots.resize(this.plot_cont);
+    const container = this.plot_cont;
+    if(!this._ownsContainer(container) || !container.layout) return;
+    if(!this._queued_resize) {
+      const request = { container };
+      request.promise = new Promise((resolve, reject) => {
+        request.resolve = resolve;
+        request.reject = reject;
+      });
+      request.promise.catch(error => {
+        if(this._ownsContainer(container)) console.error(error);
+      });
+      this._queued_resize = request;
+      this._scheduleResize();
+    }
+    return this._queued_resize.promise;
+  }
+
+  /**
+   * Schedules one resize frame when the preceding resize has finished.
+   * @returns {void}
+   */
+  _scheduleResize() {
+    const request = this._queued_resize;
+    if(!request || this._active_resize || request.frame !== undefined) return;
+    request.frame = requestAnimationFrame(() => {
+      if(this._queued_resize !== request) return;
+      this._queued_resize = undefined;
+      this._active_resize = request;
+      this._applyResize(request);
+    });
+  }
+
+  /**
+   * Updates the dimensions without adding a resize action to Plotly's undo history.
+   * @param {Object} request Resize request and its container.
+   * @returns {Promise<void>}
+   */
+  async _applyResize(request) {
+    const { container } = request;
+    try {
+      await this._enqueueDraw(container, async () => {
+        const layout = container.layout;
+        if(!layout || (layout.width && layout.height) || !container.getClientRects().length) return;
+        const { changed, autoplay } = container;
+        container.autoplay = true;
+        try {
+          await Plotly.relayout(container, { autosize: true });
+        } finally {
+          if(this._ownsContainer(container)) {
+            container.autoplay = autoplay;
+            container.changed = changed;
+          }
+        }
+      });
+      request.resolve();
+    } catch(error) {
+      if(this._ownsContainer(container)) request.reject(error);
+    } finally {
+      if(this._active_resize === request) {
+        this._active_resize = undefined;
+        this._scheduleResize();
+      }
+    }
+  }
+
+  /**
+   * Cancels queued work and settles callers before the old plot is purged.
+   * @returns {void}
+   */
+  _cancelResize() {
+    const queued = this._queued_resize;
+    if(queued?.frame !== undefined) cancelAnimationFrame(queued.frame);
+    queued?.resolve();
+    this._active_resize?.resolve();
+    this._queued_resize = undefined;
+    this._active_resize = undefined;
   }
 
   /**
    * Converts the plot to an image.
    * @param {string} ext - The image format extension (e.g., 'png', 'jpeg').
    * @param {Array} size - Optional size of image.
-   * @returns {String} Image of the plot.
+   * @returns {Promise<string|undefined>} Image data URL or undefined after removal.
    */
   async toImage(ext, size) {
-    var width = this.plot_cont.clientWidth;
-    var height =  this.plot_cont.clientHeight;
+    const container = this.plot_cont;
+    if(!this._ownsContainer(container) || !container.data) return;
+    var width = container.clientWidth;
+    var height = container.clientHeight;
     if(typeof size != 'undefined') {
       width = size[0];
       height = size[1];
     }
     var source = this.mesh_animation ? { data: this.mesh_animation.exportData(),
-      layout: this.plot_cont.layout, config: this.plot_cont._context } : this.plot_cont;
-    return await Plotly.toImage(source, {format: ext,
-      width: width,
-      height: height
-    });
+      layout: container.layout, config: container._context } : container;
+    let release;
+    try {
+      const image = await new Promise((resolve, reject) => {
+        release = resolve;
+        this._image_captures.add(release);
+        Promise.resolve(Plotly.toImage(source, { format: ext, width, height })).then(resolve, reject);
+      });
+      if(this._ownsContainer(container)) return image;
+    } catch(error) {
+      if(this._ownsContainer(container)) throw error;
+    } finally {
+      this._image_captures.delete(release);
+    }
   }
 
   /**
    * Converts the plot to an json object.
-   * @param {Function} callback - Callback function that handles the image URL.
-   * @returns {Object} JSON of the plot.
+   * @returns {Object|string|undefined} JSON of the current plot.
    */
   toJSON() {
+    if(this.closed || !this.plot_cont?.data) return;
     var json = Plotly.Plots.graphJson(this.plot_cont,
       undefined, undefined, undefined, true);
     if(!this.mesh_animation) {
@@ -315,15 +745,11 @@ class PRDC_JSLAB_PLOT_VIEWER {
 
   /**
    * Sets the plot data from JSON.
-   * @param {Array} data Data for the plot.
+   * @param {Object} data Saved plot data, layout and configuration.
+   * @returns {Promise<Element|undefined>} Container that was successfully drawn.
    */
   async fromJSON(data) {
-    if(this.mesh_animation) {
-      this.mesh_animation.dispose();
-      this.mesh_animation = null;
-    }
-    await this._loadLayoutFonts(data && data.layout ? data.layout : {});
-    await Plotly.newPlot(this.plot_cont, data);
+    return this._drawPlot(data?.layout || {}, [{ ...data, config: { ...data?.config, responsive: false } }]);
   }
 }
 

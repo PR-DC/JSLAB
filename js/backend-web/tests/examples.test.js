@@ -38,13 +38,24 @@ if(globalThis.gui_browser) {
 
   tests.add('Web path commands match desktop for names, extensions and identical paths', async function(assert) {
     const files = ['project/chapter.tex', '/workspace/photos/archive.tar.gz', '/workspace/.gitignore', 'file.', 'folder/..'];
-    const result = await gui_browser.evaluate(paths => jslab_web.sandbox_api.evaluate(
-      'JSON.stringify({ files: ' + JSON.stringify(paths) + '.map(file => [pathBaseName(file), pathFileName(file), pathExtName(file)]), ' +
-      'relative: pathRelative("/workspace/figures", "/workspace/./figures") })'), files);
+    const result = await gui_browser.evaluate(paths => jslab_web.sandbox_api.evaluate(`(() => {
+      const previous = jsl.current_path;
+      try {
+        jsl.current_path = '/workspace/figures';
+        return JSON.stringify({
+          files: ${JSON.stringify(paths)}.map(file => [pathBaseName(file), pathFileName(file), pathExtName(file)]),
+          relative: pathRelative('/workspace/figures', '/workspace/./figures'),
+          resolved: pathResolve('flight.csv')
+        });
+      } finally {
+        jsl.current_path = previous;
+      }
+    })()`), files);
     assert.equal(result.ok, true);
     assert.deepEqual(JSON.parse(result.value), {
       files: files.map(file => [win32.basename(file), win32.parse(file).name, win32.extname(file)]),
-      relative: win32.relative('/workspace/figures', '/workspace/./figures')
+      relative: win32.relative('/workspace/figures', '/workspace/./figures'),
+      resolved: '/workspace/figures/flight.csv'
     });
   }, { tags: ['gui', 'web', 'integration'] });
 

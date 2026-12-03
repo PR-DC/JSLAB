@@ -9,10 +9,12 @@
  * Class for dev prepare cli.
  */
 class PRDC_JSLAB_DEV_PREPARE_CLI {
+
   /**
    * Copies the bundled Electron host with the Windows console subsystem enabled.
    * Runs before executable signing; the desktop executable remains the GUI host.
    * @param {Object} context Electron Builder packaging context.
+   * @returns {Promise<void>}
    */
   static async run(context) {
     if(context.electronPlatformName !== 'win32') {

@@ -40,6 +40,44 @@ guiTest(tests, 'presentation-editor', 'presentation preview messages and thumbna
   f.window.CodeMirror.signal(c.html_editor.code_editor, 'keypress', c.html_editor.code_editor, new f.window.KeyboardEvent('keypress', { key: ';' }));
 });
 
+guiTest(tests, 'presentation-editor', 'a thumbnail capture finishing after editor close cannot update the thumbnail list', [], async function(assert, f) {
+  const editor = require('./gui-presentation-editor.test').setup(f);
+  editor.prepareMainPreviewThumbnailCapture = async () => {};
+  editor.waitForMainPreviewStability = async () => {};
+  let start_capture, finish_capture;
+  const started = new Promise(resolve => { start_capture = resolve; });
+  editor.webview.capturePage = () => {
+    start_capture();
+    return new Promise(resolve => { finish_capture = resolve; });
+  };
+  editor.setThumbnailImage = () => assert.fail('Updated thumbnails after the editor closed');
+  const pending = editor.captureActiveThumbnailFromMainPreview(editor.current_slide, editor.thumb_render_token);
+  await started;
+  f.window.dispatchEvent(new f.window.Event('pagehide'));
+  finish_capture({ toDataURL: () => 'image' });
+  assert.equal(await pending, false);
+  editor.scheduleThumbnailRender(true);
+  assert.equal(editor.thumb_render_timer, undefined);
+});
+
+guiTest(tests, 'presentation-editor', 'thumbnail paint wait settles and cancels a throttled animation frame', [], async function(assert, f) {
+  const editor = require('./gui-presentation-editor.test').setup(f);
+  const run = f.window.Function('requestAnimationFrame', 'cancelAnimationFrame', 'setTimeout', 'clearTimeout',
+    'return ' + editor._thumbnailPaintWaitSource());
+  let finish;
+  const cleared = [];
+  const canceled = [];
+  const paint = run(() => 2, id => canceled.push(id), (handler, delay) => {
+    assert.equal(delay, 300);
+    finish = handler;
+    return 1;
+  }, id => cleared.push(id));
+  finish();
+  await paint;
+  assert.deepEqual(canceled, [2]);
+  assert.deepEqual(cleared, [1]);
+});
+
 guiTest(tests, 'presentation-editor', 'presentation thumbnail drag/drop updates source order and clears drag state', [], async function(assert, f) {
   var c = require('./gui-presentation-editor.test').setup(f);
   c.buildThumbnails();

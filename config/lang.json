@@ -1410,9 +1410,9 @@
     "rsc": "Flood fill је премашио ограничење од {max} ћелија."
   },
   "283": {
-    "en": "Trace step sizes (dx, dy, dz) must be positive.",
-    "rs": "Koraci praćenja (dx, dy, dz) moraju biti pozitivni.",
-    "rsc": "Кораци праћења (dx, dy, dz) морају бити позитивни."
+    "en": "Trace step sizes (dx, dy, dz) must be finite and positive.",
+    "rs": "Koraci praćenja (dx, dy, dz) moraju biti konačni i pozitivni.",
+    "rsc": "Кораци праћења (dx, dy, dz) морају бити коначни и позитивни."
   },
   "284": {
     "en": "Bounding box must have finite xmin/xmax and ymin/ymax values.",
@@ -3165,19 +3165,19 @@
     "rsc": "Getter није доступан."
   },
   "634": {
-    "en": "Add live expression",
-    "rs": "Dodaj aktivni izraz",
-    "rsc": "Додај активни израз"
+    "en": "Connect MCP",
+    "rs": "Poveži MCP",
+    "rsc": "Повежи MCP"
   },
   "635": {
-    "en": "Remove live expression",
-    "rs": "Ukloni aktivni izraz",
-    "rsc": "Уклони активни израз"
+    "en": "Disconnect MCP",
+    "rs": "Prekini MCP vezu",
+    "rsc": "Прекини MCP везу"
   },
   "636": {
-    "en": "Live expressions",
-    "rs": "Aktivni izrazi",
-    "rsc": "Активни изрази"
+    "en": "Could not change MCP sharing.",
+    "rs": "Nije moguće promeniti MCP pristup.",
+    "rsc": "Није могуће променити MCP приступ."
   },
   "637": {
     "en": "Filter console",
@@ -3918,5 +3918,45 @@
     "en": "Zeros",
     "rs": "Nule",
     "rsc": "Нуле"
+  },
+  "785": {
+    "en": "The window closed before it was ready.",
+    "rs": "Prozor je zatvoren pre nego što je bio spreman.",
+    "rsc": "Прозор је затворен пре него што је био спреман."
+  },
+  "786": {
+    "en": "The plot was removed before it was ready.",
+    "rs": "Grafik je uklonjen pre nego što je bio spreman.",
+    "rsc": "График је уклоњен пре него што је био спреман."
+  },
+  "787": {
+    "en": "The required window content did not load.",
+    "rs": "Potreban sadržaj prozora nije učitan.",
+    "rsc": "Потребан садржај прозора није учитан."
+  },
+  "788": {
+    "en": "Finite ordered bounds and a positive finite tolerance are required.",
+    "rs": "Potrebne su konačne uređene granice i pozitivna konačna tolerancija.",
+    "rsc": "Потребне су коначне уређене границе и позитивна коначна толеранција."
+  },
+  "789": {
+    "en": "Cannot copy a directory into one of its subdirectories.",
+    "rs": "Direktorijum nije moguće kopirati u neki od njegovih poddirektorijuma.",
+    "rsc": "Директоријум није могуће копирати у неки од његових поддиректоријума."
+  },
+  "790": {
+    "en": "Archive extraction failed.",
+    "rs": "Raspakivanje arhive nije uspelo.",
+    "rsc": "Распакивање архиве није успело."
+  },
+  "791": {
+    "en": "Could not start the terminal shell.",
+    "rs": "Nije moguće pokrenuti komandnu ljusku terminala.",
+    "rsc": "Није могуће покренути командну љуску терминала."
+  },
+  "792": {
+    "en": "This symbolic value belongs to a different or cleared symbolic session.",
+    "rs": "Ova simbolička vrednost pripada drugoj ili obrisanoj simboličkoj sesiji.",
+    "rsc": "Ова симболичка вредност припада другој или обрисаној симболичкој сесији."
   }
 }

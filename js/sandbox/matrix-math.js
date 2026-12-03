@@ -38,9 +38,7 @@ class PRDC_JSLAB_MATRIX_MATH {
    * @returns {PRDC_JSLAB_MATRIX} The filled matrix.
    */
   fill(v, rows, cols) {
-    if(!cols) {
-      cols = rows;
-    }
+    cols ??= rows;
     return new PRDC_JSLAB_MATRIX(this.jsl,
       this.jsl.inter.array.createFilledArray(rows * cols, v), rows, cols);
   }
@@ -52,9 +50,6 @@ class PRDC_JSLAB_MATRIX_MATH {
    * @returns {PRDC_JSLAB_MATRIX} The NaN-filled matrix.
    */
   NaNs(rows, cols) {
-    if(!cols) {
-      cols = rows;
-    }
     return this.fill(NaN, rows, cols);
   }
 
@@ -65,9 +60,6 @@ class PRDC_JSLAB_MATRIX_MATH {
    * @returns {PRDC_JSLAB_MATRIX} The ones-filled matrix.
    */
   ones(rows, cols) {
-    if(!cols) {
-      cols = rows;
-    }
     return this.fill(1, rows, cols);
   }
 
@@ -78,9 +70,6 @@ class PRDC_JSLAB_MATRIX_MATH {
    * @returns {PRDC_JSLAB_MATRIX} The zeros-filled matrix.
    */
   zeros(rows, cols) {
-    if(!cols) {
-      cols = rows;
-    }
     return this.fill(0, rows, cols);
   }
 
@@ -108,34 +97,32 @@ class PRDC_JSLAB_MATRIX_MATH {
    * Concatenates multiple matrices vertically (row-wise).
    * @param {...PRDC_JSLAB_MATRIX} args - Matrices to concatenate.
    * @returns {PRDC_JSLAB_MATRIX} The concatenated matrix.
+   * @throws {RangeError} If the column counts differ.
    */
   concatRow(...args) {
-    var N = args.length;
-    var cols = args[0].cols;
-    var rows = args.reduce((a, e) => a += e.rows, 0);
-    var A = new Array(cols * rows).fill(0);
-
-    var p = 0;
-    for(var j = 0; j < cols; j++) {
-      for(var k = 0; k < N; k++) {
-        var P = args[k].data.length / cols;
-        for(var i = 0; i < P; i++) {
-          A[p++] = args[k].data[j * P + i];
-        }
-      }
+    const cols = args[0].cols;
+    if(args.some(matrix => matrix.cols !== cols)) {
+      throw new RangeError(this.jsl.inter.lang.string(178));
     }
-    return this.new(A, rows, cols);
+    const rows = args.reduce((total, matrix) => total + matrix.rows, 0);
+    const data = cols === 0 ? [] : this.jsl.inter.array.concatRow(cols, ...args.map(matrix => matrix.data));
+    return this.new(data, rows, cols);
   }
 
   /**
    * Concatenates multiple matrices horizontally (column-wise).
    * @param {...PRDC_JSLAB_MATRIX} args - Matrices to concatenate.
    * @returns {PRDC_JSLAB_MATRIX} The concatenated matrix.
+   * @throws {RangeError} If the row counts differ.
    */
   concatCol(...args) {
-    var rows = args[0].rows;
-    var A = args.map((a) => a.data).flat();
-    return this.new(A, rows, A.length / rows);
+    const rows = args[0].rows;
+    if(args.some(matrix => matrix.rows !== rows)) {
+      throw new RangeError(this.jsl.inter.lang.string(178));
+    }
+    const cols = args.reduce((total, matrix) => total + matrix.cols, 0);
+    const data = this.jsl.inter.array.concatCol(rows, ...args.map(matrix => matrix.data));
+    return this.new(data, rows, cols);
   }
 
   /**
@@ -177,16 +164,11 @@ class PRDC_JSLAB_MATRIX {
    * @param {Array} A - The matrix data.
    * @param {number} rows - Number of rows.
    * @param {number} cols - Number of columns.
+   * @returns {void}
    */
   _set(A, rows, cols) {
-    this.rows = rows;
-    this.cols = cols;
-    if(!rows) {
-      this.rows = A.length;
-    }
-    if(!cols) {
-      this.cols = A[0].length;
-    }
+    this.rows = rows ?? A.length;
+    this.cols = cols ?? (A.length ? A[0].length : 0);
     if(Array.isArray(A[0])) {
       this.data = this.#jsl.inter.array.transpose(A.flat(), this.rows, this.cols);
     } else {
@@ -200,7 +182,11 @@ class PRDC_JSLAB_MATRIX {
    * @returns {Array} The extracted column as an array.
    */
   column(index) {
-    return this.#jsl.inter.array.column(this.toArray(), index);
+    if(!Number.isInteger(index) || index < 0 || index >= this.cols) {
+      return Array(this.rows).fill(undefined);
+    }
+    const start = index * this.rows;
+    return this.data.slice(start, start + this.rows);
   }
 
   /**
@@ -209,7 +195,8 @@ class PRDC_JSLAB_MATRIX {
    * @returns {Array} The extracted row as an array.
    */
   row(index) {
-    return this.#jsl.inter.array.row(this.toArray(), index);
+    if(!Number.isInteger(index) || index < 0 || index >= this.rows) return;
+    return Array.from({ length: this.cols }, (_, column) => this.data[column * this.rows + index]);
   }
 
   /**
@@ -244,13 +231,14 @@ class PRDC_JSLAB_MATRIX {
 
   /**
    * Reshapes the matrix to the specified dimensions.
-   * @param {number} rows - New number of rows.
-   * @param {number} cols - New number of columns.
+   * @param {number|symbol} rows - New number of rows or the workspace inference symbol.
+   * @param {number|symbol} cols - New number of columns or the workspace inference symbol.
    * @returns {PRDC_JSLAB_MATRIX} The reshaped matrix.
    */
   reshape(rows, cols) {
-    return this.#jsl.inter.mat.new(this.#jsl.inter.array.reshape(this.data,
-      rows, cols), rows, cols);
+    const { array, mat } = this.#jsl.inter;
+    const [new_rows, new_cols] = array._resolveReshapeDimensions(this.data.length, rows, cols);
+    return mat.new(this.data, new_rows, new_cols);
   }
 
   /**
@@ -260,23 +248,28 @@ class PRDC_JSLAB_MATRIX {
    * @returns {PRDC_JSLAB_MATRIX} The replicated matrix.
    */
   repmat(rowReps, colReps) {
-    var cols;
-    if(colReps > 1) {
-      cols = this.#jsl.inter.array.createFilledArray(colReps, this);
-      cols = this.#jsl.inter.mat.concatCol(...cols);
-    } else {
-      cols = this;
+    const row_reps = rowReps > 1 ? rowReps : 1;
+    const col_reps = colReps > 1 ? colReps : 1;
+    if(row_reps === 1 && col_reps === 1) return this;
+    if(!Number.isSafeInteger(row_reps) || !Number.isSafeInteger(col_reps)) {
+      throw new RangeError('Invalid array length');
     }
 
-    var A;
-    if(rowReps > 1) {
-      var rows = this.#jsl.inter.array.createFilledArray(rowReps, cols);
-      A = this.#jsl.inter.mat.concatRow(...rows);
-    } else {
-      A = cols;
+    const source_rows = this.rows;
+    const source_cols = this.cols;
+    const rows = source_rows * row_reps;
+    const cols = source_cols * col_reps;
+    const data = new Array(rows * cols);
+    if(data.length) {
+      for(let col = 0; col < cols; col++) {
+        const source = (col % source_cols) * source_rows;
+        const target = col * rows;
+        for(let row = 0; row < rows; row++) {
+          data[target + row] = this.data[source + row % source_rows];
+        }
+      }
     }
-
-    return A;
+    return this.#jsl.inter.mat.new(data, rows, cols);
   }
 
   /**
@@ -298,7 +291,7 @@ class PRDC_JSLAB_MATRIX {
    * @returns {PRDC_JSLAB_MATRIX} The inverse matrix.
    */
   inv() {
-    return this.#jsl.inter.mat.new(this.#jsl.inter.env.math.inv(this.toArray()));
+    return this.#jsl.inter.mat.new(this.#jsl.inter.env.math.inv(this._toMatrixArray()));
   }
 
   /**
@@ -319,6 +312,7 @@ class PRDC_JSLAB_MATRIX {
 
   /**
    * Computes the Frobenius norm of the matrix.
+   * @param {number} [p]
    * @returns {number} The Frobenius norm.
    */
   norm(p = 2) {
@@ -331,7 +325,7 @@ class PRDC_JSLAB_MATRIX {
    * @returns {PRDC_JSLAB_MATRIX} The resulting matrix.
    */
   powm(p) {
-    return this.#jsl.inter.mat.new(this.#jsl.inter.env.math.pow(this.toArray(), p));
+    return this.#jsl.inter.mat.new(this.#jsl.inter.env.math.pow(this._toMatrixArray(), p));
   }
 
   /**
@@ -339,7 +333,7 @@ class PRDC_JSLAB_MATRIX {
    * @returns {PRDC_JSLAB_MATRIX} The exponential matrix.
    */
   expm() {
-    return this.#jsl.inter.mat.new(this.#jsl.inter.env.math.expm(this.toArray())._data);
+    return this.#jsl.inter.mat.new(this.#jsl.inter.env.math.expm(this._toMatrixArray())._data);
   }
 
   /**
@@ -348,6 +342,7 @@ class PRDC_JSLAB_MATRIX {
    * @returns {PRDC_JSLAB_MATRIX} The resulting matrix.
    */
   add(A) {
+    this._requireSameShape(A);
     return this.#jsl.inter.mat.new(this.#jsl.inter.array.plus(this.data, A.data),
       this.rows, this.cols);
   }
@@ -367,6 +362,7 @@ class PRDC_JSLAB_MATRIX {
    * @returns {PRDC_JSLAB_MATRIX} The resulting matrix.
    */
   subtract(A) {
+    this._requireSameShape(A);
     return this.#jsl.inter.mat.new(this.#jsl.inter.array.minus(this.data, A.data),
       this.rows, this.cols);
   }
@@ -386,6 +382,7 @@ class PRDC_JSLAB_MATRIX {
    * @returns {PRDC_JSLAB_MATRIX} The resulting matrix.
    */
   multiply(A) {
+    if(this.cols !== A.rows) throw new RangeError(this.#jsl.inter.lang.string(178));
     return this.#jsl.inter.mat.new(this.#jsl.inter.array.multiply(this.data, A.data, this.rows, this.cols, A.cols), this.rows, A.cols);
   }
 
@@ -405,6 +402,7 @@ class PRDC_JSLAB_MATRIX {
    */
   divideEl(A) {
     if(this.#jsl.inter.mat.isMatrix(A)) {
+      this._requireSameShape(A);
       return this.#jsl.inter.mat.new(this.#jsl.inter.array.divideEl(this.data, A.data),
         this.rows, this.cols);
     } else {
@@ -420,11 +418,23 @@ class PRDC_JSLAB_MATRIX {
    */
   multiplyEl(A) {
     if(this.#jsl.inter.mat.isMatrix(A)) {
+      this._requireSameShape(A);
       return this.#jsl.inter.mat.new(this.#jsl.inter.array.multiplyEl(this.data, A.data),
         this.rows, this.cols);
     } else {
       return this.#jsl.inter.mat.new(this.#jsl.inter.array.scale(this.data, A),
         this.rows, this.cols);
+    }
+  }
+
+  /**
+   * Validates the dimensions of another operand before element-wise arithmetic.
+   * @param {PRDC_JSLAB_MATRIX} A The other matrix.
+   * @returns {void}
+   */
+  _requireSameShape(A) {
+    if(this.rows !== A.rows || this.cols !== A.cols) {
+      throw new RangeError(this.#jsl.inter.lang.string(178));
     }
   }
 
@@ -501,6 +511,8 @@ class PRDC_JSLAB_MATRIX {
   /**
    * Retrieves elements based on row and column indices.
    * @param {...(number|_)} args - Row and column indices.
+   * @param {*} rows_in
+   * @param {*} cols_in
    * @returns {Array} The selected elements.
    */
   index(rows_in, cols_in) {
@@ -537,6 +549,7 @@ class PRDC_JSLAB_MATRIX {
   /**
    * Sets a subset of the matrix elements.
    * @param {...*} args - Indices and values to set.
+   * @returns {void}
    */
   setSub(...args) {
     var all_index = this.#jsl.context._;
@@ -591,6 +604,9 @@ class PRDC_JSLAB_MATRIX {
 
     if(A.length == 1) {
       indices = A[0];
+      if(indices === all_index) {
+        return this.#jsl.inter.mat.new(this.data, this.numel(), 1);
+      }
       rows = indices.length;
       cols = 1;
     } else {
@@ -621,6 +637,17 @@ class PRDC_JSLAB_MATRIX {
    */
   toArray() {
     return this.#jsl.inter.array.reshape(this.data, this.rows, this.cols);
+  }
+
+  /**
+   * Returns matrix rows for operations that require two-dimensional input.
+   * @returns {Array<Array<*>>} Matrix rows, including singleton dimensions.
+   */
+  _toMatrixArray() {
+    const values = this.toArray();
+    if(this.rows === 1) return [values];
+    if(this.cols === 1) return values.map(value => [value]);
+    return values;
   }
 
   /**

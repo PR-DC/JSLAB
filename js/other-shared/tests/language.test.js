@@ -12,6 +12,7 @@ class PRDC_JSLAB_LANGUAGE_TEST_HELPER {
 
   /**
    * Creates language harness.
+   * @returns {Object}
    */
   static createLanguageHarness() {
     var logs = [];

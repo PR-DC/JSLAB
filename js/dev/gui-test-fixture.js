@@ -93,29 +93,36 @@ class PRDC_JSLAB_DEV_GUI_TEST_FIXTURE_HELPER {
     var dialog_result = { canceled: true, filePaths: [] };
     var sync_results = new Map();
     var clipboard_text = '';
+
     /**
      * Class for memory store.
      */
     class MemoryStore {
+
       /**
        * Returns the current value.
        * @param {string} key Key.
        * @param {*} fallback Fallback.
+       * @returns {*}
        */
       get(key, fallback) {
         return data.has(key) ? data.get(key) : fallback;
       }
+
       /**
        * Updates the current value.
        * @param {string} key Key.
        * @param {*} value Value.
+       * @returns {void}
        */
       set(key, value) {
         data.set(key, structuredClone(value));
       }
+
       /**
        * Deletes.
        * @param {string} key Key.
+       * @returns {void}
        */
       delete(key) {
         data.delete(key);
@@ -264,44 +271,56 @@ class PRDC_JSLAB_DEV_GUI_TEST_FIXTURE_HELPER {
     if(type === 'simulate') {
       const compiler_library = {
         ...require('../simulate/compiler').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary(),
-        PRDC_OMJSL_CLIENT: /**
+        PRDC_OMJSL_CLIENT:
+
+/**
  * Class for anonymous fixture.
  */
 class {
+
   /**
    * Handles library entries.
    * @param {*} files Files.
+   * @returns {*}
    */
   static libraryEntries(files) {
     return require('../simulate/compiler').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary()
       .PRDC_OMJSL_CLIENT.libraryEntries(files);
   }
+
   /**
    * Handles updated libraries.
    * @param {*} libraries Libraries.
    * @param {*} imported Imported.
+   * @returns {*}
    */
   static updatedLibraries(libraries, imported) {
     return require('../simulate/compiler').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary()
       .PRDC_OMJSL_CLIENT.updatedLibraries(libraries, imported);
   }
+
   /**
    * Sets libraries.
    * @param {*} libraries Libraries.
+   * @returns {void}
    */
   setLibraries(libraries) {
     this.libraries = libraries;
   }
+
   /**
    * Handles component graphics.
    * @param {*} type Type.
+   * @returns {*}
    */
   componentGraphics(type) {
     return Promise.resolve(require('../simulate/compiler').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary().readMetadata('library-graphics.json')[type] || { icons: [], ports: [] });
   }
+
   /**
    * Handles library classes.
    * @param {*} parent Parent.
+   * @returns {*}
    */
   libraryClasses(parent) {
     return Promise.resolve(Object.values(require('../simulate/compiler').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary().readMetadata('library-catalog.json').classes)
@@ -309,16 +328,20 @@ class {
         return item.type.slice(0, item.type.lastIndexOf('.')) == parent;
       }));
   }
+
   /**
    * Imports library.
    * @param {Object} request Request.
+   * @returns {*}
    */
   importLibrary(request) {
     calls.push(['JSLAB_IMPORT_LIBRARY', request]);
     return Promise.resolve(['External']);
   }
+
   /**
    * Handles imported classes.
+   * @returns {*}
    */
   importedClasses() {
     return Promise.resolve((this.libraries || []).flatMap(function(library) {
@@ -332,15 +355,19 @@ class {
       });
     }));
   }
+
   /**
    * Handles status.
+   * @returns {*}
    */
   status() {
     return Promise.resolve({ available: true, version: 'test' });
   }
+
   /**
    * Handles component schema.
    * @param {Object} request Request.
+   * @returns {*}
    */
   componentSchema(request) {
     if(request.type == 'External.UnitGain') {
@@ -366,9 +393,11 @@ class {
         input: false, dimensions: [], default_value: 'true' }
     ] });
   }
+
   /**
    * Handles type choices.
    * @param {*} type Type.
+   * @returns {*}
    */
   typeChoices(type) {
     for(const schema of Object.values(require('../simulate/compiler').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary().readMetadata('component-schema.json'))) {
@@ -381,16 +410,20 @@ class {
     }
     return Promise.resolve([]);
   }
+
   /**
    * Handles record schema.
    * @param {*} type Type.
+   * @returns {*}
    */
   recordSchema(type) {
     return Promise.resolve(require('../simulate/compiler').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary().readMetadata('record-schema.json')[String(type).replace(/^\./, '')] || null);
   }
+
   /**
    * Handles compile.
    * @param {Object} request Request.
+   * @returns {*}
    */
   compile(request) {
     calls.push(['JSLAB_OPENMODELICA_WASM_COMPILE', request]);
@@ -404,8 +437,10 @@ class {
     }
     return Promise.resolve({ success: false, error: 'Compiler test response' });
   }
+
   /**
    * Closes.
+   * @returns {void}
    */
   close() {
     calls.push(['JSLAB_OPENMODELICA_WASM_CLOSE']);
@@ -414,12 +449,16 @@ class {
       };
       const { PRDC_JSLAB_SIMULATE_COMPILER } = require('../simulate/compiler');
       mocks['./compiler'] = {
-        PRDC_JSLAB_SIMULATE_COMPILER: /**
+        PRDC_JSLAB_SIMULATE_COMPILER:
+
+/**
  * Class for anonymous fixture.
  */
 class extends PRDC_JSLAB_SIMULATE_COMPILER {
+
   /**
    * Returns the compiler library exports used by the isolated Simulate fixture.
+   * @returns {*}
    */
   static getLibrary() {
     return compiler_library;

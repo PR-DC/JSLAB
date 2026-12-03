@@ -5,6 +5,8 @@
  * info@pr-dc.com
  */
 
+const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
+
 /**
  * Class for JSLAB file system submodule.
  */
@@ -22,6 +24,7 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   /**
    * Reads the content of a file at the specified path.
    * @param {string} file_path Path to the file.
+   * @param {...*} args
    * @returns {(Buffer|string|false)} The content of the file or false in case of an error.
    */
   readFile(...args) {
@@ -32,10 +35,11 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
    * Extract substring from file using range
    * @param {string} filepath - Path to file
    * @param {Array} range - Character range [start, end]
-   * @returns {string} - Extracted substring
+   * @returns {string|false} Extracted substring or false if the file could not be read.
    */
   getContentFromCharRange(filepath, range) {
     const fileContent = this.readFile(filepath, "utf8");
+    if(fileContent === false) return false;
     const [start, end] = range;
     return fileContent.slice(start, end);
   }
@@ -44,6 +48,7 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
    * Writes data to a specified file synchronously. This method should overwrite the file if it already exists.
    * @param {string} file_path The path to the file where data will be written.
    * @param {Buffer|string} data The data to write to the file.
+   * @param {...*} args
    * @returns {boolean} Returns true if the file was written successfully, false if an error occurred.
    */
   writeFile(...args) {
@@ -62,6 +67,7 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   /**
    * Reads the contents of a directory synchronously.
    * @param {string} folder The path to the directory.
+   * @param {...*} args
    * @returns {string[]|false} An array of filenames or false in case of an error.
    */
   readDir(...args) {
@@ -69,9 +75,9 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   }
 
   /**
-   * Deletes a specified file synchronously.
-   * @param {string} file_path The path to the file that should be deleted.
-   * @returns {boolean} Returns true if the file was deleted successfully, false if an error occurred.
+   * Deletes a directory and its contents synchronously.
+   * @param {string} file_path The directory path.
+   * @returns {boolean} Whether the removal succeeded.
    */
   deleteDir(file_path) {
     return this.jsl.inter.env.rmSync(file_path);
@@ -81,17 +87,19 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
    * Moves a file from source to destination.
    * @param {string} source - The path to the source file.
    * @param {string} destination - The path to the destination file.
+   * @returns {boolean} Whether the file was moved.
    */
   moveFile(source, destination) {
-    if(this.jsl.inter.path.comparePaths(source, destination)) {
-      return true;
-    }
+    const { env, path } = this.jsl.inter;
     try {
-      this.jsl.inter.env.copyFileSync(source, destination);
-      this.jsl.inter.env.rmSync(source);
-      return true;
+      if(path.comparePaths(source, destination)) return true;
+      const moved = env.moveFileSync?.(source, destination);
+      if(moved !== undefined) return moved;
+      if(env.copyFileSync(source, destination) === false) return false;
+      return env.rmSync(source) !== false;
     } catch(err) {
-      this.jsl.error('@moveFile: ' + err);
+      env.error('@moveFile: ' + err, false);
+      return false;
     }
   }
 
@@ -99,39 +107,33 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
    * Copies a file from source to destination.
    * @param {string} source - The path to the source file.
    * @param {string} destination - The path to the destination file.
+   * @returns {boolean} Whether the file was copied.
    */
   copyFile(source, destination) {
-    if(this.jsl.inter.path.comparePaths(source, destination)) {
-      return true;
-    }
+    const { env, path } = this.jsl.inter;
     try {
-      this.jsl.inter.env.copyFileSync(source, destination);
-      return true;
+      if(path.comparePaths(source, destination)) return true;
+      return env.copyFileSync(source, destination) !== false;
     } catch(err) {
-      this.jsl.error('@copyFile: ' + err);
+      env.error('@copyFile: ' + err, false);
+      return false;
     }
   }
 
   /**
    * Lists files in a specified folder, optionally filtering by extension.
    * @param {string} folder Path to the folder.
-   * @param {string} ext File extension filter.
+   * @param {string} [ext] File extension filter. The default lists filenames containing a dot.
    * @returns {string[]|void} Array of file paths matching the extension in the specified folder.
    */
   filesInFolder(folder, ext) {
-    var obj = this;
-    var files = this.jsl.inter.env.readDir(folder);
-    if(Array.isArray(files)) {
-      return files
-        .filter(function(file) {
-          if(!ext) {
-            return file.includes('.');
-          }
-          return file.endsWith('.' + ext);
-        })
-        .map(function(file) {
-          return obj.jsl.inter.env.pathJoin(folder, file);
-        });
+    const env = this.jsl.inter.env;
+    const entries = env._readDirMetadata?.(folder) ?? env.readDir(folder, { withFileTypes: true });
+    if(Array.isArray(entries)) {
+      return entries
+        .filter(entry => !(entry.isdir ?? entry.isDirectory()) &&
+          (ext ? entry.name.endsWith('.' + ext) : entry.name.includes('.')))
+        .map(entry => env.pathJoin(folder, entry.name));
     } else {
       this.jsl.inter.env.error('@filesInFolder: ' + this.jsl.inter.lang.string(128) + ': ' + folder);
     }
@@ -141,15 +143,31 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   /**
    * Lists all files in a specified folder
    * @param {string} folder Path to the folder.
-   * @returns {string[]|void} Array of file names.
+   * @returns {string[]|false} Array of file names or false when a directory cannot be read.
    */
   allFilesInFolder(folder) {
-    return this.jsl.inter.env.readDir(folder).reduce((acc, file) => {
-      const file_path = this.jsl.inter.env.pathJoin(folder, file);
-      return this.jsl.inter.env.checkDirectory(file_path)
-        ? acc.concat(this.allFilesInFolder(file_path))
-        : acc.concat(file);
-    }, []);
+    const env = this.jsl.inter.env;
+    const files = [];
+    const pending = [];
+    const openFolder = path => {
+      const entries = env._readDirMetadata?.(path) ?? env.readDir(path, { withFileTypes: true });
+      if(!Array.isArray(entries)) return false;
+      pending.push({ path, entries: entries[Symbol.iterator]() });
+      return true;
+    };
+    if(!openFolder(folder)) return false;
+    while(pending.length) {
+      const current = pending.at(-1);
+      const { done, value: entry } = current.entries.next();
+      if(done) {
+        pending.pop();
+      } else if(entry.isdir ?? entry.isDirectory()) {
+        if(!openFolder(env.pathJoin(current.path, entry.name))) return false;
+      } else {
+        files.push(entry.name);
+      }
+    }
+    return files;
   }
 
   /**
@@ -163,9 +181,8 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
       this.jsl.inter.env.error(caller + ': ' + this.jsl.inter.lang.string(126));
       return [];
     }
-    if(result && typeof result == 'object' && !Array.isArray(result) &&
-        Object.prototype.hasOwnProperty.call(result, 'filePaths')) {
-      if(result.canceled) {
+    if(typeof result === 'object' && !Array.isArray(result)) {
+      if(result.canceled || !Array.isArray(result.filePaths)) {
         this.jsl.inter.env.error(caller + ': ' + this.jsl.inter.lang.string(126));
         return [];
       }
@@ -175,18 +192,18 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   }
 
   /**
-   * Opens a dialog for the user to choose a file, synchronously.
+   * Opens a file picker, using an asynchronous picker when required by the host.
    * @param {Object} options Configuration options for the dialog.
-   * @returns {string|string[]} The selected file path(s) or an empty array if canceled.
+   * @returns {string|string[]|Promise<string|string[]>} Selected paths or an empty array after cancellation.
    */
   chooseFile(options) {
     return this._choosePath(options, '@chooseFile');
   }
 
   /**
-   * Opens a dialog for the user to choose a folder, synchronously.
-   * @param {Object} options Configuration options for the dialog.
-   * @returns {string|string[]} The selected folder path(s) or an empty array if canceled.
+   * Opens a directory picker, using an asynchronous picker when required by the host.
+   * @param {Object} [options_in] Picker configuration.
+   * @returns {string|string[]|Promise<string|string[]>} Selected paths or an empty array after cancellation.
    */
   chooseFolder(options_in) {
     return this._choosePath({ properties: ['openDirectory'], ...options_in }, '@chooseFolder');
@@ -204,6 +221,7 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   /**
    * Opens the specified folder in the system's file manager.
    * @param {string} filepath Path to the folder.
+   * @returns {void}
    */
   openFolder(filepath) {
     this.jsl.inter.env.openFolder(filepath);
@@ -232,6 +250,7 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   /**
    * Opens the specified directory in the system's file manager. Alias for `openFolder`.
    * @param {string} filepath Path to the directory.
+   * @returns {void}
    */
   openDir(filepath) {
     this.jsl.inter.env.openDir(filepath);
@@ -240,6 +259,7 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   /**
    * Shows the specified folder in the system's file manager. Alias for `openFolder`.
    * @param {string} filepath Path to the folder.
+   * @returns {void}
    */
   showFolder(filepath) {
     this.jsl.inter.env.openFolder(filepath);
@@ -248,6 +268,7 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   /**
    * Shows the specified directory in the system's file manager. Alias for `openDir`.
    * @param {string} filepath Path to the directory.
+   * @returns {void}
    */
   showDir(filepath) {
     this.jsl.inter.env.openDir(filepath);
@@ -255,6 +276,7 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
 
   /**
    * Opens the program's root folder in the system's file manager.
+   * @returns {void}
    */
   openProgramFolder() {
     this.jsl.inter.env.openFolder(this.jsl.inter.env.getDefaultPath('root'));
@@ -263,6 +285,7 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   /**
    * Shows the specified file in its containing folder within the system's file manager.
    * @param {string} filepath Path to the file.
+   * @returns {void}
    */
   showFileInFolder(filepath) {
     this.jsl.inter.env.showFileInFolder(filepath);
@@ -271,56 +294,36 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   /**
    * Shows the specified file in its containing directory within the system's file manager. Alias for `showFileInFolder`.
    * @param {string} filepath Path to the file.
+   * @returns {void}
    */
   showFileInDir(filepath) {
     this.jsl.inter.env.showFileInDir(filepath);
   }
 
   /**
-   * Reads a CSV file and returns a promise that resolves with the parsed data.
+   * Reads a CSV file as trimmed strings, including quoted fields.
    * @param {string} filePath - Path to the CSV file.
    * @param {string} delimiter - Delimiter used in the CSV file (e.g., ',', ';', '\t').
-   * @returns {Array<Object>} - Parsed CSV data as an array of objects.
+   * @param {boolean} [hasHeader]
+   * @returns {Array<Object|Array<string>>|false} Parsed rows or false if the file could not be read.
    */
   readcsv(filePath, delimiter = ',', hasHeader = false) {
-    var data = this.jsl.inter.env.readFileSync(filePath, 'utf-8');
-    var lines = data.split('\n').filter(function(line) {
-      return line.trim() !== '';
-    });
-    var headers = lines[0].split(delimiter).map(function(header) {
-      return header.trim();
-    });
-    var result = [];
-
-    if(hasHeader) {
-      // If there is a header, parse as objects
-      var headers = lines[0].split(delimiter).map(header => header.trim());
-      for(let i = 1; i < lines.length; i++) {
-        var row = lines[i].split(delimiter).map(function(cell) {
-          return cell.trim();
-        });
-        var row_object = {};
-        headers.forEach(function(header, index) {
-          row_object[header] = row[index];
-        });
-        result.push(row_object);
-      }
-    } else {
-      // If no header, parse as arrays
-      for(let i = 0; i < lines.length; i++) {
-        var row = lines[i].split(delimiter).map(function(cell) {
-          return cell.trim();
-        });
-        result.push(row);
-      }
+    const { env, format } = this.jsl.inter;
+    const data = env.readFileSync(filePath, 'utf-8');
+    if(data === false) return false;
+    const rows = format.parseCsvText(data, delimiter);
+    for(const row of rows) {
+      for(let i = 0; i < row.length; i++) row[i] = row[i].trim();
     }
-
-    return result;
+    if(!hasHeader || !rows.length) return rows;
+    const headers = rows.shift();
+    return rows.map(row => Object.fromEntries(headers.map((header, index) => [header, row[index]])));
   }
 
   /**
    * Checks if the specified file exists.
    * @param {string} file - The path to the file to check.
+   * @returns {*}
    */
   checkFile(file) {
     return this.jsl.inter.env.checkFile(file);
@@ -329,6 +332,7 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   /**
    * Checks if the specified file exists.
    * @param {string} file - The path to the file to check.
+   * @returns {*}
    */
   existFile(file) {
     return this.checkFile(file);
@@ -337,6 +341,7 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   /**
    * Checks if the specified directory exists.
    * @param {string} directory - The path to the directory to check.
+   * @returns {*}
    */
   checkDirectory(directory) {
     return this.jsl.inter.env.checkDirectory(directory);
@@ -345,6 +350,7 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   /**
    * Checks if the specified directory exists.
    * @param {string} directory - The path to the directory to check.
+   * @returns {*}
    */
   existDirectory(directory) {
     return this.checkDirectory(directory);
@@ -354,18 +360,24 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
    * Recursively copies a directory from the source path to the destination path.
    * @param {string} src - The source directory path.
    * @param {string} dest - The destination directory path.
+   * @returns {void|false} False if the source or target could not be copied.
    */
   copyDir(src, dest) {
     // Check if the source directory exists
-    if(!this.jsl.inter.env.checkDirectory(src)) {
-      this.jsl.inter.env.error('@copyDir: ' + this.jsl.inter.lang.string(173));
+    const env = this.jsl.inter.env;
+    if(!env.checkDirectory(src)) {
+      env.error('@copyDir: ' + this.jsl.inter.lang.string(173));
+      return false;
     }
-
-    // Create the destination directory if it doesn't exist
-    this.jsl.inter.env.makeDirectory(dest);
-
-    // Read all the files and directories in the source directory
-    const entries = this.jsl.inter.env.readDir(src, { withFileTypes: true });
+    const relative = env.pathRelative(env._pathForDirectoryCopy?.(src) ?? src,
+      env._pathForDirectoryCopy?.(dest) ?? dest);
+    if(!relative) return;
+    if(!env.pathIsAbsolute(relative) && relative !== '..' && !/^\.\.[\\/]/.test(relative)) {
+      env.error('@copyDir: ' + this.jsl.inter.lang.string(789));
+      return false;
+    }
+    const entries = env.readDir(src, { withFileTypes: true });
+    if(!Array.isArray(entries) || env.makeDirectory(dest) === false) return false;
 
     // Iterate through each entry (file or directory)
     for(const entry of entries) {
@@ -374,10 +386,10 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
 
       if(entry.isDirectory()) {
         // Recursively copy directories
-        this.copyDir(src_path, dest_path);
+        if(this.copyDir(src_path, dest_path) === false) return false;
       } else {
         // Copy files
-        this.jsl.inter.env.copyFileSync(src_path, dest_path);
+        if(env.copyFileSync(src_path, dest_path) === false) return false;
       }
     }
   }
@@ -386,6 +398,7 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
    * Copies a folder from the source path to the destination path.
    * @param {string} src - The source folder path.
    * @param {string} dest - The destination folder path.
+   * @returns {*}
    */
   copyFolder(src, dest) {
     return this.copyDir(src, dest);
@@ -395,25 +408,30 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
    * Copies a directory from the source path to the destination path.
    * @param {string} src - The source directory path.
    * @param {string} dest - The destination directory path.
+   * @returns {*}
    */
   cp(src, dest) {
     return this.copyDir(src, dest);
   }
 
   /**
-   * Copies a 7z archive from the source path to the destination path, extracts it, and removes the archive.
+   * Extracts a 7z archive into the destination directory.
    * @param {string} src - The source 7z archive path.
    * @param {string} dest - The destination directory path.
+   * @returns {void|false} False if extraction fails.
    */
   copyDir7z(src, dest) {
-    var name = this.jsl.inter.path.pathFileName(src);
-    var ext = this.jsl.inter.path.pathExtName(src);
-    var filePath = this.jsl.inter.env.pathJoin(dest, name + ext);
-
-    this.jsl.inter.env.copyFileSync(src, filePath);
-    this.jsl.inter.env.execSync(`"${this.jsl.inter.env.bin7zip}" x "${filePath}" -o"${dest}" -y`);
-    this.jsl.inter.env.rmSync(filePath);
+    const env = this.jsl.inter.env;
+    const source = env._resolveFsPath?.(src) ?? src;
+    const destination = env._resolveFsPath?.(dest) ?? dest;
+    const result = env.spawnSync(env.bin7zip, ['x', '-o' + destination, '-y', '--', source],
+      { stdio: 'ignore', windowsHide: true });
+    if(result?.status !== 0) {
+      if(result) env.error('@copyDir7z: ' + this.jsl.inter.lang.string(790) + (result.error ? ' ' + result.error.message : ''));
+      return false;
+    }
   }
+
   /**
    * Selects paths using the available dialog API and normalizes its result.
    * @param {Object} options Dialog options.
@@ -421,10 +439,13 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
    * @returns {*} Selected paths or their promise.
    */
   _choosePath(options, caller) {
+    const signal = this.jsl.inter.execution?.signal?.();
+    if(signal?.aborted) return [];
     var file_path;
     if(typeof this.jsl.inter.env.showOpenDialogSync == 'function') {
       file_path = this.jsl.inter.env.showOpenDialogSync(options);
     }
+    if(signal?.aborted) return [];
     if(file_path === false && typeof this.jsl.inter.env.showOpenDialog == 'function') {
       file_path = this.jsl.inter.env.showOpenDialog(options);
     } else if(typeof file_path === 'undefined' &&
@@ -432,10 +453,12 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
         typeof this.jsl.inter.env.showOpenDialog == 'function') {
       file_path = this.jsl.inter.env.showOpenDialog(options);
     }
-    if(file_path && typeof file_path.then == 'function') {
-      return file_path.then((out) => {
-        return this._normalizeOpenDialogResult(out, caller);
-      });
+    const NativePromise = this.jsl._Promise || Promise;
+    const completion = PRDC_JSLAB_EXECUTION.callbackCompletion(file_path, NativePromise);
+    if(completion) {
+      const pending = this.jsl.awaitResource(completion);
+      return PRDC_JSLAB_EXECUTION.waitForOperation(pending, signal, NativePromise).then(out =>
+        signal?.aborted ? [] : this._normalizeOpenDialogResult(out, caller));
     }
     return this._normalizeOpenDialogResult(file_path, caller);
   }
@@ -443,20 +466,35 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
   /**
    * Selects an export target through async dialogs with a synchronous fallback.
    * @param {Object} options Save dialog options.
+   * @param {AbortSignal} [signal] Lifetime of the owner, defaulting to the current workspace.
    * @returns {Promise<*>} Selected target or no target after cancellation.
    */
-  async _chooseSaveTarget(options) {
+  async _chooseSaveTarget(options, signal = this.jsl.inter.execution?.signal?.()) {
+    const env = this.jsl.inter.env;
+    if(signal?.aborted) return;
     var save_target = false;
-    if(typeof this.jsl.inter.env.showSaveDialog == 'function') {
-      save_target = await this.jsl.inter.env.showSaveDialog(options);
-      if(save_target && save_target.canceled) {
+    if(typeof env.showSaveDialog == 'function') {
+      const pending = this.jsl.awaitResource(env.showSaveDialog(options, signal));
+      save_target = await PRDC_JSLAB_EXECUTION.waitForOperation(pending, signal, this.jsl._Promise || Promise);
+      if(signal?.aborted || save_target?.canceled) {
         return;
       }
     }
-    if(!save_target) {
-      save_target = this.jsl.inter.env.showSaveDialogSync(options);
+    if(!save_target && typeof env.showSaveDialogSync === 'function') {
+      save_target = env.showSaveDialogSync(options);
     }
-    return save_target;
+    return signal?.aborted ? undefined : save_target;
+  }
+
+  /**
+   * Resolves a directory relative to the active workspace.
+   * @param {string} path Candidate directory.
+   * @returns {string|false} Resolved path when it is a directory.
+   */
+  _resolveWorkspaceDirectory(path) {
+    const { env } = this.jsl.inter;
+    const candidate = env._resolveFsPath?.(path) ?? env.pathResolve(path);
+    return env.checkDirectory(candidate) ? candidate : false;
   }
 
   /**
@@ -466,20 +504,20 @@ class PRDC_JSLAB_LIB_FILE_SYSTEM {
    * @returns {string|false} Resolved directory or cancellation.
    */
   _resolveModuleDirectory(path, caller) {
-    if(typeof path == 'string') {
-      path = this.jsl.pathResolve(path);
-    }
-    if(!path) {
+    if(typeof path === 'string' && path.length) {
+      path = this._resolveWorkspaceDirectory(path) || this.jsl.pathResolve(path);
+      if(!path) return false;
+    } else if(!path) {
       var selection = this.jsl.inter.env.showOpenDialogSync({
         title: this.jsl.inter.lang.currentString(141),
         buttonLabel: this.jsl.inter.lang.currentString(142),
         properties: ['openDirectory']
       });
-      if(selection === undefined) {
+      path = typeof selection === 'string' ? selection : !selection?.canceled && (selection?.filePaths || selection)?.[0];
+      if(!path) {
         this.jsl.inter.env.error(caller + ': ' + this.jsl.inter.lang.string(119) + '.');
         return false;
       }
-      path = selection[0];
     }
     return this.jsl.inter.env.addPathSep(path);
   }

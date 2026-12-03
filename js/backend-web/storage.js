@@ -49,6 +49,7 @@ class PRDC_JSLAB_WEB_STORAGE extends PRDC_JSLAB_STORAGE {
    * Encodes and writes a namespaced browser setting.
    * @param {string} key Setting name.
    * @param {*} value Setting value.
+   * @returns {void}
    */
   _write(key, value) {
     this.storage?.setItem(this._key(key), JSON.stringify(value));
@@ -57,6 +58,7 @@ class PRDC_JSLAB_WEB_STORAGE extends PRDC_JSLAB_STORAGE {
   /**
    * Removes a namespaced browser setting.
    * @param {string} key Setting name.
+   * @returns {void}
    */
   _remove(key) {
     this.storage?.removeItem(this._key(key));
@@ -80,6 +82,7 @@ class PRDC_JSLAB_WEB_STORAGE extends PRDC_JSLAB_STORAGE {
 
   /**
    * Clears this namespace's settings and its in-memory secrets.
+   * @returns {void}
    */
   clear() {
     super.clear();
@@ -108,6 +111,7 @@ class PRDC_JSLAB_WEB_STORAGE extends PRDC_JSLAB_STORAGE {
    * Keeps a secret for this application page's lifetime.
    * @param {string} key Secret name.
    * @param {string} value Secret value.
+   * @returns {void}
    */
   setSecret(key, value) {
     this._secrets.set(key, value);
@@ -116,6 +120,7 @@ class PRDC_JSLAB_WEB_STORAGE extends PRDC_JSLAB_STORAGE {
   /**
    * Discards a secret from page memory.
    * @param {string} key Secret name.
+   * @returns {void}
    */
   deleteSecret(key) {
     this._secrets.delete(key);

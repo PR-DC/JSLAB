@@ -6,7 +6,16 @@
  * @version 0.0.1
  */
 
+/**
+ * Stores a rectangle's dimensions for the workspace test.
+ */
 class Rectangle {
+
+  /**
+   * Stores the height and width.
+   * @param {number} height Rectangle height.
+   * @param {number} width Rectangle width.
+   */
   constructor(height, width) {
     this.height = height;
     this.width = width;

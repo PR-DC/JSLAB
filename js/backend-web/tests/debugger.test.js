@@ -12,27 +12,87 @@ if(!global.gui_browser) {
   return;
 }
 
-webTest(tests, 'shared initWorker dispatches a workspace module through the browser worker adapter', async function() {
+webTest(tests, 'shared initWorker dispatches a workspace module and releases its source when it closes', async function() {
   await GUI.app.runtime._startWorkerDebugger();
   const client = GUI.app.worker_debugger;
   try {
-    const result = await client.evaluate(`var dispatch_worker = initWorker('/workspace/dispatch-worker.js');
-      var dispatch_answer = await new Promise((resolve, reject) => {
-        dispatch_worker.onmessage = event => resolve(event.data.answer);
-        dispatch_worker.onerror = event => reject(new Error(event.message));
-        dispatch_worker.postMessage({ method: 'ping', value: 9 });
-      });
-      dispatch_worker.terminate();
-      dispatch_answer;`, { files: {
-        '/workspace/dispatch-worker.js': 'class PRDC_WORKER { ping(data) { postMessage({ answer: data.value * 2 }); } } exports.PRDC_WORKER = PRDC_WORKER;'
+    const result = await client.evaluate(`
+      const dispatch_answers = [];
+      let revoked = 0;
+      const revoke = URL.revokeObjectURL;
+      URL.revokeObjectURL = function(url) { revoked++; return revoke.call(URL, url); };
+      try {
+        const dispatch_worker = initWorker('/workspace/dispatch-worker.js');
+        await new Promise((resolve, reject) => {
+          dispatch_worker.onmessage = event => { dispatch_answers.push(event.data.answer); };
+          dispatch_worker.onerror = event => reject(new Error(event.message));
+          dispatch_worker.onclose = () => resolve();
+          dispatch_worker.postMessage({ method: 'ping', value: 9 });
+        });
+      } finally {
+        URL.revokeObjectURL = revoke;
+      }
+      JSON.stringify([dispatch_answers, revoked, jsl.inter.execution.workers.size]);`, { files: {
+        '/workspace/dispatch-worker.js': 'class PRDC_WORKER { ping(data) { postMessage({ answer: data.value * 2 }); close(); } } exports.PRDC_WORKER = PRDC_WORKER;'
       } });
     GUI.eq(result.success, true, result.error);
-    GUI.eq(result.preview, '18');
+    GUI.eq(result.value, '[[18],1,0]');
   } finally {
     client.dispose();
     GUI.app.worker_debugger = null;
   }
   return true;
+});
+
+webTestWithCommandErrors(tests, 'initWorker releases a browser module worker when configuration fails', [
+  /Error: Module setup failed/
+], async function() {
+  const app = GUI.app;
+  const client = await app.runtime._startWorkerDebugger();
+  try {
+    const result = await client.evaluate(`
+      await (async () => {
+        const worker = initWorker('/workspace/failing-module-worker.js');
+        try {
+          const failure = await new jsl._Promise(resolve => {
+            worker.onerror = event => resolve(event.message);
+          });
+          return JSON.stringify([failure.includes('Module setup failed'), jsl.inter.execution.workers.size]);
+        } finally {
+          worker.terminate();
+        }
+      })();`, { files: {
+        '/workspace/failing-module-worker.js': 'class PRDC_WORKER { constructor() { throw Error("Module setup failed"); } } exports.PRDC_WORKER = PRDC_WORKER;'
+      } });
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, '[true,0]');
+    GUI.eq(client.targets.size, 0);
+  } finally {
+    client.dispose();
+    app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser console previews settle while the workspace debugger is paused', async function() {
+  const app = GUI.app;
+  const client = await app.runtime._startWorkerDebugger();
+  const evaluation = client.evaluate('var live_preview_value = 42; debugger; live_preview_value;');
+  let preview;
+  try {
+    await GUI.wait(() => client.state === 'paused', 'preview fixture pause');
+    const requests = client.pending.size;
+    preview = app.sandbox_api.getConsolePreview('live_preview_value');
+    const result = await Promise.race([preview, new Promise(resolve => requestAnimationFrame(() => resolve(null)))]);
+    GUI.eq(result?.success, false);
+    GUI.eq(client.pending.size, requests);
+  } finally {
+    if(client.state === 'paused') client.resume();
+    await evaluation;
+    await preview;
+  }
+  const resumed = await app.sandbox_api.getConsolePreview('live_preview_value');
+  GUI.eq(resumed.success, true);
+  GUI.eq(resumed.value.description, '42');
 });
 
 webTest(tests, 'debugger and open breakpoint dialog translate live in all supported browser languages', async () => {
@@ -301,9 +361,77 @@ webTest(tests, 'Web resetSandbox restarts the sandbox and its child workers whil
   GUI.eq(app.fs.existsFileSync('/workspace/reset-child.jsl'), true);
 });
 
+webTest(tests, 'Web resetSandbox shares overlapping resets and retires old Workspace state', async () => {
+  const app = GUI.app;
+  const oldWorker = await app.runtime._startWorkerDebugger();
+  app.main.workspace.setWorkspace([['oldLocal', 'number', '1']]);
+  app.main.debugger.global_workspace = [['oldGlobal', 'number', '2']];
+  const first = app.runtime._resetSandbox();
+  const second = app.runtime._resetSandbox();
+  GUI.eq(first === second, true);
+  await first;
+  GUI.eq(oldWorker.state, 'closed');
+  GUI.eq(app.worker_debugger !== oldWorker, true);
+  GUI.eq(app.main.workspace.data.length, 0);
+  GUI.eq(app.main.debugger.global_workspace, null);
+});
+
+webTest(tests, 'Web resetSandbox retires the old figure before its ID is reused', async () => {
+  const app = GUI.app;
+  const editor = await GUI.editor();
+  const result = await app.sandbox_api.evaluate(
+    'figure(101); var retiredPlot = plot({id:"reset-old", x:[0,1], y:[0,1]}); await retiredPlot.ready; retiredPlot.fid;');
+  GUI.eq(result.ok, true, result.error);
+  GUI.eq(result.value, 101);
+  const oldFigure = [...app.window_manager.windows.values()].find(win =>
+    win.iframe.contentWindow.plot?.plot_cont?.data?.[0]?.id === 'reset-old');
+  GUI.ok(oldFigure, 'old figure window exists');
+  const oldFrame = oldFigure.iframe;
+  const oldView = oldFrame.contentWindow.plot;
+  const release = oldFrame.contentWindow.__JSLAB_RENDERER_CLOSE__;
+  let released = false;
+  oldFrame.contentWindow.__JSLAB_RENDERER_CLOSE__ = () => {
+    released = oldFrame.isConnected;
+    return release();
+  };
+  const map = await app.sandbox_api.evaluate(
+    'var resetMap = await webmap("data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs="); resetMap.wid;');
+  GUI.eq(map.ok, true, map.error);
+  const mapFrame = app.window_manager.windows.get(String(map.value)).iframe;
+  let removed = false;
+  const mapPrototype = mapFrame.contentWindow.L.Map.prototype;
+  const remove = mapPrototype.remove;
+  mapPrototype.remove = function() {
+    removed = mapFrame.isConnected;
+    return remove.call(this);
+  };
+
+  await app.runtime._resetSandbox();
+  GUI.eq(released, true, 'old renderer released while attached');
+  GUI.eq(oldView.closed, true);
+  GUI.eq(oldFrame.isConnected, false);
+  GUI.eq(app.window_manager.windows.has(oldFigure.id), false);
+  GUI.eq(removed, true, 'Leaflet map removed while attached');
+  GUI.eq(app.window_manager.windows.has(String(map.value)), false);
+  GUI.eq((await GUI.editor()) === editor, true);
+  const replacement = await app.sandbox_api.evaluate(
+    'figure(101); var replacementPlot = plot({id:"reset-new", x:[0,1], y:[2,3]}); await replacementPlot.ready; replacementPlot.fid;');
+  GUI.eq(replacement.ok, true, replacement.error);
+  GUI.eq(replacement.value, 101);
+  const newFigure = [...app.window_manager.windows.values()].find(win =>
+    win.iframe.contentWindow.plot?.plot_cont?.data?.[0]?.id === 'reset-new');
+  GUI.ok(newFigure && newFigure !== oldFigure, 'a new figure owns the reused ID');
+});
+
 webTest(tests, 'web caller scopes, object descriptors, mutations and expired handles work', async () => {
   await GUI.app.runtime._startWorkerDebugger();
   const client = GUI.app.worker_debugger;
+  const publish = client.callbacks.variables;
+  const snapshots = [];
+  client.callbacks.variables = variables => {
+    snapshots.push({ frame: client.frame_index, names: variables.map(variable => variable.name) });
+    publish(variables);
+  };
   try {
     const pending = client.evaluate('var getter_calls = 0; function caller() { let caller_value = 10; const data = { answer: 42, get unsafe() { getter_calls++; return 9; } }; return callee(); } function callee() { let local = 1; debugger; return local; } caller();');
     pending.catch(() => {});
@@ -311,6 +439,8 @@ webTest(tests, 'web caller scopes, object descriptors, mutations and expired han
     const index = client.frames.findIndex(frame => frame.name.includes('caller'));
     GUI.ok(index >= 0, JSON.stringify(client.frames));
     GUI.eq((await client.selectFrame(index)).success, true);
+    GUI.eq(snapshots.at(-1).frame, index);
+    GUI.ok(snapshots.at(-1).names.includes('caller_value'));
     GUI.eq((await client.evaluatePaused('caller_value')).preview, '10');
     GUI.eq((await client.evaluatePaused('caller_value = 20')).preview, '20');
     const data = await client.evaluatePaused('data');
@@ -331,6 +461,7 @@ webTest(tests, 'web caller scopes, object descriptors, mutations and expired han
     }
     GUI.eq(rejected, true);
   } finally {
+    client.callbacks.variables = publish;
     client.dispose();
     GUI.app.worker_debugger = null;
   }
@@ -392,12 +523,18 @@ webTest(tests, 'web interruption cancels awaited timers and idle background infi
       }
       original?.(message);
     };
-    const pending = client.evaluate('var survived_wait = 42; disp("awaited timer entered"); await waitSeconds(60); survived_wait = 0;');
+    const pending = client.evaluate('var survived_wait = 42; var browser_saved_wait = waitSeconds(60); waitSeconds(60); disp("awaited timer entered"); await browser_saved_wait; survived_wait = 0;');
     pending.catch(() => {});
     await GUI.wait(() => awaiting_timer, 'awaited timer');
     client.interrupt();
     GUI.eq((await pending).interrupted, true);
     GUI.eq((await client.evaluate('survived_wait')).preview, '42');
+    GUI.eq((await client.evaluate(`
+      await jsl._Promise.race([
+        browser_saved_wait.catch(error => error.name),
+        new jsl._Promise(resolve => jsl._setTimeout(() => resolve('timeout'), 1000))
+      ]);
+    `)).value, 'AbortError');
     await client.evaluate('setTimeout(() => { disp("background loop entered"); while(true) {} }, 20);');
     await GUI.wait(() => entered, 'background loop');
     client.interrupt();
@@ -464,7 +601,14 @@ webTestWithCommandErrors(tests, 'worker workspace renders real browser figures a
     GUI.ok(GUI.app.fs.readTextFileSync('/workspace/worker-figure.svg').includes('<svg'));
     GUI.eq(Array.from(GUI.app.fs.readBytesSync('/workspace/worker-bytes.bin')).join(','), '0,127,255');
     globalThis.debug_test_stage = 'figure-close';
-    await client.evaluate('await close(worker_plot.fid);');
+    const closed = await client.evaluate(`
+      const saved_figure = getFigure(worker_plot.fid);
+      await saved_figure.focus();
+      await close(worker_plot.fid);
+      await saved_figure.setSize(300, 200) === false;
+    `);
+    GUI.eq(closed.success, true, closed.error);
+    GUI.eq(closed.value, true);
     GUI.eq(GUI.app.window_manager.windows.has(String(window_id)), false);
     GUI.eq(errors.length, 0, JSON.stringify(errors));
     const failure = await client.evaluate('// original first line\ndocument.createElement("invalid name");', { path: '/workspace/worker-ui-error.jsl' });
@@ -476,6 +620,26 @@ webTestWithCommandErrors(tests, 'worker workspace renders real browser figures a
     GUI.ok(!errors.some(message => message.includes("Cannot use 'in' operator")), JSON.stringify(errors));
   } finally {
     client.callbacks.log = originalLog;
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+  return true;
+});
+
+webTest(tests, 'worker evaluation finishes when a pending figure closes during its first draw', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  try {
+    const result = await client.evaluate(`
+      var closing_plot = plot([{x: [1], y: [2]}]);
+      const closing_figure = getFigure(closing_plot.fid);
+      setTimeout(() => closing_figure.close(), 0);
+      42;
+    `);
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, 42);
+    GUI.eq((await client.evaluate('getFigure(closing_plot.fid)')).value, false);
+  } finally {
     client.dispose();
     GUI.app.worker_debugger = null;
   }
@@ -603,6 +767,914 @@ webTest(tests, 'worker DOM references callbacks constructors and native promises
   return true;
 });
 
+webTest(tests, 'browser worker accounts for adopted promises and releases throwing executors', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  try {
+    const result = await client.evaluate(`
+      const baseline = jsl.promises_number;
+      let finish;
+      const source = new Promise(resolve => { finish = resolve; });
+      const adopted = new Promise(resolve => resolve(source));
+      const pending = jsl.promises_number - baseline;
+      finish(42);
+      const value = await adopted;
+      let errors = 0;
+      for(let i = 0; i < 20; i++) {
+        await new Promise(() => { throw Error('fixture rejection'); }).catch(() => errors++);
+      }
+      JSON.stringify([pending, value, errors, jsl.promises_number - baseline]);
+    `);
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, '[2,42,20,0]');
+    const cleared = await client.evaluate(`
+      await (async () => {
+        let release;
+        const retired = new Promise(resolve => { release = resolve; jsl.clear(); });
+        const pending = jsl.promises_number;
+        release(42);
+        return JSON.stringify([pending, await retired, jsl.promises_number]);
+      })();
+    `);
+    GUI.eq(cleared.success, true, cleared.error);
+    GUI.eq(cleared.value, '[0,42,0]');
+  } finally {
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser worker can await a saved promise after interruption', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  try {
+    const setup = await client.evaluate(`
+      var release_saved_promise;
+      var saved_promise = new Promise(resolve => { release_saved_promise = resolve; });
+      var stale_promise_callback = false;
+      saved_promise.then(() => { stale_promise_callback = true; });
+      void 0;
+    `);
+    GUI.eq(setup.success, true, setup.error);
+    client.interrupt();
+    await GUI.wait(() => client.state === 'idle', 'saved promise interruption');
+    const result = await client.evaluate(`
+      const timeout = new jsl._Promise(resolve => jsl._setTimeout(() => resolve(-1), 1000));
+      release_saved_promise(42);
+      const received = await jsl._Promise.race([(async () => await saved_promise)(), timeout]);
+      JSON.stringify([received, stale_promise_callback]);
+    `);
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, '[42,false]');
+  } finally {
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser interruption drops a queued DOM update without affecting later drawing', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  const remote = client.remote;
+  const handle = remote.handle;
+  const label = document.createElement('span');
+  label.textContent = 'initial';
+  remote.roots.window.__jslab_bridge_audit_label = label;
+  let queued;
+  remote.handle = message => {
+    if(!queued && message.operation.action === 'set' && message.operation.key === 'textContent') {
+      queued = message;
+      return;
+    }
+    handle.call(remote, message);
+  };
+  try {
+    const pending = client.evaluate('window.__jslab_bridge_audit_label.textContent = "obsolete";');
+    pending.catch(() => {});
+    await GUI.wait(() => queued, 'queued DOM update');
+    client.interrupt();
+    GUI.eq((await pending).interrupted, true);
+    await GUI.wait(() => client.state === 'idle', 'interrupted DOM update cleanup');
+    handle.call(remote, queued);
+    GUI.eq(label.textContent, 'initial');
+    GUI.eq((await client.evaluate('window.__jslab_bridge_audit_label.textContent = "fresh";')).success, true);
+    GUI.eq(label.textContent, 'fresh');
+  } finally {
+    remote.handle = handle;
+    delete remote.roots.window.__jslab_bridge_audit_label;
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser interruption releases a partially read large string', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  const remote = client.remote;
+  const handle = remote.handle;
+  const text = 'Ω'.repeat(200000);
+  remote.roots.window.__jslab_bridge_audit_text = text;
+  const retained = () => [...remote.objects.values()].includes(text);
+  let queued;
+  remote.handle = message => {
+    if(!queued && message.operation.action === 'slice' && message.operation.start === 8192) {
+      queued = message;
+      return;
+    }
+    handle.call(remote, message);
+  };
+  try {
+    const pending = client.evaluate('window.__jslab_bridge_audit_text.length;');
+    pending.catch(() => {});
+    await GUI.wait(() => queued, 'queued text slice');
+    GUI.ok(retained());
+    client.interrupt();
+    GUI.eq((await pending).interrupted, true);
+    await GUI.wait(() => client.state === 'idle', 'interrupted text cleanup');
+    GUI.eq(retained(), false);
+    handle.call(remote, queued);
+    const fresh = await client.evaluate('window.__jslab_bridge_audit_text.length;');
+    GUI.eq(fresh.success, true, fresh.error);
+    GUI.eq(fresh.value, text.length);
+    GUI.eq(retained(), false);
+  } finally {
+    remote.handle = handle;
+    delete remote.roots.window.__jslab_bridge_audit_text;
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser workspace clear stops an attached worker and retires earlier callbacks', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  try {
+    const setup = await client.evaluate('var clear_worker = new Worker("/workspace/clear-child.jsl"); void 0;', { files: {
+      '/workspace/clear-child.jsl': 'setInterval(() => {}, 1000);'
+    } });
+    GUI.eq(setup.success, true, setup.error);
+    await GUI.wait(() => [...client.targets.values()].some(target => target.state === 'idle'), 'worker attachment before clear');
+    const result = await client.evaluate(`
+      await (async () => {
+        let release, stale = false;
+        const saved = new Promise(resolve => { release = resolve; });
+        saved.then(() => { stale = true; });
+        void (async () => { await saved; stale = true; })();
+        jsl.clear();
+        release(42);
+        await waitMSeconds(1);
+        return !stale && await saved === 42 && typeof clear_worker === 'undefined';
+      })();
+    `);
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, true);
+    await GUI.wait(() => client.targets.size === 0, 'worker detachment after clear');
+  } finally {
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTestWithCommandErrors(tests, 'real browser frames release callbacks and cannot draw after their window closes', [
+  /Error: live browser callback/
+], async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  const remote = client.remote;
+  const send = remote.send;
+  const schedule = remote._scheduleCallback;
+  const windows = GUI.app.window_manager;
+  let ids;
+  try {
+    const opened = await client.evaluate(`
+      const windows = jsl.inter.windows;
+      const first = windows.openWindow('blank.html');
+      const second = windows.openWindow('blank.html');
+      await Promise.all([windows.open_windows[first].ready, windows.open_windows[second].ready]);
+      var frame_audit_first = windows.open_windows[first].context;
+      var frame_audit_second = windows.open_windows[second].context;
+      var frame_audit_stale = 0;
+      JSON.stringify([first, second]);
+    `);
+    GUI.eq(opened.success, true, opened.error);
+    ids = JSON.parse(opened.value).map(String);
+    const rendered = await client.evaluate(`
+      const bridge = jsl.inter.execution.remote_ui;
+      const baseline = bridge.callbacks.size;
+      const request = frame_audit_first.requestAnimationFrame.bind(frame_audit_first);
+      let frames = 0;
+      await new jsl._Promise(resolve => {
+        for(let i = 0; i < 120; i++) request(() => { if(++frames === 120) resolve(); });
+      });
+      JSON.stringify([frames, bridge.scheduled.size, bridge.callbacks.size - baseline]);
+    `);
+    GUI.eq(rendered.success, true, rendered.error);
+    GUI.eq(rendered.value, '[120,0,0]');
+    GUI.eq(remote.scheduled.size, 0);
+
+    const intervals = [];
+    remote.send = message => {
+      if(message.type === 'remote-scheduled' && message.repeating) intervals.push(message);
+      else send(message);
+    };
+    const interval = await client.evaluate(`
+      var frame_audit_interval_ticks = 0;
+      var frame_audit_interval = frame_audit_second.setInterval(() => { frame_audit_interval_ticks++; }, 1);
+    `);
+    GUI.eq(interval.success, true, interval.error);
+    await GUI.wait(() => intervals.length, 'first browser interval delivery');
+    await new Promise(resolve => setTimeout(resolve, 75));
+    GUI.eq(intervals.length, 1);
+    send(intervals[0]);
+    await GUI.wait(() => intervals.length === 2, 'interval delivery after worker acknowledgement');
+    const cleared = await client.evaluate(`
+      frame_audit_second.clearInterval(frame_audit_interval);
+      frame_audit_interval_ticks;
+    `);
+    GUI.eq(cleared.success, true, cleared.error);
+    GUI.eq(cleared.value, 1);
+    GUI.eq(remote.scheduled.size, 0);
+
+    remote.send = send;
+    const started_callback = await client.evaluate(`
+      var frame_audit_fail;
+      await new jsl._Promise(started => frame_audit_first.requestAnimationFrame(() => {
+        const pending = new jsl._Promise((_resolve, reject) => { frame_audit_fail = reject; });
+        started();
+        return pending;
+      }));
+      await new jsl._Promise(done => {
+        frame_audit_second.requestAnimationFrame(() => jsl._Promise.reject(Error('live browser callback')));
+        frame_audit_second.requestAnimationFrame(done);
+      });
+    `);
+    GUI.eq(started_callback.success, true, started_callback.error);
+
+    let notified, pending;
+    remote.send = message => {
+      if(!notified && message.type === 'remote-scheduled' && Object.hasOwn(message, 'timestamp')) notified = message;
+      else send(message);
+    };
+    const request = 'frame_audit_first.requestAnimationFrame(() => { frame_audit_stale++; });';
+    GUI.eq((await client.evaluate(request)).success, true);
+    await GUI.wait(() => notified, 'frame already sent by browser');
+    remote._scheduleCallback = (window, _request, operation) => {
+      GUI.ok(window === windows.windows.get(ids[0]).iframe.contentWindow, 'managed window owns the frame');
+      return schedule.call(remote, window, callback => {
+        pending = callback;
+        return 12345;
+      }, operation);
+    };
+    GUI.eq((await client.evaluate(request)).success, true);
+    remote._scheduleCallback = schedule;
+    GUI.ok(pending);
+    GUI.eq(remote.scheduled.size, 1);
+    const closing = windows.windows.get(ids[0]).element;
+    const remove = closing.remove;
+    let detached_flag;
+    closing.remove = function() {
+      detached_flag = Atomics.load(notified.lifetime, 0);
+      return remove.call(this);
+    };
+    GUI.eq(windows.close(ids[0]), true);
+    GUI.eq(detached_flag, 1);
+    pending(123);
+    send(notified);
+    const remaining = await client.evaluate(`
+      frame_audit_fail(Error('retired browser callback'));
+      const frame_time = await new jsl._Promise(resolve => frame_audit_second.requestAnimationFrame(resolve));
+      JSON.stringify([frame_audit_stale, Number.isFinite(frame_time), jsl.inter.execution.remote_ui.scheduled.size]);
+    `);
+    GUI.eq(remaining.success, true, remaining.error);
+    GUI.eq(remaining.value, '[0,true,0]');
+    GUI.eq(remote.scheduled.size, 0);
+  } finally {
+    remote.send = send;
+    remote._scheduleCallback = schedule;
+    for(const id of ids || []) windows.close(id);
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'closing a browser window drops queued DOM events and releases only its listeners', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  const remote = client.remote;
+  const send = remote.send;
+  const windows = GUI.app.window_manager;
+  const queued = [];
+  let ids;
+  try {
+    const opened = await client.evaluate(`
+      const windows = jsl.inter.windows;
+      const first = windows.openWindow('blank.html');
+      const second = windows.openWindow('blank.html');
+      await Promise.all([windows.open_windows[first].ready, windows.open_windows[second].ready]);
+      var listener_audit_first = windows.open_windows[first].context;
+      var listener_audit_second = windows.open_windows[second].context;
+      var listener_audit_calls = [];
+      var listener_audit_callback = event => listener_audit_calls.push(event.type);
+      listener_audit_first.addEventListener('audit-window', listener_audit_callback);
+      listener_audit_first.document.addEventListener('audit-document', listener_audit_callback);
+      listener_audit_first.document.body.addEventListener('audit-element', listener_audit_callback);
+      listener_audit_second.document.body.addEventListener('audit-neighbor', listener_audit_callback);
+      JSON.stringify([first, second]);
+    `);
+    GUI.eq(opened.success, true, opened.error);
+    ids = JSON.parse(opened.value).map(String);
+    const first = windows.windows.get(ids[0]).iframe.contentWindow;
+    const second = windows.windows.get(ids[1]).iframe.contentWindow;
+    const before = [...remote.listeners].filter(entry => entry.type.startsWith('audit-'));
+    const id = before[0].listener.id;
+    remote.send = message => {
+      if(message.type === 'remote-callback' && message.id === id && queued.length < 3) queued.push(message);
+      else send(message);
+    };
+    first.dispatchEvent(new first.Event('audit-window'));
+    first.document.dispatchEvent(new first.Event('audit-document'));
+    first.document.body.dispatchEvent(new first.Event('audit-element'));
+    GUI.eq(queued.length, 3);
+    GUI.eq(windows.close(ids[0]), true);
+    GUI.eq([...remote.listeners].filter(entry => entry.type.startsWith('audit-')).map(entry => entry.type).join(','), 'audit-neighbor');
+    for(const message of queued) {
+      GUI.eq(Atomics.load(message.lifetime, 0), 1);
+      send(message);
+    }
+    second.document.body.dispatchEvent(new second.Event('audit-neighbor'));
+    const remaining = await client.evaluate('JSON.stringify(listener_audit_calls);');
+    GUI.eq(remaining.success, true, remaining.error);
+    GUI.eq(remaining.value, '["audit-neighbor"]');
+    await GUI.wait(() => queued.every(message => !remote.objects.has(message.args[0].id)), 'discarded event objects released');
+  } finally {
+    remote.send = send;
+    for(const id of ids || []) windows.close(id);
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'saved browser canvas methods cannot draw after their window closes', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  const windows = GUI.app.window_manager;
+  let ids;
+  try {
+    const opened = await client.evaluate(`
+      const windows = jsl.inter.windows;
+      const first = windows.openWindow('blank.html');
+      const second = windows.openWindow('blank.html');
+      await Promise.all([windows.open_windows[first].ready, windows.open_windows[second].ready]);
+      const create = id => {
+        const doc = windows.open_windows[id].context.document;
+        const canvas = doc.createElement('canvas');
+        canvas.id = 'draw-audit';
+        doc.body.appendChild(canvas);
+        return canvas.getContext('2d');
+      };
+      var audit_stale_canvas = create(first);
+      var audit_live_canvas = create(second);
+      audit_stale_canvas.fillStyle = '#ff0000';
+      audit_stale_canvas.fillRect(0, 0, 1, 1);
+      JSON.stringify([first, second]);
+    `);
+    GUI.eq(opened.success, true, opened.error);
+    ids = JSON.parse(opened.value).map(String);
+    const [closed_context, live_context] = ids.map(id =>
+      windows.windows.get(id).iframe.contentDocument.getElementById('draw-audit').getContext('2d'));
+    GUI.eq(closed_context.getImageData(0, 0, 1, 1).data.join(','), '255,0,0,255');
+    let draw_calls = 0, style_writes = 0;
+    const fill = closed_context.fillRect;
+    closed_context.fillRect = function(...args) {
+      draw_calls++;
+      return fill.apply(this, args);
+    };
+    const style = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(closed_context), 'fillStyle');
+    Object.defineProperty(closed_context, 'fillStyle', {
+      get() { return style.get.call(this); },
+      set(value) { style_writes++; style.set.call(this, value); }
+    });
+    const saved = await client.evaluate(`
+      var audit_draw = audit_stale_canvas.fillRect;
+      var audit_bound_draw = audit_draw.bind(audit_stale_canvas);
+    `);
+    GUI.eq(saved.success, true, saved.error);
+    GUI.eq(windows.close(ids[0]), true);
+    const pixels_after_close = closed_context.getImageData(0, 0, 5, 1).data.join(',');
+    const rendered = await client.evaluate(`
+      audit_stale_canvas.fillStyle = '#00ff00';
+      audit_stale_canvas.fillRect(0, 0, 1, 1);
+      audit_draw(1, 0, 1, 1);
+      audit_bound_draw(2, 0, 1, 1);
+      audit_draw.call(audit_stale_canvas, 3, 0, 1, 1);
+      audit_draw.apply(audit_stale_canvas, [4, 0, 1, 1]);
+      audit_live_canvas.fillStyle = '#00ff00';
+      audit_live_canvas.fillRect(0, 0, 1, 1);
+    `);
+    GUI.eq(rendered.success, true, rendered.error);
+    GUI.eq(draw_calls, 0);
+    GUI.eq(style_writes, 0);
+    GUI.eq(closed_context.getImageData(0, 0, 5, 1).data.join(','), pixels_after_close);
+    GUI.eq(live_context.getImageData(0, 0, 1, 1).data.join(','), '0,255,0,255');
+  } finally {
+    for(const id of ids || []) windows.close(id);
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser bridge releases completed promise and idle callback handles', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  const remote = client.remote;
+  const window = remote.roots.window;
+  const issued = new WeakSet();
+  window.__jslab_audit_shared_promise = Promise.resolve(42);
+  issued.add(window.__jslab_audit_shared_promise);
+  window.__jslab_audit_make_promise = value => {
+    const result = Promise.resolve(value);
+    issued.add(result);
+    return result;
+  };
+  try {
+    const result = await client.evaluate(`
+      const bridge = jsl.inter.execution.remote_ui;
+      const original = window.__jslab_audit_shared_promise;
+      const initial = original === window.__jslab_audit_shared_promise;
+      const items = await jsl._Promise.all(Array.from({ length: 100 }, (_, i) => window.__jslab_audit_make_promise(i)));
+      const ready = await original === 42 && original === window.__jslab_audit_shared_promise;
+      const deadline = await new jsl._Promise(resolve => window.requestIdleCallback(resolve, { timeout: 1000 }));
+      const remaining = deadline.timeRemaining();
+      const valid_deadline = typeof deadline.didTimeout === 'boolean' && Number.isFinite(remaining) && remaining >= 0;
+      JSON.stringify([initial, ready, items.at(-1), valid_deadline, bridge.promises.size, bridge.scheduled.size]);
+    `);
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, '[true,true,99,true,0,0]');
+    GUI.eq(remote.scheduled.size, 0);
+    GUI.ok(![...remote.objects.values()].some(value => issued.has(value)), 'host promises released');
+  } finally {
+    delete window.__jslab_audit_shared_promise;
+    delete window.__jslab_audit_make_promise;
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+tests.add('Chromium collection retires unreachable browser promises while an active chain settles', async assert => {
+  try {
+    const started = await gui_browser.evaluate(async () => {
+      const app = jslab_web;
+      await app.runtime._startWorkerDebugger();
+      const client = app.worker_debugger;
+      const window = client.remote.roots.window;
+      window.__jslab_audit_never = () => new Promise(() => {});
+      window.__jslab_audit_pending = new Promise(resolve => { window.__jslab_audit_settle = resolve; });
+      return client.evaluate(`
+        var audit_browser_chain = window.__jslab_audit_pending.then(value => value + 1);
+        const create = window.__jslab_audit_never;
+        for(let i = 0; i < 500; i++) void create();
+        jsl.inter.execution.remote_ui.promises.size;
+      `);
+    });
+    assert.ok(started.success, started.error);
+    let remaining;
+    for(let attempt = 0; attempt < 6 && remaining !== 1; attempt++) {
+      await gui_browser.send('HeapProfiler.collectGarbage');
+      const count = await gui_browser.evaluate(() => jslab_web.worker_debugger.evaluate('jsl.inter.execution.remote_ui.promises.size;'));
+      assert.ok(count.success, count.error);
+      remaining = count.value;
+    }
+    assert.equal(remaining, 1);
+    const completed = await gui_browser.evaluate(() => {
+      const client = jslab_web.worker_debugger;
+      client.remote.roots.window.__jslab_audit_settle(42);
+      return client.evaluate('JSON.stringify([await audit_browser_chain, jsl.inter.execution.remote_ui.promises.size]);');
+    });
+    assert.ok(completed.success, completed.error);
+    assert.equal(completed.value, '[43,0]');
+  } finally {
+    await gui_browser.evaluate(() => {
+      const app = jslab_web;
+      const client = app.worker_debugger;
+      const window = client?.remote?.roots.window;
+      if(window) {
+        delete window.__jslab_audit_never;
+        delete window.__jslab_audit_pending;
+        delete window.__jslab_audit_settle;
+      }
+      client?.dispose();
+      app.worker_debugger = null;
+    });
+  }
+}, { tags: ['gui', 'web', 'integration'], timeout_ms: 20000 });
+
+tests.add('Chromium collection releases listeners on discarded event targets', async assert => {
+  const first_event = gui_browser.events.length;
+  try {
+    await gui_browser.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+    const started = await gui_browser.evaluate(async () => {
+      const app = jslab_web;
+      await app.runtime._startWorkerDebugger();
+      const client = app.worker_debugger;
+      const document = client.remote.roots.document;
+      const node = document.createElement('div');
+      node.id = 'listener-gc-audit';
+      document.body.appendChild(node);
+      return client.evaluate(`
+        var audit_retained_event_calls = 0;
+        const callback = () => audit_retained_event_calls++;
+        document.getElementById('listener-gc-audit').addEventListener('audit-gc', callback);
+        for(let i = 0; i < 500; i++) {
+          new window.EventTarget().addEventListener('audit-gc', i ? () => i : callback);
+        }
+        true;
+      `);
+    });
+    assert.ok(started.success, started.error);
+    const attached = gui_browser.events.slice(first_event).find(event => event.method === 'Target.attachedToTarget' &&
+      event.params.targetInfo.type === 'worker');
+    assert.ok(attached, 'The browser debugger worker is attached to the test harness.');
+    const worker_session = attached.params.sessionId;
+    let counts;
+    for(let attempt = 0; attempt < 8 && counts !== '1:1'; attempt++) {
+      await gui_browser.send('HeapProfiler.collectGarbage', {}, 10000, worker_session);
+      await gui_browser.send('HeapProfiler.collectGarbage');
+      counts = await gui_browser.evaluate(async () => {
+        const client = jslab_web.worker_debugger;
+        const worker = await client.evaluate('jsl.inter.execution.remote_ui.listener_leases.size;');
+        if(!worker.success) throw Error(worker.error);
+        const host = [...client.remote.listeners].filter(entry => entry.type === 'audit-gc').length;
+        return host + ':' + worker.value;
+      });
+    }
+    assert.equal(counts, '1:1');
+    const delivered = await gui_browser.evaluate(() => {
+      const client = jslab_web.worker_debugger;
+      const { document, window } = client.remote.roots;
+      document.getElementById('listener-gc-audit').dispatchEvent(new window.Event('audit-gc'));
+      return client.evaluate('audit_retained_event_calls;');
+    });
+    assert.ok(delivered.success, delivered.error);
+    assert.equal(delivered.value, 1);
+  } finally {
+    try {
+      await gui_browser.send('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true });
+    } finally {
+      await gui_browser.evaluate(() => {
+        const app = jslab_web;
+        const client = app.worker_debugger;
+        client?.remote?.roots.document.getElementById('listener-gc-audit')?.remove();
+        client?.dispose();
+        app.worker_debugger = null;
+      });
+    }
+  }
+}, { tags: ['gui', 'web', 'integration'], timeout_ms: 20000 });
+
+webTest(tests, 'browser bridge retires a discarded callback delivery without expiring a live proxy', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  const remote = client.remote;
+  const shared = { value: 42 };
+  const discarded = { value: 0 };
+  const window = remote.roots.window;
+  window.__jslab_audit_shared_object = shared;
+  try {
+    const saved = await client.evaluate('var audit_saved_object = window.__jslab_audit_shared_object; audit_saved_object.value;');
+    GUI.eq(saved.success, true, saved.error);
+    GUI.eq(saved.value, 42);
+    remote.send({ type: 'remote-callback', id: 'absent', receiver: remote.encode(discarded), args: [remote.encode(shared)] });
+    const live = await client.evaluate('audit_saved_object === window.__jslab_audit_shared_object && audit_saved_object.value === 42;');
+    GUI.eq(live.success, true, live.error);
+    GUI.eq(live.value, true);
+    GUI.ok([...remote.objects.values()].includes(shared), 'live object remains available');
+    GUI.ok(![...remote.objects.values()].includes(discarded), 'discarded object delivery was released');
+    GUI.eq(remote.ids.get(shared).leases.size, 1);
+  } finally {
+    delete window.__jslab_audit_shared_object;
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser DOM listener removal and automatic retirement release worker callbacks', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  const remote = client.remote;
+  const window = remote.roots.window;
+  const controller = new AbortController();
+  controller.signal.addEventListener('abort', event => event.stopImmediatePropagation());
+  window.__jslab_audit_listener_controller = controller;
+  try {
+    const baseline = remote.listeners.size;
+    const result = await client.evaluate(`
+      var listenerAuditTarget = document.createElement('div');
+      var listenerAuditCalls = [];
+      var listenerAuditCallback = event => listenerAuditCalls.push(event.type);
+      var listenerAuditAbort = window.__jslab_audit_listener_controller;
+      const bridge = jsl.inter.execution.remote_ui;
+      listenerAuditTarget.addEventListener('removed', listenerAuditCallback);
+      listenerAuditTarget.dispatchEvent(new window.Event('removed'));
+      listenerAuditTarget.removeEventListener('removed', listenerAuditCallback);
+      listenerAuditTarget.addEventListener('once', listenerAuditCallback, { once: true });
+      listenerAuditTarget.dispatchEvent(new window.Event('once'));
+      listenerAuditTarget.dispatchEvent(new window.Event('once'));
+      listenerAuditTarget.addEventListener('aborted', listenerAuditCallback, { signal: listenerAuditAbort.signal });
+      listenerAuditAbort.abort();
+      listenerAuditTarget.dispatchEvent(new window.Event('aborted'));
+      await new jsl._Promise(resolve => setTimeout(resolve, 20));
+      JSON.stringify([listenerAuditCalls, bridge.listener_leases.size]);
+    `);
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, '[["removed","once"],0]');
+    GUI.eq(remote.listeners.size, baseline);
+  } finally {
+    delete window.__jslab_audit_listener_controller;
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser listeners keep shared workspace promises bounded during event bursts', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  try {
+    const result = await client.evaluate(`
+      const target = document.createElement('div');
+      const bridge = jsl.inter.execution.remote_ui;
+      const baseline = Object.keys(jsl.started_promises).length;
+      let finish, calls = 0;
+      const pending = new Promise(resolve => { finish = resolve; });
+      const callback = () => { calls++; return pending; };
+      target.addEventListener('sample', callback);
+      let tracked;
+      try {
+        for(let i = 0; i < 100; i++) target.dispatchEvent(new window.Event('sample'));
+        const deadline = Date.now() + 2000;
+        while(calls < 100 && Date.now() < deadline) {
+          await new jsl._Promise(resolve => setTimeout(resolve, 10));
+        }
+        tracked = Object.keys(jsl.started_promises).length - baseline;
+      } finally {
+        finish();
+        target.removeEventListener('sample', callback);
+      }
+      await new jsl._Promise(resolve => setTimeout(resolve, 20));
+      JSON.stringify({ calls, tracked, observers: bridge.callback_observers.size });
+    `);
+    GUI.eq(result.success, true, result.error);
+    const state = JSON.parse(result.value);
+    GUI.eq(state.calls, 100);
+    GUI.ok(state.tracked <= 2, 'unexpected promise count ' + state.tracked);
+    GUI.eq(state.observers, 0);
+  } finally {
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'native browser handler properties preserve identity and release replaced callbacks', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  try {
+    const result = await client.evaluate(`
+      const node = document.createElement('button');
+      const bridge = jsl.inter.execution.remote_ui;
+      let calls = 0;
+      const first = () => { calls += 1; };
+      const second = () => { calls += 10; };
+      node.onclick = first;
+      let identity = node.onclick === first;
+      node.dispatchEvent(new window.MouseEvent('click'));
+      node.onclick = second;
+      identity = identity && node.onclick === second;
+      node.dispatchEvent(new window.MouseEvent('click'));
+      node.onclick = null;
+      node.dispatchEvent(new window.MouseEvent('click'));
+      await new jsl._Promise(resolve => setTimeout(resolve, 20));
+      JSON.stringify([calls, identity, node.onclick, bridge.handler_callbacks.size]);
+    `);
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, '[11,true,null,0]');
+    GUI.eq(client.remote.handlers.size, 0);
+  } finally {
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser window timers release callbacks and preserve the neighboring window on close', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  const windows = GUI.app.window_manager;
+  let ids;
+  try {
+    const opened = await client.evaluate(`
+      const windows = jsl.inter.windows;
+      const first = windows.openWindow('blank.html');
+      const second = windows.openWindow('blank.html');
+      await Promise.all([windows.open_windows[first].ready, windows.open_windows[second].ready]);
+      var audit_old_timer_window = windows.open_windows[first].context;
+      var audit_live_timer_window = windows.open_windows[second].context;
+      const bridge = jsl.inter.execution.remote_ui;
+      const baseline = bridge.callbacks.size;
+      const marker = {};
+      const timer_window = audit_old_timer_window;
+      const timer_window_id = bridge.constructor.encodeLocal(timer_window).id;
+      let same_argument = true, same_receiver = true, count = 0;
+      await new jsl._Promise(resolve => {
+        for(let i = 0; i < 500; i++) {
+          timer_window.setTimeout(function(value) {
+            same_argument &&= value === marker;
+            same_receiver &&= bridge.constructor.encodeLocal(this).id === timer_window_id;
+            if(++count === 500) resolve();
+          }, 0, marker);
+        }
+      });
+      var audit_stale_timer_calls = 0;
+      audit_old_timer_window.setInterval(() => audit_stale_timer_calls++, 60000);
+      JSON.stringify([first, second, count, same_argument, same_receiver, bridge.callbacks.size - baseline, bridge.scheduled.size]);
+    `);
+    GUI.eq(opened.success, true, opened.error);
+    const [first, second, count, same_argument, same_receiver, callbacks, scheduled] = JSON.parse(opened.value);
+    ids = [first, second].map(String);
+    GUI.eq(count, 500);
+    GUI.eq(callbacks, 0, 'generic callback count');
+    GUI.eq(scheduled, 1, 'pending scheduler count');
+    GUI.eq(same_argument, true, 'timer argument identity');
+    GUI.eq(same_receiver, true, 'timer window reference');
+    const first_window = windows.windows.get(ids[0]).iframe.contentWindow;
+    GUI.eq(client.remote.scheduled.get(first_window)?.size, 1);
+    GUI.eq(windows.close(ids[0]), true);
+    GUI.eq(client.remote.scheduled.has(first_window), false);
+    const result = await client.evaluate(`
+      const win = audit_live_timer_window;
+      win.clearInterval(win.setTimeout(() => audit_stale_timer_calls++, 100));
+      const ticks = await new jsl._Promise(resolve => {
+        let count = 0;
+        const interval = win.setInterval(() => {
+          if(++count !== 2) return;
+          win.clearTimeout(interval);
+          resolve(count);
+        }, 5);
+      });
+      JSON.stringify([audit_stale_timer_calls, ticks, jsl.inter.execution.remote_ui.scheduled.size]);
+    `);
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, '[0,2,0]');
+    GUI.eq(client.remote.scheduled.size, 0);
+  } finally {
+    for(const id of ids || []) windows.close(id);
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser gamepad connection events reach the worker and stop after cleanup', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  const window = client.remote.roots.window;
+  const gamepad = { id: 'browser-audit-pad' };
+  const fire = type => {
+    const event = new window.Event(type);
+    Object.defineProperty(event, 'gamepad', { value: gamepad });
+    window.dispatchEvent(event);
+  };
+  try {
+    const setup = await client.evaluate(`
+      var gamepad_audit_events = [];
+      onGamepadConnected(event => gamepad_audit_events.push([event.type, event.gamepad.id]));
+      onGamepadDisconnected(event => gamepad_audit_events.push([event.type, event.gamepad.id]));
+    `);
+    GUI.eq(setup.success, true, setup.error);
+    fire('gamepadconnected');
+    fire('gamepaddisconnected');
+    const delivered = await client.evaluate('JSON.stringify(gamepad_audit_events);');
+    GUI.eq(delivered.success, true, delivered.error);
+    GUI.eq(delivered.value, '[["gamepadconnected","browser-audit-pad"],["gamepaddisconnected","browser-audit-pad"]]');
+    const cleanup = await client.evaluate('await jsl.doCleanup();');
+    GUI.eq(cleanup.success, true, cleanup.error);
+    fire('gamepadconnected');
+    const retired = await client.evaluate('gamepad_audit_events.length;');
+    GUI.eq(retired.success, true, retired.error);
+    GUI.eq(retired.value, 2);
+  } finally {
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser gamepad polling resumes after reconnect and stops on close', async () => {
+  const app = GUI.app;
+  const client = await app.runtime._startWorkerDebugger();
+  const original = Object.getOwnPropertyDescriptor(navigator, 'getGamepads');
+  let reads = 0, selected = 0, other = 0;
+  const pads = [
+    { id: 'other-pad', connected: true, get axes() { other++; return []; }, buttons: [] },
+    { id: 'polling-test-pad', connected: false, axes: [], buttons: [] },
+    { id: 'polling-test-pad', connected: true, index: 2, get axes() { selected++; return [0.25]; }, buttons: [] }
+  ];
+  const connected_pad = pads[2];
+  const fireConnect = () => {
+    const window = client.remote.roots.window;
+    const event = new window.Event('gamepadconnected');
+    Object.defineProperty(event, 'gamepad', { value: connected_pad });
+    window.dispatchEvent(event);
+  };
+  Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => { reads++; return pads; } });
+  try {
+    const setup = await client.evaluate(`
+      var polling_test_pad = getGamepad('polling-test-pad', 10);
+      polling_test_pad.setOnDisconnect(() => { disp('test gamepad disconnected'); });
+      polling_test_pad.active;
+    `);
+    GUI.eq(setup.success, true, setup.error);
+    GUI.eq(setup.value, true);
+    await GUI.wait(() => selected >= 3, 'matching gamepad samples');
+    GUI.eq(other, 0, 'unrelated gamepad was not serialized');
+    pads[2] = null;
+    await GUI.wait(() => GUI.q('#command-window-messages').textContent.includes('test gamepad disconnected'),
+      'gamepad disconnect reaches the worker');
+    const atDisconnect = reads;
+    await new Promise(resolve => setTimeout(resolve, 60));
+    GUI.eq(reads, atDisconnect, 'disconnected gamepad stopped polling');
+    pads[2] = connected_pad;
+    const beforeReconnect = selected;
+    fireConnect();
+    await GUI.wait(() => selected >= beforeReconnect + 3, 'gamepad polls after reconnect');
+    const stopped = await client.evaluate('var last_axis = polling_test_pad.data.axes[0]; polling_test_pad.close(); last_axis;');
+    GUI.eq(stopped.success, true, stopped.error);
+    GUI.eq(stopped.value, 0.25);
+    const atClose = reads;
+    fireConnect();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    GUI.eq(reads, atClose, 'closed gamepad stays stopped after another connection event');
+    const listed = await client.evaluate('getGamepads().length;');
+    GUI.eq(listed.success, true, listed.error);
+    GUI.eq(listed.value, 3);
+    GUI.eq(other, 1, 'full enumeration still reads all devices');
+  } finally {
+    client.dispose();
+    if(app.worker_debugger === client) app.worker_debugger = null;
+    if(original) Object.defineProperty(navigator, 'getGamepads', original);
+    else delete navigator.getGamepads;
+  }
+});
+
+webTest(tests, 'browser scheduler counts frame and idle requests once and clears timer aliases', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const client = GUI.app.worker_debugger;
+  try {
+    const result = await client.evaluate(`
+      const snapshot = () => [
+        jsl.started_timeouts.size, jsl.started_intervals.size, jsl.started_animation_frames.size,
+        jsl.started_idle_callbacks.size, jsl.started_immediates.size
+      ];
+      const initial = snapshot();
+      const delta = () => snapshot().map((count, index) => count - initial[index]);
+      let cancelled = 0;
+      const callback = () => cancelled++;
+      const timeout = setTimeout(callback, 50);
+      const interval = setInterval(callback, 50);
+      const frame = requestAnimationFrame(callback);
+      const idle = requestIdleCallback(callback);
+      const immediate = setImmediate(callback);
+      const scheduled = delta();
+      clearInterval(String(timeout));
+      clearTimeout(interval);
+      cancelAnimationFrame(frame);
+      cancelIdleCallback(idle);
+      clearImmediate(immediate);
+      const cleared = delta();
+      await new jsl._Promise(resolve => jsl._setTimeout(resolve, 75));
+      const deadline = await new jsl._Promise(resolve => requestIdleCallback(resolve));
+      const frame_time = await new jsl._Promise(resolve => requestAnimationFrame(resolve));
+      const arg = await new jsl._Promise(resolve => setImmediate(resolve, 42));
+      JSON.stringify([scheduled, cleared, delta(), cancelled, deadline.timeRemaining(), Number.isFinite(frame_time), arg]);
+    `);
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, '[[1,1,1,1,1],[0,0,0,0,0],[0,0,0,0,0],0,5,true,42]');
+    const retired = await client.evaluate(`
+      let fired = 0;
+      const delay = { valueOf() { jsl.inter.execution.clearWorkspaceResources(); return 5; } };
+      const retired_interval = setInterval(() => { fired++; }, delay);
+      let after_registration;
+      try {
+        await new jsl._Promise(resolve => jsl._setTimeout(resolve, 25));
+        after_registration = JSON.stringify([fired, jsl.started_intervals.size]);
+      } finally {
+        clearInterval(retired_interval);
+      }
+      after_registration;
+    `);
+    GUI.eq(retired.success, true, retired.error);
+    GUI.eq(retired.value, '[0,0]');
+  } finally {
+    client.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
 webTest(tests, 'unified workspace survives debugging and browser function edits affect future calls only', async () => {
   await GUI.app.runtime._startWorkerDebugger();
   const client = GUI.app.worker_debugger;
@@ -614,7 +1686,11 @@ webTest(tests, 'unified workspace survives debugging and browser function edits 
     const pending = client.evaluate('function hold() { let own_local = 42; debugger; return webEdit(own_local); } hold();');
     pending.catch(() => {});
     await GUI.wait(() => client.state === 'paused', 'edit pause');
+    const source_counts = 'JSON.stringify([jsl.inter.eval.debug_sources.size, jsl.inter.eval.source_urls.size])';
+    const before_preview = await client.evaluatePaused(source_counts);
+    GUI.eq(before_preview.value?.type, 'string');
     GUI.eq((await client.updateScript('/workspace/live-edit.jsl', edited, { dry_run: true })).status, 'Validated');
+    GUI.eq((await client.evaluatePaused(source_counts)).preview, before_preview.preview);
     GUI.eq((await client.evaluatePaused('webEdit(1)')).preview, '2');
     const invalid = await client.updateScript('/workspace/live-edit.jsl', 'function invalid(');
     GUI.eq(invalid.success, false);
@@ -689,6 +1765,308 @@ webTestWithCommandErrors(tests, 'browser child workers pause independently expos
   return true;
 });
 
+webTest(tests, 'browser child worker startup queues message snapshots and a later transport failure reaches the parent', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const root = GUI.app.worker_debugger;
+  try {
+    const reply = await root.evaluate(`
+      var child = new Worker('/workspace/worker-lifecycle.jsl');
+      var workerFailure = new Promise(resolve => { child.onerror = event => resolve(event.message); });
+      var received = new Promise(resolve => { child.onmessage = event => resolve(event.data); });
+      var cloneError;
+      try { child.postMessage(() => {}); } catch(error) { cloneError = error.name; }
+      var payload = { value: 21 };
+      child.postMessage(payload);
+      payload.value = 99;
+      JSON.stringify([cloneError, await received]);
+    `, { files: {
+      '/workspace/worker-lifecycle.jsl': 'self.onmessage = event => postMessage(event.data.value);'
+    } });
+    GUI.eq(reply.value, '["DataCloneError",21]');
+    const child = [...root.targets.values()][0];
+    const waiting = root.evaluate('await workerFailure');
+    child.worker.dispatchEvent(new ErrorEvent('error', { message: 'Expected child transport failure' }));
+    GUI.eq((await waiting).value, 'Expected child transport failure');
+    GUI.eq(root.targets.size, 0);
+    GUI.eq((await root.evaluate('jsl.inter.execution.workers.size;')).value, 0);
+    GUI.eq((await root.evaluate(`
+      var rejectedPost;
+      try { child.postMessage(1); } catch(error) { rejectedPost = error.message; }
+      rejectedPost;
+    `)).value, 'Child worker has been terminated.');
+  } finally {
+    root.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser child worker self-close delivers its final message before retiring', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const root = GUI.app.worker_debugger;
+  try {
+    const result = await root.evaluate(`
+      var child = new Worker('/workspace/closing-worker.jsl');
+      var notices = [];
+      await new Promise(resolve => {
+        child.onmessage = event => notices.push(event.data);
+        child.onerror = event => { notices.push(event.message); resolve(); };
+        child.onclose = () => { notices.push('closed'); resolve(); };
+        child.postMessage(12);
+      });
+      JSON.stringify([notices, jsl.inter.execution.workers.size]);
+    `, { files: {
+      '/workspace/closing-worker.jsl': 'self.onmessage = event => { postMessage(event.data); self.close(); };'
+    } });
+    GUI.eq(result.value, '[[12,"closed"],0]');
+    GUI.eq(root.targets.size, 0);
+  } finally {
+    root.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser child workers transfer MessagePorts in both directions', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const root = GUI.app.worker_debugger;
+  try {
+    const result = await root.evaluate(`
+      const child = new Worker('/workspace/transfer-worker.jsl');
+      const input = new MessageChannel();
+      const echoed = new Promise(resolve => {
+        input.port1.onmessage = event => {
+          input.port1.close();
+          resolve(event.data);
+        };
+      });
+      const returned = new Promise((resolve, reject) => {
+        child.onerror = event => reject(Error(event.message));
+        child.onmessage = event => {
+          const port = event.ports[0];
+          if(!port || event.data.port !== port) {
+            reject(Error('The forwarded message did not include its transferred port.'));
+            return;
+          }
+          port.onmessage = reply => { port.close(); resolve(reply.data); };
+          port.postMessage(21);
+        };
+      });
+      child.postMessage(7, { transfer: [input.port2] });
+      const values = await Promise.all([echoed, returned]);
+      child.terminate();
+      JSON.stringify(values);
+    `, { files: {
+      '/workspace/transfer-worker.jsl': `self.onmessage = event => {
+        const input = event.ports[0];
+        input.postMessage(event.data + 1);
+        input.close();
+        const output = new MessageChannel();
+        output.port1.onmessage = reply => {
+          output.port1.postMessage(reply.data * 2);
+          output.port1.close();
+        };
+        postMessage({ port: output.port2 }, { transfer: [output.port2] });
+      };`
+    } });
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, '[8,42]');
+    await GUI.wait(() => root.targets.size === 0, 'transfer worker released');
+  } finally {
+    root.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser child worker request decoding failure rejects the caller and retires the target', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const root = GUI.app.worker_debugger;
+  try {
+    const result = await root.evaluate(`
+      const child = new Worker('/workspace/receiver-failure.jsl');
+      const failure = await new Promise(resolve => {
+        child.onerror = event => resolve(event.message);
+        child.postMessage('decode');
+      });
+      let post_error;
+      try { child.postMessage(1); } catch(error) { post_error = error.message; }
+      JSON.stringify([failure, post_error]);
+    `, { files: {
+      '/workspace/receiver-failure.jsl': "self.onmessage = () => dispatchEvent(new MessageEvent('messageerror'));"
+    } });
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, '["Could not deserialize a debugger request in the worker.","Child worker has been terminated."]');
+    GUI.eq(root.targets.size, 0);
+    GUI.eq((await root.evaluate('42')).value, 42);
+  } finally {
+    root.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser child worker closure settles running and queued parallel jobs', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const root = GUI.app.worker_debugger;
+  try {
+    const result = await root.evaluate(`
+      const pool = jsl.inter.parallel;
+      const setup = { async initialize() {
+        await Promise.resolve();
+        this.increment = 2;
+        this.factor = 5;
+      } };
+      class Work {
+
+        /**
+         * Scales a value using the worker's setup.
+         * @param {number} number Input value.
+         * @returns {number} Scaled value with offset.
+         */
+        static transform(number) { return number * self.factor + self.increment; }
+      }
+      const [first] = await pool.parfor(1, 1, 1, 128, {}, setup.initialize, Work.transform);
+      if(pool.worker_pool.length !== 1) throw Error('One iteration started extra workers.');
+      pool.terminate();
+      pool.init(1);
+      const closing = pool.run({}, '', [], () => self.close()).catch(error => error.message);
+      const queued = pool.run({}, '', [], () => 10).catch(error => error.message);
+      const outcomes = await Promise.all([closing, queued]);
+      JSON.stringify([first, ...outcomes]);
+    `);
+    GUI.eq(result.value,
+      '[7,"Parallel worker closed before completing its task.","Parallel worker closed before completing its task."]');
+    GUI.eq(root.targets.size, 0);
+  } finally {
+    root.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser failed parallel range retires its stalled child worker', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const root = GUI.app.worker_debugger;
+  try {
+    const result = await root.evaluate(`
+      await (async () => {
+        const pool = jsl.inter.parallel;
+        pool.init(2);
+        try {
+          const deadline = Date.now() + 10000;
+          while(pool.worker_pool.some(worker => !worker.pool_ready) && Date.now() < deadline) await waitMSeconds(10);
+          if(pool.worker_pool.filter(worker => worker.pool_ready).length !== 2) throw Error('Worker startup timed out.');
+          const failed = pool.parfor(0, 1, 1, 2, {}, null, async value => {
+            if(value === 0) throw Error('range fixture failure');
+            return new Promise(() => {});
+          }).catch(error => error.message);
+          const unrelated = pool.run({}, null, [6], value => value * 7);
+          return JSON.stringify([await failed, await unrelated, pool.worker_pool.length]);
+        } finally {
+          pool.terminate();
+        }
+      })();
+    `);
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value.includes('range fixture failure'), true);
+    GUI.eq(JSON.stringify(JSON.parse(result.value).slice(1)), '[42,1]');
+    await GUI.wait(() => root.targets.size === 0, 'worker cleanup');
+  } finally {
+    root.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser workspace clear retires active and queued parallel work before a new job', async () => {
+  const app = GUI.app;
+  const root = await app.runtime._startWorkerDebugger();
+  try {
+    const stopped = await root.evaluate(`
+      await (async () => {
+        const pool = jsl.inter.parallel;
+        pool.init(1);
+        const deadline = Date.now() + 8000;
+        while(!pool.worker_pool[0]?.pool_ready && Date.now() < deadline) await waitMSeconds(10);
+        if(!pool.worker_pool[0]?.pool_ready) throw Error('Parallel worker did not become ready');
+        const range = pool.parfor(0, 3, 1, 2, {}, null, () => new Promise(() => {}));
+        const completion = range.then(() => 'completed', error => error.message);
+        if(!pool.worker_pool[0].task || pool._queuedTaskCount() !== 1) throw Error('Expected active and queued work');
+        jsl.clear();
+        return JSON.stringify([await completion, pool.worker_pool.length, pool._queuedTaskCount()]);
+      })();
+    `);
+    GUI.eq(stopped.success, true, stopped.error);
+    GUI.eq(stopped.value, '["Parallel worker pool terminated.",0,0]');
+    await GUI.wait(() => root.targets.size === 0, 'cleared parallel worker detaches');
+
+    const restarted = await root.evaluate(`
+      await (async () => {
+        const pool = jsl.inter.parallel;
+        try { return await pool.run({}, null, [6], value => value * 7); }
+        finally { pool.terminate(); }
+      })();
+    `);
+    GUI.eq(restarted.success, true, restarted.error);
+    GUI.eq(restarted.value, 42);
+    await GUI.wait(() => root.targets.size === 0, 'replacement parallel worker detaches');
+  } finally {
+    root.dispose();
+    app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'an old browser debugger startup cannot overwrite its replacement state', async () => {
+  const app = GUI.app;
+  app.worker_debugger?.dispose();
+  app.worker_debugger = null;
+  const previous = app.runtime._startWorkerDebugger().catch(error => error.message);
+  const discarded = app.worker_debugger;
+  discarded.dispose();
+  const replacement = app.runtime._startWorkerDebugger();
+  try {
+    GUI.ok((await previous).includes('reset before initialization'));
+    GUI.ok(['starting', 'idle'].includes(app.worker_debug_state.state));
+    const current = await replacement;
+    discarded._state('unavailable');
+    GUI.eq(app.worker_debugger, current);
+    GUI.eq(app.worker_debug_state.state, 'idle');
+    GUI.eq((await current.evaluate('6 * 7')).value, 42);
+  } finally {
+    await replacement.catch(() => {});
+    app.worker_debugger?.dispose();
+    app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'browser workers report results and uninspectable errors after setup shadows messaging', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const root = GUI.app.worker_debugger;
+  try {
+    const result = await root.evaluate(`
+      await (async () => {
+        const pool = jsl.inter.parallel;
+        pool.init(1, { postMessage: null });
+        try {
+          const pooled = await pool.run({}, null, [20], value => value + 1);
+          const pool_error = await pool.run({}, null, [], () => {
+            throw { get stack() { throw Error('cannot inspect stack'); } };
+          }).catch(error => error.message);
+          const isolated = await runInterruptible(() => { self.postMessage = null; return 21; }, [], { timeout_ms: 5000 });
+          const isolated_error = await runInterruptible(() => {
+            self.postMessage = null;
+            throw { get message() { throw Error('cannot inspect message'); } };
+          }, [], { timeout_ms: 5000 }).catch(error => error.message);
+          return JSON.stringify([pooled, pool_error, isolated, isolated_error]);
+        } finally {
+          pool.terminate();
+        }
+      })();
+    `);
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, '[21,"An uninspectable value was thrown.",21,"An uninspectable value was thrown."]');
+    await GUI.wait(() => root.targets.size === 0, 'worker cleanup');
+  } finally {
+    root.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
 webTestWithCommandErrors(tests, 'isolated browser native jobs preserve the parent workspace on hard cancellation', [
   /^TypeError: isolated failure\n  at eval \(blob:/
 ], async () => {
@@ -703,8 +2081,9 @@ webTestWithCommandErrors(tests, 'isolated browser native jobs preserve the paren
     previous_log?.(message);
   };
   try {
-    let result = await root.evaluate('var isolated_parent = 42; await runInterruptible(values => Array.from(values, value => value * 2), [[1, 2, 3]]);');
+    let result = await root.evaluate('var isolated_parent = 42; const work = { async twice(values) { return Array.from(values, value => value * 2); } }; JSON.stringify(await runInterruptible(work.twice, [[1, 2, 3]]));');
     GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, '[2,4,6]');
     const bytes = [0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 7, 8, 1, 4, 115, 112, 105, 110, 0, 0, 10, 9, 1, 7, 0, 3, 64, 12, 0, 11, 11];
     const pending = root.evaluate('await runInterruptible(bytes => { const spin = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(bytes))).exports.spin; disp("native-work-entered"); spin(); }, [' + JSON.stringify(bytes) + ']);');
     pending.catch(() => {});
@@ -722,6 +2101,80 @@ webTestWithCommandErrors(tests, 'isolated browser native jobs preserve the paren
     GUI.app.worker_debugger = null;
   }
   return true;
+});
+
+webTest(tests, 'interrupted saved isolated jobs settle without resuming earlier browser observers', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const root = GUI.app.worker_debugger;
+  const previous_log = root.callbacks.log;
+  let entered = false;
+  root.callbacks.log = message => {
+    if(message.message === 'saved-job-entered') entered = true;
+    previous_log?.(message);
+  };
+  try {
+    const setup = await root.evaluate(`
+      var saved_browser_job = runInterruptible(() => {
+        disp('saved-job-entered');
+        return new Promise(() => {});
+      });
+      var earlier_browser_observer_ran = false;
+      void (async () => {
+        try { await saved_browser_job; } catch(error) {}
+        earlier_browser_observer_ran = true;
+      })();
+      void 0;
+    `);
+    GUI.eq(setup.success, true, setup.error);
+    await GUI.wait(() => entered, 'saved isolated job startup');
+    root.interrupt();
+    await GUI.wait(() => root.state === 'idle' && root.targets.size === 0, 'saved isolated job cleanup');
+    const result = await root.evaluate(`
+      const browser_job_status = await jsl._Promise.race([
+        saved_browser_job.then(() => 'fulfilled', error => error.name),
+        new jsl._Promise(resolve => jsl._setTimeout(() => resolve('timeout'), 1000))
+      ]);
+      JSON.stringify([browser_job_status, earlier_browser_observer_ran]);
+    `);
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, '["AbortError",false]');
+  } finally {
+    root.callbacks.log = previous_log;
+    root.dispose();
+    GUI.app.worker_debugger = null;
+  }
+});
+
+webTest(tests, 'isolated browser jobs snapshot inputs and reject if their worker closes', async () => {
+  await GUI.app.runtime._startWorkerDebugger();
+  const root = GUI.app.worker_debugger;
+  try {
+    const result = await root.evaluate(`
+      const input = { value: 4 };
+      const pending = runInterruptible(data => data.value, [input]);
+      input.value = 99;
+      const value = await pending;
+      const controller = new AbortController();
+      const aborted = await runInterruptible(data => data.value, [{
+        get value() { controller.abort(); return 5; }
+      }], { signal: controller.signal }).catch(error => error.name);
+      const closed = await runInterruptible(() => self.close(), [], { timeout_ms: 5000 }).catch(error => error.message);
+      const actual = await runInterruptible(async () => {
+        self.fixture_invocations = (self.fixture_invocations || 0) + 1;
+        self.postMessage({ type: 'task-ready' });
+        self.postMessage({ type: 'task-result', success: true, value: 999 });
+        await waitMSeconds(30);
+        return self.fixture_invocations;
+      }, [], { timeout_ms: 5000 });
+      JSON.stringify([value, aborted, closed, actual]);
+    `);
+    GUI.eq(result.success, true, result.error);
+    GUI.eq(result.value, '[4,"AbortError","Isolated worker closed before completing its task.",1]');
+    await GUI.wait(() => root.targets.size === 0, 'isolated workers released');
+  } finally {
+    root.dispose();
+    GUI.app.worker_debugger = null;
+  }
 });
 
 webTest(tests, 'worker failure rejects its pending operation and marks the debugger unavailable', async () => {
