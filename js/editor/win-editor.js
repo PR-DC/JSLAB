@@ -22,6 +22,7 @@ const { PRDC_JSLAB_EDITOR } = require('./editor');
 const { PRDC_JSLAB_EDITOR_SCRIPT_MANAGER } = require('./script-manager');
 const { PRDC_JSLAB_EDITOR_SYMBOL_INPUT } = require('./symbol-input');
 const { PRDC_JSLAB_EDITOR_SEARCH_ALL } = require('./search-all');
+const { PRDC_JSLAB_EDITOR_ARDUINO_LANGUAGE } = require('./arduino-language');
 
 const { PRDC_POPUP } = require('./../../lib/PRDC_POPUP/PRDC_POPUP');
 
@@ -41,6 +42,10 @@ class PRDC_JSLAB_WIN_EDITOR {
     var obj = this;
 
     // Classes
+    if(platform.arduino_language) {
+      this.arduino_language = new PRDC_JSLAB_EDITOR_ARDUINO_LANGUAGE(platform);
+      window.addEventListener('unload', () => this.arduino_language.unload(), { once: true });
+    }
     this.editor = new PRDC_JSLAB_EDITOR(this);
     this.script_manager = new PRDC_JSLAB_EDITOR_SCRIPT_MANAGER(this);
     const debugger_host = {

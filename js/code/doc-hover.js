@@ -15,9 +15,11 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
    * @param {object} [options] - Hover options.
    * @param {number} [options.show_delay=220] - Delay before showing tooltip.
    * @param {number} [options.max_entries=4] - Maximum matched docs to show.
+   * @param {Function} [options.get_hover] - Asynchronous provider for plain-text hover information.
    */
   constructor(options = {}) {
     this.get_docs = options.get_docs;
+    this.get_hover = options.get_hover;
     this.show_delay = isFinite(options.show_delay) ? options.show_delay : 220;
     this.hide_delay = isFinite(options.hide_delay) ? options.hide_delay : 320;
     this.max_entries = isFinite(options.max_entries) ? options.max_entries : 4;
@@ -41,7 +43,7 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
     this.on_cm_blur = this._onCmBlur.bind(this);
 
     this._ensureStyle();
-    this._ensureIndex();
+    if(!this.get_hover) this._ensureIndex();
   }
 
   /**
@@ -143,8 +145,29 @@ class PRDC_JSLAB_CODE_DOC_HOVER {
     this.pending_hover_key = hover_key;
     this._clearPending();
     var obj = this;
-    this.pending_timeout = setTimeout(function() {
+    this.pending_timeout = setTimeout(async function() {
       obj.pending_timeout = undefined;
+      if(obj.get_hover) {
+        let text;
+        try {
+          text = await obj.get_hover({ line: hover.line, character: hover.start });
+        } catch(error) {}
+        if(obj.pending_hover_key !== hover_key) return;
+        obj._hideTooltip();
+        if(!text) {
+          obj.pending_hover_key = '';
+          return;
+        }
+        const tooltip = document.createElement('div');
+        tooltip.className = 'jslab-doc-hover-tooltip';
+        tooltip.style.whiteSpace = 'pre-wrap';
+        tooltip.textContent = text;
+        document.body.appendChild(tooltip);
+        obj.tooltip = tooltip;
+        obj.active_hover_key = hover_key;
+        obj._positionTooltip(obj.last_mouse.x, obj.last_mouse.y);
+        return;
+      }
       var entries = obj._findEntries(hover.identifier, hover.parent);
       if(!entries.length) {
         obj._hideTooltip();

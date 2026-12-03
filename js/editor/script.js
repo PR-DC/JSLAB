@@ -15,6 +15,7 @@ const { PRDC_JSLAB_CODE_LINT } = require('../code/lint');
 const { PRDC_JSLAB_CODE_DOC_HOVER } = require('../code/doc-hover');
 
 const { PRDC_JSLAB_EDITOR_BREAKPOINTS } = require("./breakpoints");
+const { PRDC_JSLAB_EDITOR_ARDUINO_LANGUAGE } = require('./arduino-language');
 
 const SECTION_MARKER_REGEX = /^\s*\/\/\/(?!\/).*$/;
 
@@ -146,8 +147,6 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
           ['documentation(' + JSON.stringify(query) + ')']);
       }
     });
-    this.code_doc_hover.attach(this.code_editor);
-
     this.show();
   }
 
@@ -211,6 +210,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
           return false;
         }
         this.saved_code = this.code;
+        this.arduino_document?.save(this.saved_code);
         this.tab.classList.remove("changed");
         return true;
       } else {
@@ -289,6 +289,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
    * @returns {void}
    */
   removeCodeEditor() {
+    this.arduino_document?.close();
     if(this.section_refresh_timer) {
       clearTimeout(this.section_refresh_timer);
       this.section_refresh_timer = undefined;
@@ -408,18 +409,24 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
    */
   updateEditorMode() {
     const { path } = this.win.platform;
-    var obj = this;
     this.script_manager.updateActiveExtension(this);
-    if(typeof this.name === 'string' || this.name instanceof String) {
-      var file_extension = path.extname(this.name);
-      if(['.cpp', '.c', '.ino', '.h', '.hpp'].includes(file_extension.toLowerCase())) {
-        this.code_editor.setOption("mode", "text/x-csrc");
-        this.code_editor.setOption("lint", {});
-        return;
-      }
+    if(this.editor_mode_path === this.path && this.editor_mode_initialized) return;
+    this.editor_mode_initialized = true;
+    this.editor_mode_path = this.path;
+    this.arduino_document?.close();
+    this.arduino_document = undefined;
+    const extension = typeof this.name === 'string' ? path.extname(this.name).toLowerCase() : '';
+    const mode = PRDC_JSLAB_EDITOR_ARDUINO_LANGUAGE.mode(extension);
+    if(mode) {
+      this.code_editor.setOption('mode', mode);
+      this.code_editor.setOption('lint', false);
+      this.code_doc_hover?.detach();
+      if(this.path) this.arduino_document = this.win.arduino_language?.attach(this.path, this.code_editor, this.saved_code);
+      return;
     }
     this.code_editor.setOption("mode", "javascript");
-    this.code_editor.setOption("lint", PRDC_JSLAB_CODE_LINT.createCodeMirrorLintOptions(CodeMirror, obj.script_manager.eslint));
+    this.code_editor.setOption("lint", PRDC_JSLAB_CODE_LINT.createCodeMirrorLintOptions(CodeMirror, this.script_manager.eslint));
+    this.code_doc_hover?.attach(this.code_editor);
   }
 
   /**

@@ -187,6 +187,7 @@
     "geotiff": "2.1.4-beta.1",
     "glob": "11.0.3",
     "html2canvas": "1.4.1",
+    "js-yaml": "4.3.2",
     "jsdoc-api": "9.3.4",
     "ml-regression-polynomial": "3.0.2",
     "node-7z": "^3.0.0",

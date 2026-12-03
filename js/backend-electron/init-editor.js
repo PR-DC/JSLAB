@@ -7,6 +7,8 @@
 
 const { PRDC_JSLAB_ELECTRON_RENDERER_ADAPTER } = require('../js/backend-electron/renderer');
 const platform = new PRDC_JSLAB_ELECTRON_RENDERER_ADAPTER();
+const { PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_ADAPTER } = require('../js/backend-electron/arduino-language-server');
+platform.arduino_language = new PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_ADAPTER();
 
 // Modules
 // --------------------
