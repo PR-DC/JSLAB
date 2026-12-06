@@ -45,8 +45,8 @@ class PRDC_JSLAB_ELECTRON_FILES {
    * @returns {boolean} Whether the path is a model file.
    */
   isSimulateProjectPath(file_path, allow_modelica = false) {
-    const { PRDC_JSLAB_SIMULATE_PROJECT } = require('../simulate/project');
-    if(!PRDC_JSLAB_SIMULATE_PROJECT.acceptsProjectPath(file_path, allow_modelica)) return false;
+    // The instance router checks every startup argument before any project is opened.
+    if(typeof file_path !== 'string' || !(/\.jslmo$/i.test(file_path) || allow_modelica && /\.mo$/i.test(file_path))) return false;
     return Boolean(fs.statSync(file_path, { throwIfNoEntry: false })?.isFile());
   }
 

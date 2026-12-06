@@ -13,7 +13,7 @@ body { display: flex; flex-direction: column; background: #fff; }
 #window-controls li { padding: 0 10px; }
 #window-controls li:last-child:hover { background: #cf000f; }
 #window-controls img { width: 15px; height: 15px; filter: invert(1); }
-#app-title { order: 2; height: 30px; margin-left: auto; padding: 6px 10px 0; border-right: 1px solid #ffffff2b; white-space: nowrap; font-size: 16px; font-weight: 100; }
+#app-title { order: 2; height: 30px; min-width: 0; margin-left: auto; padding: 6px 10px 0; border-right: 1px solid #ffffff2b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: 100; }
 #simulate-workspace { position: relative; min-height: 0; flex: 1; }
 aside { min-width: 0; background: #f5f5f5; }
 #simulate-browser { position: absolute; z-index: 4; top: 0; bottom: 0; left: 8px; width: 260px; display: flex; flex-direction: column; overflow: hidden; background: transparent; transition: opacity .14s ease, transform .14s ease; }

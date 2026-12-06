@@ -33,6 +33,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
   constructor(host, settings, pdfjs, createWorker) {
     if(createWorker) host = PRDC_JSLAB_LATEX_EDITOR_COMPILER.attach(host, settings.browser, createWorker);
     this.host = host;
+    this.browser = settings.browser;
     if(settings.browser) {
       document.getElementById('locate').hidden = true;
       document.getElementById('install').hidden = true;
@@ -117,25 +118,27 @@ class PRDC_JSLAB_LATEX_EDITOR {
 
   /**
    * Stops compiler and preview activity before the editor renderer is removed.
-   * @returns {void}
+   * @returns {Promise<void>} Completion of PDF worker and preview cleanup.
    */
   dispose() {
-    if(this.disposed) return;
+    if(this.disposed) return this.dispose_promise;
     this.disposed = true;
     this.selection = null;
     this.pending_file = null;
     this.close_answer?.('cancel');
+    this.$('latex-new-source').close();
     clearTimeout(this.outline_timer);
     clearTimeout(this.resize_timer);
     for(const entry of this.docs.values()) {
       if(entry.url) URL.revokeObjectURL(entry.url);
     }
-    void Promise.allSettled([this.pdf.close(), this.asset_pdf.close()]).then(results => {
+    this.dispose_promise = Promise.allSettled([this.pdf.close(), this.asset_pdf.close()]).then(results => {
       for(const result of results) {
         if(result.status === 'rejected') console.error(result.reason);
       }
     });
     this.host.dispose?.();
+    return this.dispose_promise;
   }
 
   /**
@@ -225,7 +228,7 @@ class PRDC_JSLAB_LATEX_EDITOR {
     });
     this.close_dialog = new PRDC_JSLAB_UI_CLOSE_DIALOG(document, choice => this.close_answer?.(choice));
     document.addEventListener('keydown', event => {
-      if(this.close_answer) return;
+      if(this.close_answer || this.$('latex-new-source').open) return;
       if(event.key === 'Escape' && this.symbol_popup.visible) {
         event.preventDefault();
         this.symbol_popup.close();
@@ -604,8 +607,21 @@ class PRDC_JSLAB_LATEX_EDITOR {
     this.busy = true;
     this.update();
     try {
-      const result = await this.host.request('new');
-      if(!result) return;
+      let name;
+      if(this.browser) {
+        const dialog = this.$('latex-new-source');
+        const input = this.$('latex-new-source-name');
+        input.value = 'main.tex';
+        dialog.returnValue = '';
+        await new Promise(resolve => {
+          dialog.addEventListener('close', resolve, { once: true });
+          dialog.showModal();
+          input.select();
+        });
+        if(this.disposed || dialog.returnValue !== 'save' || !(name = input.value.trim())) return;
+      }
+      const result = await this.host.request('new', name);
+      if(this.disposed || !result) return;
       Object.assign(this.project, { tree: result.tree, files: result.files });
       this.renderProject(this.$('main-file').value || result.file);
       this.revision++;
@@ -1125,7 +1141,10 @@ class PRDC_JSLAB_LATEX_EDITOR {
     try {
       if(this.dirty) await this.host.request('focus');
       close = await this.discardOrSave();
-      if(close && !this.disposed) await this.host.request('close');
+      if(close && !this.disposed) {
+        await this.dispose();
+        await this.host.request('close');
+      }
     } finally {
       this.closing = false;
       if(!close && !this.disposed) await this.host.request('keep-open');

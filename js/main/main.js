@@ -65,12 +65,12 @@ class PRDC_JSLAB_MAIN {
     // --------------------
     // Catch errors
     window.addEventListener('unhandledrejection', function(e) {
-      obj.command_window.errorInternal(e.reason.stack);
+      obj.command_window.errorInternal(e.reason?.stack || String(e.reason));
       e.preventDefault();
     });
 
     window.addEventListener('error', function(e) {
-      obj.command_window.errorInternal(e.error.stack);
+      obj.command_window.errorInternal(e.error?.stack || e.message || String(e.error));
       e.preventDefault();
     });
 
@@ -305,14 +305,22 @@ class PRDC_JSLAB_MAIN {
   }
 
   /**
-   * Resets the sandbox and updates paths and settings.
+   * Sends the current language and search paths to a ready sandbox.
    * @returns {void}
    */
-  onSandboxReset() {
+  _syncSandboxSettings() {
     const { host } = this.platform;
     host.send('SandboxWindow', 'set-language', language.lang);
     host.send('SandboxWindow', 'set-saved-paths', this.folder_navigation.saved_paths);
     host.send('SandboxWindow', 'set-current-path', this.folder_navigation.current_path);
+  }
+
+  /**
+   * Updates the main window after replacing the sandbox.
+   * @returns {void}
+   */
+  onSandboxReset() {
+    this._syncSandboxSettings();
     this.command_window.invalidateConsolePreviews();
     this.command_window.clear();
     this.debugger.global_workspace = null;

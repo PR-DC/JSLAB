@@ -7,7 +7,6 @@
     <link rel="stylesheet" type="text/css" href="../css/codemirror-notepadpp-theme.css">
     <link rel="stylesheet" type="text/css" href="../css/highlight-notepadpp-theme.css">
     <link rel="stylesheet" type="text/css" href="../lib/codemirror-5.49.2/addon/lint/lint.css">
-    <link rel="stylesheet" type="text/css" href="../css/big-json-viewer-notepadpp-theme.css">
     <link rel="stylesheet" type="text/css" href="../lib/codemirror-5.49.2/addon/hint/show-hint.css">
     <link rel="stylesheet" type="text/css" href="../lib/codemirror-5.49.2/lib/codemirror.css">
     <link rel="stylesheet" type="text/css" href="../css/codemirror-main-custom.css">
@@ -332,7 +331,7 @@
     </div>
 
     <div id="info-container" class="main-dialog" tabindex="0">
-      <div class="page-cont">
+      <div class="page-cont wide">
         <div class="page-header">
           <span><str sid="3"></str></span>
           <img id="info-close" class="page-close" src="../img/close.svg" title-str="23">
@@ -345,25 +344,137 @@
           <img class="company-logo" src="../img/PR-DC_icon.svg">
 
           <p><str sid="86"></str></p>
-          <ul>
-            <li><a href="https://www.electronjs.org/" lang-fixed>Electron</a></li>
-            <li><a href="https://codemirror.net/" lang-fixed>CodeMirror</a></li>
-            <li><a href="https://jquery.com/" lang-fixed>JQuery</a></li>
-            <li><a href="https://github.com/adamschwartz/chrome-tabs" lang-fixed>chrome-tabs</a></li>
-            <li><a href="https://plotly.com/javascript/" lang-fixed>Plotly.js</a></li>
-            <li><a href="https://mathjs.org/" lang-fixed>Math.js</a></li>
-            <li><a href="https://www.mathjax.org/" lang-fixed>MathJax</a></li>
-            <li><a href="https://highlightjs.org/" lang-fixed>highlight.js</a></li>
-            <li><a href="https://github.com/dhcode/big-json-viewer/" lang-fixed>big-json-viewer</a></li>
-            <li><a href="https://threejs.org/" lang-fixed>Three.js</a></li>
-            <li><a href="https://pyodide.org/en/stable/" lang-fixed>pyodide</a></li>
-            <li><a href="https://www.sympy.org/en/index.html" lang-fixed>SymPy</a></li>
-            <li><a href="https://www.cgal.org/" lang-fixed>CGAL</a></li>
-            <li><a href="https://eigen.tuxfamily.org/index.php?title=Main_Page" lang-fixed>Eigen</a></li>
-            <li><a href="https://github.com/benfred/fmin" lang-fixed>fmin</a></li>
-            <li><a href="https://github.com/mozilla/pdf.js" lang-fixed>PDF.js</a></li>
-            <li><a href="https://html2canvas.hertzen.com/" lang-fixed>html2canvas</a></li>
-          </ul>  
+          <details class="info-library-group" name="info-library-group">
+            <summary><str sid="799"></str></summary>
+            <ul class="info-components">
+              <li><a href="https://www.boost.org/" lang-fixed>Boost</a></li>
+              <li><a href="https://www.cgal.org/" lang-fixed>CGAL</a></li>
+              <li><a href="https://libeigen.gitlab.io/" lang-fixed>Eigen</a></li>
+              <li><a href="https://github.com/benfred/fmin" lang-fixed>fmin</a></li>
+              <li><a href="https://github.com/geogebra/giac" lang-fixed>Giac</a></li>
+              <li><a href="https://gmplib.org/" lang-fixed>GMP</a></li>
+              <li><a href="https://www.netlib.org/lapack/" lang-fixed>LAPACK</a></li>
+              <li><a href="https://mathjs.org/" lang-fixed>Math.js</a></li>
+              <li><a href="https://github.com/modelica/ModelicaStandardLibrary" lang-fixed>Modelica Standard Library</a></li>
+              <li><a href="https://github.com/omuses/moijs" lang-fixed>MoiJS</a></li>
+              <li><a href="https://www.mpfr.org/" lang-fixed>MPFR</a></li>
+              <li><a href="https://github.com/PR-DC/OpenModelicaJSLAB" lang-fixed>OpenModelicaJSLAB</a></li>
+              <li><a href="https://github.com/davidbau/seedrandom" lang-fixed>seedrandom</a></li>
+              <li><a href="https://github.com/SLICOT/SLICOT-Reference" lang-fixed>SLICOT</a></li>
+              <li><a href="https://www.sympy.org/" lang-fixed>SymPy</a></li>
+            </ul>
+          </details>
+          <details class="info-library-group" name="info-library-group">
+            <summary><str sid="800"></str></summary>
+            <ul class="info-components">
+              <li><a href="https://github.com/EarthyScience/netcdf4-wasm" lang-fixed>@earthyscience/netcdf4-wasm</a></li>
+              <li><a href="https://github.com/sqlite/sqlite-wasm" lang-fixed>@sqlite.org/sqlite-wasm</a></li>
+              <li><a href="https://github.com/tursodatabase/turso/tree/main/serverless/javascript" lang-fixed>@tursodatabase/serverless</a></li>
+              <li><a href="https://github.com/develar/7zip-bin" lang-fixed>7zip-bin</a></li>
+              <li><a href="https://arrow.apache.org/js/" lang-fixed>apache-arrow</a></li>
+              <li><a href="https://sourceware.org/bzip2/" lang-fixed>bzip2</a></li>
+              <li><a href="https://github.com/Blosc/c-blosc" lang-fixed>C-Blosc</a></li>
+              <li><a href="https://heasarc.gsfc.nasa.gov/fitsio/" lang-fixed>CFITSIO</a></li>
+              <li><a href="https://github.com/NaturalIntelligence/fast-xml-parser" lang-fixed>fast-xml-parser</a></li>
+              <li><a href="https://geotiffjs.github.io/" lang-fixed>geotiff</a></li>
+              <li><a href="https://github.com/evansiroky/node-geo-tz" lang-fixed>geo-tz</a></li>
+              <li><a href="https://github.com/isaacs/node-glob" lang-fixed>glob</a></li>
+              <li><a href="https://github.com/usnistgov/h5wasm" lang-fixed>h5wasm</a></li>
+              <li><a href="https://www.hdfgroup.org/solutions/hdf5/" lang-fixed>HDF5</a></li>
+              <li><a href="https://github.com/nodeca/js-yaml" lang-fixed>js-yaml</a></li>
+              <li><a href="https://github.com/fab77/jsfitsio" lang-fixed>jsfitsio</a></li>
+              <li><a href="https://github.com/lz4/lz4" lang-fixed>LZ4</a></li>
+              <li><a href="https://github.com/tbeu/matio" lang-fixed>matio</a></li>
+              <li><a href="https://github.com/isaacs/minimatch" lang-fixed>minimatch</a></li>
+              <li><a href="https://github.com/Unidata/netcdf-c" lang-fixed>NetCDF-C</a></li>
+              <li><a href="https://github.com/quentinrossetti/node-7z" lang-fixed>node-7z</a></li>
+              <li><a href="https://github.com/kylebarron/parquet-wasm" lang-fixed>parquet-wasm</a></li>
+              <li><a href="https://sqlite.org/" lang-fixed>SQLite</a></li>
+              <li><a href="https://zlib.net/" lang-fixed>zlib</a></li>
+              <li><a href="https://github.com/imaya/zlib.js" lang-fixed>zlib.js</a></li>
+              <li><a href="https://github.com/facebook/zstd" lang-fixed>Zstandard</a></li>
+            </ul>
+          </details>
+          <details class="info-library-group" name="info-library-group">
+            <summary><str sid="801"></str></summary>
+            <ul class="info-components">
+              <li><a href="https://www.npmjs.com/package/@xterm/addon-fit" lang-fixed>@xterm/addon-fit</a></li>
+              <li><a href="https://xtermjs.org/" lang-fixed>@xterm/xterm</a></li>
+              <li><a href="https://animejs.com/" lang-fixed>Anime.js</a></li>
+              <li><a href="https://cesium.com/platform/cesiumjs/" lang-fixed>CesiumJS</a></li>
+              <li><a href="https://github.com/adamschwartz/chrome-tabs" lang-fixed>chrome-tabs</a></li>
+              <li><a href="https://codemirror.net/" lang-fixed>CodeMirror</a></li>
+              <li><a href="https://d3js.org/" lang-fixed>D3.js</a></li>
+              <li><a href="https://draggabilly.desandro.com/" lang-fixed>Draggabilly</a></li>
+              <li><a href="https://github.com/nicolas-van/egm96-universal" lang-fixed>egm96-universal</a></li>
+              <li><a href="https://github.com/sindresorhus/electron-context-menu" lang-fixed>electron-context-menu</a></li>
+              <li><a href="https://hammerjs.github.io/" lang-fixed>Hammer.js</a></li>
+              <li><a href="https://highlightjs.org/" lang-fixed>highlight.js</a></li>
+              <li><a href="https://html2canvas.hertzen.com/" lang-fixed>html2canvas</a></li>
+              <li><a href="https://jquery.com/" lang-fixed>jQuery</a></li>
+              <li><a href="https://www.jstree.com/" lang-fixed>jsTree</a></li>
+              <li><a href="https://leafletjs.com/" lang-fixed>Leaflet</a></li>
+              <li><a href="https://github.com/bbecquet/Leaflet.RotatedMarker" lang-fixed>Leaflet.RotatedMarker</a></li>
+              <li><a href="https://mermaid.js.org/" lang-fixed>Mermaid</a></li>
+              <li><a href="https://plotly.com/javascript/" lang-fixed>Plotly.js</a></li>
+              <li><a href="https://github.com/PR-DC/JSLAB/tree/main/lib/PRDC_PANEL" lang-fixed>PRDC_PANEL</a></li>
+              <li><a href="https://github.com/PR-DC/JSLAB/tree/main/lib/PRDC_POPUP" lang-fixed>PRDC_POPUP</a></li>
+              <li><a href="https://github.com/PR-DC/JSLAB/tree/main/lib/PRDC_SVG_VIEWER" lang-fixed>PRDC_SVG_VIEWER</a></li>
+              <li><a href="https://github.com/PR-DC/JSLAB/tree/main/lib/PRDC_TABS" lang-fixed>PRDC_TABS</a></li>
+              <li><a href="https://threejs.org/" lang-fixed>Three.js</a></li>
+              <li><a href="https://github.com/tweenjs/tween.js" lang-fixed>Tween.js</a></li>
+            </ul>
+          </details>
+          <details class="info-library-group" name="info-library-group">
+            <summary><str sid="802"></str></summary>
+            <ul class="info-components">
+              <li><a href="https://github.com/plk/biber" lang-fixed>Biber</a></li>
+              <li><a href="https://github.com/markdown-it/markdown-it" lang-fixed>markdown-it</a></li>
+              <li><a href="https://www.mathjax.org/" lang-fixed>MathJax</a></li>
+              <li><a href="https://mozilla.github.io/pdf.js/" lang-fixed>PDF.js (pdfjs-dist)</a></li>
+              <li><a href="https://pdfkit.org/" lang-fixed>PDFKit</a></li>
+              <li><a href="https://github.com/alafr/SVG-to-PDFKit" lang-fixed>svg-to-pdfkit</a></li>
+              <li><a href="https://tug.org/texlive/" lang-fixed>TeX Live</a></li>
+              <li><a href="https://github.com/TeXlyre/texlyre-busytex" lang-fixed>TeXlyre BusyTeX</a></li>
+            </ul>
+          </details>
+          <details class="info-library-group" name="info-library-group">
+            <summary><str sid="803"></str></summary>
+            <ul class="info-components">
+              <li><a href="https://github.com/modelcontextprotocol/typescript-sdk" lang-fixed>@modelcontextprotocol/sdk</a></li>
+              <li><a href="https://github.com/ArduPilot/node-mavlink" lang-fixed>node-mavlink</a></li>
+              <li><a href="https://nodemailer.com/" lang-fixed>Nodemailer</a></li>
+              <li><a href="https://serialport.io/" lang-fixed>serialport</a></li>
+              <li><a href="https://github.com/node-usb/node-usb" lang-fixed>usb</a></li>
+              <li><a href="https://zeromq.github.io/zeromq.js/" lang-fixed>zeromq</a></li>
+            </ul>
+          </details>
+          <details class="info-library-group" name="info-library-group">
+            <summary><str sid="804"></str></summary>
+            <ul class="info-components">
+              <li><a href="https://babeljs.io/docs/babel-parser" lang-fixed>@babel/parser</a></li>
+              <li><a href="https://babeljs.io/docs/babel-traverse" lang-fixed>@babel/traverse</a></li>
+              <li><a href="https://github.com/jridgewell/sourcemaps/tree/main/packages/trace-mapping" lang-fixed>@jridgewell/trace-mapping</a></li>
+              <li><a href="https://github.com/lydell/node-pty" lang-fixed>@lydell/node-pty</a></li>
+              <li><a href="https://www.electronjs.org/" lang-fixed>Electron</a></li>
+              <li><a href="https://www.electron.build/" lang-fixed>electron-builder</a></li>
+              <li><a href="https://github.com/sindresorhus/electron-store" lang-fixed>electron-store</a></li>
+              <li><a href="https://emscripten.org/" lang-fixed>Emscripten</a></li>
+              <li><a href="https://esbuild.github.io/" lang-fixed>esbuild</a></li>
+              <li><a href="https://eslint.org/" lang-fixed>ESLint</a></li>
+              <li><a href="https://github.com/jsdoc2md/jsdoc-api" lang-fixed>jsdoc-api</a></li>
+              <li><a href="https://koffi.dev/" lang-fixed>Koffi</a></li>
+              <li><a href="https://moment.github.io/luxon/" lang-fixed>Luxon</a></li>
+              <li><a href="https://github.com/nodejs/node-gyp" lang-fixed>node-gyp</a></li>
+              <li><a href="https://docs.npmjs.com/" lang-fixed>npm</a></li>
+              <li><a href="https://github.com/PR-DC/JSLAB/tree/main/lib/PRDC_APP_LOGGER" lang-fixed>PRDC_APP_LOGGER</a></li>
+              <li><a href="https://pyodide.org/en/stable/" lang-fixed>Pyodide</a></li>
+              <li><a href="https://github.com/benjamn/recast" lang-fixed>recast</a></li>
+              <li><a href="https://github.com/mozilla/source-map" lang-fixed>source-map</a></li>
+              <li><a href="https://github.com/alexei/sprintf.js" lang-fixed>sprintf.js</a></li>
+              <li><a href="https://zod.dev/" lang-fixed>Zod</a></li>
+            </ul>
+          </details>
         </div>
       </div>
     </div>
@@ -475,7 +586,6 @@
     <script>if(typeof module === 'object') {window.module = module; module = undefined;}</script>
     
     <script type="text/javascript" src="../lib/jquery-3.7.0/jquery-3.7.0.min.js"></script>
-    <script type="text/javascript" src="../lib/jshint-2.13.0/jshint-2.13.0.js"></script>
     <script type="text/javascript" src="../lib/highlight-11.0.1/highlight-11.0.1.min.js"></script>
     <script type="text/javascript" src="../js/windows/mathjax-config.js"></script>
     <script type="text/javascript" src="../lib/MathJax-3.2.0/tex-mml-chtml.js"></script>

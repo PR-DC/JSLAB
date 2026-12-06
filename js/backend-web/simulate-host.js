@@ -37,7 +37,10 @@ class PRDC_JSLAB_WEB_SIMULATE_HOST extends PRDC_JSLAB_WEB_RENDERER_HOST {
         files: { path, normalizePath: file => String(file), exists: file => this.bridge.existsWorkspaceFileSync(file),
           read: file => this.bridge.readWorkspaceText(file),
           write: (file, text) => this.bridge.writeWorkspaceTextSync(file, text),
-          showOpenDialog: options => this.bridge.showOpenDialog(options),
+          showOpenDialog: async options => {
+            const filePaths = await this.bridge.showOpenDialog(options);
+            return { canceled: !filePaths?.length, filePaths: filePaths || [] };
+          },
           showSaveDialog: options => this.bridge.showSaveDialog(options) } });
     }
     return this._codec;

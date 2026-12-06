@@ -307,10 +307,10 @@ class PRDC_JSLAB_LIB_PRESENTATION {
     file_path = await this._waitForCapture(this._getPath('presentationToPdf', file_path), workspace);
     if(file_path && this._checkPresentation('presentationToPdf', file_path)) {
       if(run_make_standalone) {
-        this.makeStandalonePresentation(file_path);
+        await this.makeStandalonePresentation(file_path);
       }
       const opening = this.openPresentation(file_path, 'standalone').then(async win => {
-        if(workspace?.aborted && win && !win.closed) await win.close();
+        if(workspace?.aborted && win && !win.closed) await (win.getWindow?.() || win).close();
         return win;
       });
       const win = await this._waitForCapture(opening, workspace);
@@ -318,8 +318,9 @@ class PRDC_JSLAB_LIB_PRESENTATION {
         return;
       }
       const windows = this.jsl.inter.windows;
-      const wid = win.wid;
-      const owner = windows.open_windows?.[wid];
+      const owner = win.getWindow?.() || windows.open_windows?.[win.wid];
+      const wid = owner?.wid ?? win.wid;
+      const managed = owner || win;
       const close_signal = owner?._closedSignal?.();
       const signal = workspace && close_signal ? AbortSignal.any([workspace, close_signal]) : workspace || close_signal;
       const ownsWindow = () => (!owner || windows._isWindowCurrent(wid, owner)) && !win.closed;
@@ -327,23 +328,28 @@ class PRDC_JSLAB_LIB_PRESENTATION {
       let pdf;
       try {
         if(!isCurrent()) return;
-        const p = win.presentation;
+        const view = this._host.embedded_preview ?
+          await this._waitForCapture(this._host.getCaptureContext(win, wid), signal) : win;
+        if(!isCurrent()) return;
+        const p = view.presentation;
+        if(p.open_mode_error) throw new Error(p.open_mode_error);
         p._interpolateAllSlides();
-        await this._waitForCapture(win.setSize(p.config.slide_width, p.config.slide_height), signal);
+        await this._waitForCapture(managed.setSize(p.config.slide_width, p.config.slide_height), signal);
         if(!isCurrent()) return;
         await this._waitForCapture(this.jsl.inter.waitMSeconds(200), signal);
         if(!isCurrent()) return;
-        await this._waitForCapture(win.setOpacity(0), signal);
+        await this._waitForCapture(managed.setOpacity(0), signal);
         for(let i = 0; i < p.total_slides; i++) {
           if(!isCurrent()) return;
           p.setSlide(i);
-          await this._waitForSlide(win, p.slides[i], isCurrent, signal);
+          await this._waitForSlide(view, p.slides[i], isCurrent, signal);
           if(!isCurrent()) return;
           await this._waitForCapture(this.jsl.inter.waitMSeconds(1), signal);
         }
         if(!isCurrent()) return;
         p.setSlide(0);
         const capture = await this._waitForCapture(windows.printWindowToPdf(wid, {
+          ...(this._host.embedded_preview ? { presentation: true } : {}),
           margins: { top: 0, right: 0, bottom: 0, left: 0 },
           printBackground: true,
           landscape: false,
@@ -356,7 +362,7 @@ class PRDC_JSLAB_LIB_PRESENTATION {
       } catch(error) {
         if(isCurrent()) throw error;
       } finally {
-        if(ownsWindow()) await (owner || win).close();
+        if(ownsWindow()) await managed.close();
       }
       if(!pdf || workspace?.aborted) return;
       const name = this.jsl.inter.env.pathBaseName(file_path);
@@ -1365,7 +1371,9 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
     if(!match) return;
     const asset_path = path.resolve(file_path, decodeURIComponent(match[1]));
     if(path.resolve(buffer_path) !== asset_path + '.buf.js' || fs.existsSync(asset_path)) return;
-    fs.writeFileSync(asset_path, Buffer.from(match[2], 'base64'));
+    const data = typeof Buffer === 'undefined' ? Uint8Array.from(atob(match[2]), byte => byte.charCodeAt(0)) :
+      Buffer.from(match[2], 'base64');
+    fs.writeFileSync(asset_path, data);
   }
 
   /**
@@ -1547,7 +1555,7 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
         this.jsl.inter.file_system.existFile(this.jsl.inter.env.pathJoin(file_path, 'res', 'ui.js'))
     };
     this.jsl.inter.file_system.writeFile(this.jsl.inter.env.pathJoin(file_path, 'res/internal/globals.js'),
-      PRDC_JSLAB_PRESENTATION_CONTENT.globalsSource(id => this.jsl.inter.lang.currentString(id), resources));
+      this._buildPresentationGlobalsSource(resources));
   }
 
   /**
@@ -1623,10 +1631,20 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
   _fileToBuffer(file_path, rel) {
     var abs = this.jsl.inter.env.pathResolve(this.jsl.inter.env.pathJoin(file_path, rel));
     var bin = this._host.files.readFileSync(abs);
-    var b64  = bin.toString('base64');
+    let b64;
+    if(typeof Buffer !== 'undefined' && Buffer.isBuffer(bin)) {
+      b64 = bin.toString('base64');
+    } else {
+      const blocks = [];
+      for(let offset = 0; offset < bin.length; offset += 8192) {
+        blocks.push(String.fromCharCode(...bin.subarray(offset, offset + 8192)));
+      }
+      b64 = btoa(blocks.join(''));
+    }
     var name = encodeURIComponent(rel.replace(/\\/g, "/"));
     const buffer_path = abs + '.buf.js';
-    if(this.jsl.inter.file_system.writeFile(buffer_path, 'registerFile("' + name + '", "' + b64 + '");') === false) {
+    if(this.jsl.inter.env.checkDirectory(buffer_path) ||
+        this.jsl.inter.file_system.writeFile(buffer_path, 'registerFile("' + name + '", "' + b64 + '");') === false) {
       throw new Error(this.jsl.inter.lang.string(117) + ' ' + buffer_path);
     }
   }
@@ -1680,10 +1698,11 @@ ${scripts}  <script type="text/javascript" src="./res/internal/presentation.js">
 
   /**
    * Builds translated globals for an embedded or saved presentation.
+   * @param {Object} resources Enabled viewer resources.
    * @returns {string} Viewer globals source.
    */
-  _buildPresentationGlobalsSource() {
-    return PRDC_JSLAB_PRESENTATION_CONTENT.globalsSource(id => this.jsl.inter.lang.currentString(id));
+  _buildPresentationGlobalsSource(resources) {
+    return PRDC_JSLAB_PRESENTATION_CONTENT.globalsSource(id => this.jsl.inter.lang.currentString(id), resources);
   }
 
 }

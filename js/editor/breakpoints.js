@@ -125,7 +125,7 @@ class PRDC_JSLAB_EDITOR_BREAKPOINTS {
     }
     this.execution_line = null;
     const frame = selected || this.state.frames?.[this.state.frame_index ?? 0];
-    if(this.state.state === 'paused' && frame?.path === this.host.path() && frame.line > 0 && frame.line <= editor.lineCount()) {
+    if(this.state.state === 'paused' && frame?.path && frame.path === this.host.path() && frame.line > 0 && frame.line <= editor.lineCount()) {
       this.execution_line = editor.getLineHandle(frame.line - 1);
       editor.addLineClass(this.execution_line, 'background', 'jslab-debug-line');
       editor.scrollIntoView({ line: frame.line - 1, ch: Math.max(0, (frame.column || 1) - 1) }, 60);

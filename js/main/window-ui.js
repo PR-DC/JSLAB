@@ -52,6 +52,10 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
       obj.win.eval.scriptDirDialogButton(0);
     });
 
+    // Keep the focused control available until the dialog takes focus.
+    $('#help-menu, #info-menu, #settings-menu, #paths-menu').on('mousedown', function(event) {
+      if(event.button === 0) event.preventDefault();
+    });
 
     // Help logic
     $('#help-menu').click(function() {
@@ -191,7 +195,7 @@ class PRDC_JSLAB_MAIN_WINDOW_UI {
    */
   openDialog(e) {
     if(!e.is(':visible')) {
-      this.last_focus = document.activeElement;
+      if(!document.activeElement?.closest('.main-dialog')) this.last_focus = document.activeElement;
       $('.main-dialog').fadeOut(this.win.platform.animation_duration ?? 300, 'linear');
       for(const button of document.querySelectorAll('[aria-controls]')) {
         if(document.getElementById(button.getAttribute('aria-controls'))?.classList.contains('main-dialog')) {

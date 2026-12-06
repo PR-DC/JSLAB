@@ -237,8 +237,7 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
     this.mat_temp_dir = fs.mkdtempSync(path.join(os.tmpdir(), 'OpenModelicaLink-'));
     session.build_directories.add(this.mat_temp_dir);
     await this.sendExpression('cd("' + this.mat_temp_dir + '")');
-    await this.BuildModelicaModel();
-    return true;
+    return this.BuildModelicaModel();
   }
 
   /**
@@ -247,14 +246,15 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
    */
   async BuildModelicaModel() {
     const build_model_result = await this.sendExpression(`buildModel(${this.modelname})`);
-    if(!build_model_result) {
-      this.jsl.inter.env.error('@BuildModelicaModel: ' + (await this.sendExpression("getErrorString()")));
+    if(!Array.isArray(build_model_result) || !build_model_result[1]) {
+      const diagnostic = typeof build_model_result === 'string' && build_model_result !== 'false' && build_model_result ||
+        await this.sendExpression('getErrorString()');
+      this.jsl.inter.env.error('@BuildModelicaModel: ' + diagnostic);
       return false;
     }
 
     this.xmlfile = path.join(this.mat_temp_dir, build_model_result[1]);
-    this.xmlparse();
-    return true;
+    return this.xmlparse();
   }
 
   /**
@@ -318,10 +318,11 @@ class PRDC_JSLAB_OPENMODELICA_LINK {
     const value = scalar.value;
 
     if(!this.linear_flag) {
+      if(scalar.variability === 'continuous') {
+        this.continuous_list[name] = value;
+      }
       if(scalar.variability === 'parameter') {
         this.parameter_list[name] = value;
-      } else if(scalar.variability === 'continuous') {
-        this.continuous_list[name] = value;
       } else if(scalar.causality === 'input') {
         this.input_list[name] = value;
       } else if(scalar.causality === 'output') {

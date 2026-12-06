@@ -189,6 +189,45 @@ tests.add('tester run summary includes pass/fail/skip counts and report files', 
   }
 }, { tags: ['unit', 'shared', 'tester'] });
 
+tests.add('tester stops on failure and resumes at a numbered or named scenario', async function(assert) {
+  const fixture = PRDC_JSLAB_SHARED_TESTS_TESTER_CORE_TEST_HELPER.makeFixture('tester-continuation', {
+    'continuation.test.js': `
+      exports.MODULE_TESTS = [
+        { name: 'available mismatch', skip: true, fun() {} },
+        { name: 'intentional failure', fun() { throw Error('Failed assertion'); } },
+        { name: 'run after the failure', fun(assert) { assert.equal(5, 5); } }
+      ];
+    `
+  });
+  const previous_args = global.process_arguments;
+  const folder = PRDC_JSLAB_SHARED_TESTS_TESTER_CORE_TEST_HELPER.toTesterFolder(fixture);
+  const run = async (...args) => {
+    global.process_arguments = ['node', ...args];
+    const tester = new PRDC_JSLAB_TESTER(folder, { fail_fast: true, report_dir: fixture, write_report_history: false });
+    const summary = await tester.runTests();
+    return JSON.parse(fs.readFileSync(summary.report_latest, 'utf8'));
+  };
+  try {
+    const stopped = await run();
+    assert.deepEqual(stopped.tests.map(test => test.status), ['skipped', 'failed']);
+    assert.equal(stopped.summary.stopped_at.index, 2);
+    assert.equal(stopped.summary.stopped_at.name, 'intentional failure');
+    assert.equal(stopped.summary.not_run, 1);
+
+    const retried = await run('--test-continue-from=2');
+    assert.deepEqual(retried.tests.map(test => test.name), ['intentional failure']);
+    assert.equal(retried.summary.before_continuation, 1);
+
+    const resumed = await run('--test-continue-from=run after the failure');
+    assert.deepEqual(resumed.tests.map(test => test.status), ['passed']);
+    assert.equal(resumed.summary.before_continuation, 2);
+    await assert.rejects(run('--test-continue-from=4'), /Unknown continuation point/);
+  } finally {
+    global.process_arguments = previous_args;
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
+}, { tags: ['unit', 'shared', 'tester'] });
+
 tests.add('tester can disable timestamped history reports while keeping stable latest file', async function(assert) {
   var fixture_dir = PRDC_JSLAB_SHARED_TESTS_TESTER_CORE_TEST_HELPER.makeFixture('tester-no-history', {
     'single.test.js': `
@@ -307,6 +346,7 @@ tests.add('tester records module load errors while continuing with valid modules
 
     var report = JSON.parse(fs.readFileSync(summary.report_latest, 'utf8'));
     assert.equal(Array.isArray(report.module_load_errors), true);
+    assert.equal(summary.module_load_failures, 1);
     assert.equal(report.module_load_errors.length, 1);
     assert.equal(String(report.module_load_errors[0].module).includes('bad.test.js'), true);
   } finally {

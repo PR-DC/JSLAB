@@ -5,24 +5,11 @@
  * info@pr-dc.com
  */
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { webTest, webTestWithCommandErrors } = require('./browser-test-utils');
+const { randomUUID } = require('node:crypto');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+const { filePickerHostCommand, withFileReadGate } = require('../../../tester/fixtures/file-picker');
+const { webTest } = require('./browser-test-utils');
 var tests = new PRDC_JSLAB_TESTS();
-
-tests.add('browser renderer defers newly subscribed listeners until the next host message', function(assert) {
-  const { PRDC_JSLAB_WEB_RENDERER_HOST } = require('../renderer');
-  const host = new PRDC_JSLAB_WEB_RENDERER_HOST({});
-  const seen = [];
-  const added = (_event, value) => { seen.push(['added', value]); return 'added'; };
-  host.on('MainWindow', (_event, value) => {
-    seen.push(['first', value]);
-    host.on('MainWindow', added);
-    return 'first';
-  });
-  assert.equal(host.emit('MainWindow', 'initial'), 'first');
-  assert.deepEqual(seen, [['first', 'initial']]);
-  assert.equal(host.emit('MainWindow', 'next'), 'added');
-  assert.deepEqual(seen, [['first', 'initial'], ['first', 'next'], ['added', 'next']]);
-}, { tags: ['unit', 'web'] });
 
 // These scenarios require their isolated GUI runner; ordinary module tests stay headless.
 if(!globalThis.gui_browser) {
@@ -40,701 +27,764 @@ webTest(tests, 'web main window uses the common controllers and their live state
   GUI.eq(GUI.app.code_input, main.command_window.code_input);
   GUI.eq(GUI.app.showInspector, main.command_window.showInspector);
   GUI.eq(GUI.app.history, main.command_history.full_history);
-});
 
-webTest(tests, 'common folder navigation and saved paths operate on browser workspace storage', async function() {
-  const app = GUI.app;
-  app.fs.makeDirectorySync('/workspace/common-navigation/nested');
-  const address = document.querySelector('#folder-navigation-container .address-line');
-  address.value = '/workspace/common-navigation/nested';
-  GUI.key(address, 'Enter');
-  GUI.eq(app.current_path, '/workspace/common-navigation/nested/');
-  GUI.click('#folder-navigation-container .up-folder');
-  GUI.eq(app.current_path, '/workspace/common-navigation/');
-  GUI.click('#folder-navigation-container .previous-folder');
-  GUI.eq(app.current_path, '/workspace/common-navigation/nested/');
-  GUI.click('#folder-navigation-container .next-folder');
-  GUI.eq(app.current_path, '/workspace/common-navigation/');
-  GUI.click('#save-path');
-  GUI.ok(app.storage.get('saved_paths').includes(app.current_path));
-  GUI.click('#paths-menu');
-  GUI.eq(GUI.visible('#paths-container'), true);
-  GUI.key(document.getElementById('paths-container'), 'Escape');
-  GUI.eq(GUI.visible('#paths-container'), false);
-  GUI.click('#save-path');
-  GUI.eq(app.storage.get('saved_paths').includes(app.current_path), false);
-  GUI.click('#folder-navigation-container .up-folder');
-  GUI.eq(app.current_path, '/workspace/');
-  GUI.eq(app.storage.get('current_path'), '/workspace/');
-});
-
-webTest(tests, 'Web shares current directory and saved search paths with its scientific runtime', async function() {
-  const app = GUI.app;
-  const folder = '/workspace/path-parity';
-  const filename = folder + '/path-parity.jsl';
-  app.fs.makeDirectorySync(folder);
-  app.fs.writeTextFileSync(filename, 'var parity_selected_line = 1;\nvar parity_selected_line = 2;');
-  const evaluate = async code => (await app.sandbox_api.evaluate(code)).value;
-  app._setCurrentPath('/workspace/');
-  try {
-    await evaluate('cd("path-parity")');
-    GUI.eq(app.current_path, folder + '/');
-    GUI.eq(await evaluate('jsl.current_path'), folder + '/');
-    GUI.eq(await evaluate('JSON.stringify(ls())'), '["path-parity.jsl"]');
-    await evaluate('cd("..")');
-    GUI.eq(app.current_path, '/workspace/');
-    app.main.folder_navigation.savePath(folder);
-    GUI.eq(await evaluate('jsl.pathResolve("path-parity.jsl")'), filename);
-    await evaluate('removePath("path-parity")');
-    GUI.ok(!app.storage.get('saved_paths').includes(folder + '/'));
-    await evaluate('savePath("path-parity")');
-    GUI.eq(await evaluate('jsl.pathResolve("path-parity.jsl")'), filename);
-    app.main.folder_navigation.removePath(folder);
-
-    await app.main.eval.evalScript(filename, 2);
-    GUI.eq(GUI.visible('#script-path-container'), true);
-    GUI.click('#script-path-dialog-run');
-    await GUI.wait(() => app.workspace_state.some(([name, value]) => name === 'parity_selected_line'), 'retried selected line');
-    await GUI.wait(() => !app.main.evaluating && app.worker_debugger.state === 'idle', 'retried evaluation completes');
-    GUI.eq(await evaluate('parity_selected_line'), 2);
-    GUI.eq(app.current_path, '/workspace/');
-  } finally {
-    app.main.folder_navigation.removePath(folder);
-    app._setCurrentPath('/workspace/');
-  }
-});
-
-webTest(tests, 'browser writes refresh the file tree only when a new entry appears', async function() {
-  const app = GUI.app;
-  await app.runtime._startWorkerDebugger();
-  app._setCurrentPath('/workspace/');
-  const text_file = '/workspace/tree-write-fixture.txt';
-  const worker_file = '/workspace/tree-worker-write-fixture.txt';
-  const batch_files = Array.from({ length: 24 }, (_, index) => '/workspace/tree-batch-fixture-' + index + '.txt');
-  const refresh = app._refreshWorkspaceList;
-  const file_browser = app.main.file_browser;
-  const update = file_browser.updateFileBrowser;
-  let refreshes = 0;
-  app._refreshWorkspaceList = function() {
-    refreshes++;
-    return refresh.call(this);
-  };
-  try {
-    app.bridge.writeWorkspaceTextSync(text_file, 'first');
-    for(let count = 0; count < 64; count++) {
-      app.bridge.writeWorkspaceTextSync(text_file, String(count));
-      app.bridge.writeWorkspaceBytesSync(text_file, Uint8Array.of(65));
-    }
-    GUI.eq(refreshes, 1);
-    GUI.eq(app.fs.readTextFileSync(text_file), 'A');
-
-    const result = await app.worker_debugger.evaluate(`
-      writeFile(${JSON.stringify(worker_file)}, 'first');
-      for(let count = 0; count < 64; count++) writeFile(${JSON.stringify(worker_file)}, String(count));
-    `);
-    GUI.eq(result.success, true, result.error);
-    GUI.eq(app.fs.readTextFileSync(worker_file), '63');
-    GUI.eq(refreshes, 2);
-    await GUI.wait(() => [text_file, worker_file].every(path =>
-      document.querySelector('#file-browser-cont li[path="' + path + '"]')), 'both new files appear in the tree');
-
-    let listings = 0;
-    file_browser.updateFileBrowser = function() {
-      listings++;
-      return update.call(this);
-    };
-    for(const file of batch_files) app.bridge.writeWorkspaceTextSync(file, 'new file');
-    await app._refreshWorkspaceList();
-    GUI.eq(listings, 1);
-    GUI.ok(batch_files.every(path => document.querySelector('#file-browser-cont li[path="' + path + '"]')));
-  } finally {
-    file_browser.updateFileBrowser = update;
-    app._refreshWorkspaceList = refresh;
-    app.fs.removeSync(text_file);
-    app.fs.removeSync(worker_file);
-    for(const file of batch_files) app.fs.removeSync(file);
-    await app.fs.flushWrites();
-    await app._refreshWorkspaceList();
-  }
-});
-
-webTest(tests, 'Browser workspace move keeps case aliases and updates sandbox reads immediately', async function() {
-  const app = GUI.app;
-  const source = '/workspace/MoveSource.txt';
-  const destination = '/workspace/MoveDestination.txt';
-  await app.fs.writeTextFile(source, 'original');
-  try {
-    const result = await app.sandbox_api.evaluate(
-      'JSON.stringify([moveFile("/workspace/movesource.txt", "/workspace/MoveSource.txt"), ' +
-      'moveFile("/workspace/MoveSource.txt", "/workspace/MoveDestination.txt"), ' +
-      'deleteDir(""), existFile("/workspace/MoveSource.txt"), readFile("/workspace/MoveDestination.txt", "utf8")])');
-    GUI.eq(result.value, '[true,true,false,false,"original"]');
-    await app.fs.flushWrites();
-    await app.fs.refresh();
-    GUI.eq(app.fs.existsFileSync(source), false);
-    GUI.eq(app.fs.readTextFileSync(destination), 'original');
-  } finally {
-    app.fs.removeSync(source);
-    app.fs.removeSync(destination);
-  }
-});
-
-webTest(tests, 'browser worker only copies files when the host workspace changes', async function() {
-  const app = GUI.app;
-  const path = '/workspace/worker-snapshot-test.bin';
-  const read = app.fs.readBytesSync;
-  let copies = 0;
-  app.fs.writeBytesSync(path, new Uint8Array(1024 * 1024));
-  app.fs.readBytesSync = function(file) {
-    if(file === path) copies++;
-    return read.call(this, file);
-  };
-  try {
-    const evaluate = async code => (await app.sandbox_api.evaluate(code)).value;
-    GUI.eq(await evaluate('1'), 1);
-    GUI.eq(copies, 1);
-    GUI.eq(await evaluate('2'), 2);
-    GUI.eq(copies, 1);
-
-    app.fs.writeBytesSync(path, Uint8Array.of(7));
-    GUI.eq(await evaluate('readFile("/workspace/worker-snapshot-test.bin")[0]'), 7);
-    GUI.eq(copies, 2);
-    GUI.eq(await evaluate('3'), 3);
-    GUI.eq(copies, 2);
-
-    const patch = await app.worker_debugger.evaluate('readFile("/workspace/worker-snapshot-test.bin")[0]', {
-      files: { [path]: Uint8Array.of(99) }
-    });
-    GUI.eq(patch.value, 99);
-    GUI.eq(await evaluate('readFile("/workspace/worker-snapshot-test.bin")[0]'), 7);
-    GUI.eq(copies, 3);
-  } finally {
-    app.fs.readBytesSync = read;
-    app.fs.removeSync(path);
-  }
-});
-
-webTestWithCommandErrors(tests, 'browser worker refreshes its files after a rejected workspace write',
-  [/^Error: Rejected fixture write/], async function() {
-    const app = GUI.app;
-    const path = '/workspace/rejected-worker-write.txt';
-    const write = app.fs.writeTextFileSync;
-    const evaluate = async code => (await app.sandbox_api.evaluate(code)).value;
-    try {
-      GUI.eq(await evaluate('existFile("/workspace/rejected-worker-write.txt")'), false);
-      app.fs.writeTextFileSync = function(file, text) {
-        if(file === path) throw Error('Rejected fixture write');
-        return write.call(this, file, text);
-      };
-      const before = app.fs.workspace_revision;
-      const result = await app.worker_debugger.evaluate('writeFile("/workspace/rejected-worker-write.txt", "stale");',
-        app.runtime._workerEvaluationOptions());
-      GUI.eq(result.success, false);
-      GUI.ok(result.error.includes('Rejected fixture write'));
-      GUI.eq(app.fs.workspace_revision, before);
-      GUI.eq(await evaluate('existFile("/workspace/rejected-worker-write.txt")'), false);
-    } finally {
-      app.fs.writeTextFileSync = write;
-      app.fs.removeSync(path);
-    }
+  const host = main.platform.host;
+  const channel = 'JSLAB_TEST_RENDERER_LISTENERS';
+  const deliveries = [];
+  const second = (_event, value) => { deliveries.push('second ' + value); return 'second'; };
+  host.on(channel, (_event, value) => {
+    deliveries.push('first ' + value);
+    host.on(channel, second);
+    return 'first';
   });
-
-webTest(tests, 'browser worker sees copied workspace files during the same command', async function() {
-  const app = GUI.app;
-  const folder = '/workspace/WorkerCopyFixture';
-  app.fs.writeBytesSync(folder + '/source.bin', new TextEncoder().encode('module.exports = 42;'));
-  app.fs.writeTextFileSync(folder + '/existing.js', 'module.exports = 7;');
   try {
-    const result = await app.sandbox_api.evaluate(`await (async () => {
-      const folder = '/workspace/WorkerCopyFixture';
-      const previous = require(folder + '/existing.js');
-      const copied = copyFile(folder + '/SOURCE.bin', folder + '/new.js');
-      const replaced = copyFile(folder + '/source.bin', folder + '/existing.js');
-      const missing = copyFile(folder + '/missing.bin', folder + '/missing.js');
-      writeFile(folder + '/created.txt', 'fresh');
-      const copied_fresh = copyFile(folder + '/created.txt', folder + '/fresh.txt');
-      return JSON.stringify([previous, copied, replaced, missing, existFile(folder + '/new.js'),
-        require(folder + '/new.js'), require(folder + '/existing.js'), existFile(folder + '/missing.js'),
-        copied_fresh, readFile(folder + '/fresh.txt', 'utf8')]);
-    })();`);
-    GUI.ok(result.success, result.error);
-    GUI.eq(result.value, '[7,true,true,false,true,42,42,false,true,"fresh"]');
-    GUI.eq(app.fs.readTextFileSync(folder + '/fresh.txt'), 'fresh');
+    GUI.eq(host.emit(channel, 'initial'), 'first');
+    GUI.eq(deliveries.join(', '), 'first initial');
+    GUI.eq(host.emit(channel, 'next'), 'second');
+    GUI.eq(deliveries.join(', '), 'first initial, first next, second next');
   } finally {
-    app.fs.removeSync(folder);
+    host._listeners.delete(channel);
   }
 });
 
-webTest(tests, 'browser dir reports cached workspace file metadata and wildcard results', async function() {
-  const app = GUI.app;
-  const folder = '/workspace/DirMetadataFixture';
-  const file = folder + '/reading.csv';
-  app.fs.writeTextFileSync(file, '1,2\n');
-  app.fs.makeDirectorySync(folder + '/archive.csv');
-  app.fs.makeDirectorySync(folder + '/nested');
-  try {
-    const result = await app.sandbox_api.evaluate(`JSON.stringify((() => {
-      const rows = dir(${JSON.stringify(folder)});
-      const entry = dir(${JSON.stringify(folder + '/*.csv')}).find(item => !item.isdir);
-      const direct = dir(${JSON.stringify(file)});
-      return [rows.map(item => [item.name, item.isdir]), entry?.folder, entry?.bytes,
-        entry?.date instanceof Date, direct[0]?.date?.getTime() === entry?.date?.getTime(), direct.length,
-        filesInFolder(${JSON.stringify(folder)}, 'csv')];
-    })());`);
-    GUI.ok(result.success, result.error);
-    GUI.eq(result.value, JSON.stringify([[['archive.csv', true], ['nested', true], ['reading.csv', false]],
-      folder, 4, true, true, 1, [file]]));
-  } finally {
-    app.fs.removeSync(folder);
-  }
-});
+tests.add('Browser workspace move keeps case aliases and updates sandbox reads immediately', async function(assert, fixtures) {
+  const { main } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const commit = fixtures['workspace-commit-gate'];
+  await command.withWorkspaceDirectory({
+    name: 'seed the real files and check a case-alias move',
+    fun: function(assert, directory) {
+      const source = pathJoin(directory, 'MoveSource.txt');
+      const destination = pathJoin(directory, 'MoveDestination.txt');
+      assert.equal(writeFile(source, 'original'), true);
+      assert.equal(writeFile(destination, 'previous'), true);
+      assert.equal(moveFile(pathJoin(directory, 'movesource.txt'), source), true);
+      assert.equal(readFile(source, 'utf8'), 'original');
+      assert.equal(deleteDir(''), false);
+      return { source, destination };
+    },
+    workspace_directory: {
+      async verify(assert, paths) {
+        const readDisk = () => main.evaluate(async ({ source, destination }) => {
+          const names = source.split('/').filter(Boolean);
+          const filename = names.pop();
+          let directory = await navigator.storage.getDirectory();
+          for(const name of names) directory = await directory.getDirectoryHandle(name);
+          const read = async name => {
+            try { return await (await (await directory.getFileHandle(name)).getFile()).text(); }
+            catch(error) { if(error.name === 'NotFoundError') return null; throw error; }
+          };
+          return Promise.all([read(filename), read(destination.split('/').at(-1))]);
+        }, paths);
+        const move = async (from, to, diskBefore, failure = null) => {
+          await main.evaluate(() => jslab_web.fs.flushWrites());
+          await commit.hold(to.split('/').at(-1));
+          try {
+            await command.runWorkspaceTest({
+              name: 'renaming changes the running workspace before disk commit',
+              fun: function(assert, from, to) {
+                assert.equal(moveFile(from, to), true);
+                assert.equal(existFile(from), false);
+                assert.equal(readFile(to, 'utf8'), 'original');
+              }
+            }, assert, from, to);
+            await commit.wait();
+            let refreshing, refreshed = false;
+            if(!failure) {
+              refreshing = main.evaluate(async ({ source, destination }) => {
+                await jslab_web.fs.refresh();
+                return [jslab_web.fs.existsFileSync(source), jslab_web.fs.readTextFileSync(destination)];
+              }, paths).then(value => {
+                refreshed = true;
+                return value;
+              }, error => {
+                refreshed = true;
+                return error;
+              });
+            }
+            assert.deepEqual(await readDisk(), diskBefore);
+            assert.equal(refreshed, false);
+            const flushed = main.evaluate(() => jslab_web.fs.flushWrites().then(() => null, error => error.message));
+            await commit.release(failure);
+            assert.equal(await flushed, failure);
+            if(refreshing) return await refreshing;
+          } finally {
+            await commit.release();
+            await main.evaluate(() => jslab_web.fs.flushWrites());
+          }
+        };
+        const stored = await move(paths.source, paths.destination, ['original', 'previous']);
+        assert.deepEqual(await readDisk(), [null, 'original']);
+        assert.deepEqual(stored, [false, 'original']);
 
-webTest(tests, 'browser worker drops deleted workspace files during the same command', async function() {
-  const app = GUI.app;
-  const folder = '/workspace/WorkerRemovalFixture';
-  app.fs.writeTextFileSync(folder + '/one.js', 'module.exports = 1;');
-  app.fs.writeTextFileSync(folder + '/two.js', 'module.exports = 2;');
-  app.fs.writeTextFileSync(folder + '/nested/three.js', 'module.exports = 3;');
-  const sibling = folder + '-keep.js';
-  app.fs.writeTextFileSync(sibling, 'module.exports = 4;');
-  try {
-    const result = await app.sandbox_api.evaluate(`await (async () => {
-      const folder = '/workspace/WorkerRemovalFixture';
-      const initial = require(folder + '/one.js');
-      const files = jsl.inter.execution.module_cache.files;
-      const keys = files.keys;
-      let scans = 0;
-      let deleted;
-      files.keys = function() { scans++; return keys.call(this); };
-      try {
-        deleted = deleteFile(folder + '/ONE.js');
-      } finally {
-        delete files.keys;
+        await command.runWorkspaceTest({
+          name: 'create an existing target for the reverse move',
+          fun: function(assert, source) { assert.equal(writeFile(source, 'preserved target'), true); }
+        }, assert, paths.source);
+        const rejection = 'JSLAB test OPFS move commit failed';
+        const diagnostics = [];
+        const stopObserving = await main.observeConsole(event => {
+          if(event.type === 'error' && event.args.some(arg => arg.description?.startsWith('Error: ' + rejection))) {
+            diagnostics.push(rejection);
+          }
+        });
+        try {
+          await move(paths.destination, paths.source, ['preserved target', 'original'], rejection);
+          await assert.waitFor(() => diagnostics.length, 'the rejected storage commit is reported');
+          assert.deepEqual(diagnostics, [rejection]);
+        } finally {
+          stopObserving();
+        }
+        assert.equal(await commit.aborts(), 1);
+        assert.deepEqual(await readDisk(), ['preserved target', 'original']);
+        await command.runWorkspaceTest({
+          name: 'the failed commit restores both files in the active workspace',
+          fun: function(assert, { source, destination }) {
+            assert.equal(readFile(source, 'utf8'), 'preserved target');
+            assert.equal(readFile(destination, 'utf8'), 'original');
+          }
+        }, assert, paths);
       }
-      const file_gone = !existFile(folder + '/one.js');
-      const directory_deleted = deleteDir('/workspace/workerremovalfixture');
-      const contents_gone = !existFile(folder + '/two.js') && !existFile(folder + '/nested/three.js');
-      return JSON.stringify([initial, deleted, scans, file_gone, directory_deleted, contents_gone, require(folder + '-keep.js')]);
-    })();`);
-    GUI.ok(result.success, result.error);
-    GUI.eq(result.value, '[1,true,0,true,true,true,4]');
-  } finally {
-    app.fs.removeSync(folder);
-    app.fs.removeSync(sibling);
-  }
-});
+    }
+  }, assert);
+}, { tags: ['gui', 'web', 'workspace-file-cache'], gui_overrides: ['workspace-commit-gate'], timeout_ms: 60000 });
 
-webTest(tests, 'browser worker drops deleted workspace files before evaluating again', async function() {
-  const app = GUI.app;
-  const module_path = '/workspace/deleted-worker-module.js';
-  const kept_path = '/workspace/kept-worker-module.js';
-  app.fs.writeTextFileSync(module_path, 'module.exports = 42;');
-  app.fs.writeTextFileSync(kept_path, 'module.exports = 7;');
-  try {
-    const evaluate = async code => (await app.sandbox_api.evaluate(code)).value;
-    GUI.eq(await evaluate('require("/workspace/deleted-worker-module.js");'), 42);
-    GUI.ok(app.fs.removeSync(module_path));
-    GUI.eq(await evaluate(`await (async () => {
-      try {
-        require("/workspace/deleted-worker-module.js");
-      } catch(error) {
-        return error.message.includes('Module not found in worker workspace');
+tests.add('Browser workspace commits a queued write after a rejected storage write', async function(assert, fixtures) {
+  const { main } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const storage = fixtures['workspace-commit-gate'];
+  const failure = 'JSLAB test OPFS stream write failed';
+  await command.withWorkspaceDirectory({
+    name: 'create an existing file in the browser workspace',
+    fun: function(assert, directory) {
+      const file = pathJoin(directory, 'queued-write.txt');
+      assert.equal(writeFile(file, 'original'), true);
+      return file;
+    },
+    workspace_directory: {
+      async verify(assert, file) {
+        await main.evaluate(() => jslab_web.fs.flushWrites());
+        const diagnostics = [];
+        const stopObserving = await main.observeConsole(event => {
+          if(event.type === 'error' && event.args.some(arg => arg.description?.startsWith('Error: ' + failure))) {
+            diagnostics.push(failure);
+          }
+        });
+        const write = text => command.runWorkspaceTest({
+          name: 'write through the browser workspace',
+          fun: function(assert, file, text) { assert.equal(writeFile(file, text), true); }
+        }, assert, file, text);
+        try {
+          await storage.hold('queued-write.txt', 'write');
+          await write('rejected');
+          await storage.wait();
+          await write('queued');
+          await storage.release(failure);
+          await main.evaluate(() => jslab_web.fs.flushWrites());
+          await assert.waitFor(() => diagnostics.length, 'the failed browser write is reported');
+          assert.deepEqual(diagnostics, [failure]);
+          assert.equal(await storage.aborts(), 1);
+          const durable = await main.evaluate(async file => {
+            await jslab_web.fs.refresh();
+            return jslab_web.fs.readTextFileSync(file);
+          }, file);
+          assert.equal(durable, 'queued');
+        } finally {
+          await storage.release();
+          stopObserving();
+        }
       }
-      return false;
-    })();`), true);
-    GUI.eq(await evaluate('require("/workspace/kept-worker-module.js");'), 7);
-  } finally {
-    app.fs.removeSync(module_path);
-    app.fs.removeSync(kept_path);
-  }
-});
-
-webTest(tests, 'Web diary appends transcripts, switches files and persists entries', async function() {
-  const app = GUI.app;
-  const folder = '/workspace/diary-parity';
-  const first = folder + '/first.log';
-  const second = folder + '/second.log';
-  const current_path = app.current_path;
-  app.fs.makeDirectorySync(folder);
-  await app.fs.writeTextFile(first, 'existing entry\r\n');
-  app._setCurrentPath(folder);
-  try {
-    await app.main.eval.evalCommand('diary("first.log"); disp("first diary message")');
-    await app.main.eval.evalCommand('diary("second.log"); disp("second diary message")');
-    await app.main.eval.evalCommand('diary("off"); disp("excluded diary message")');
-    await Promise.all(app.fs.append_jobs.values());
-    await app.fs.refresh();
-    const first_text = app.fs.readTextFileSync(first);
-    const second_text = app.fs.readTextFileSync(second);
-    GUI.ok(first_text.startsWith('existing entry\r\n'));
-    const hasMessage = (text, message) => text.split('\r\n').some(line =>
-      line.startsWith('data-in:') && line.endsWith(' ' + message));
-    GUI.ok(hasMessage(first_text, 'first diary message'), first_text);
-    GUI.ok(!hasMessage(first_text, 'second diary message'), first_text);
-    GUI.ok(hasMessage(second_text, 'second diary message'), second_text);
-    GUI.ok(!hasMessage(second_text, 'excluded diary message'), second_text);
-    GUI.eq(app.main.command_window.diary_enabled, false);
-  } finally {
-    app.main.command_window.diary({ action: 'off' });
-    app._setCurrentPath(current_path);
-  }
-});
-
-for(const name of ['help', 'info', 'settings']) {
-  webTest(tests, 'web ' + name + ' dialog opens, closes by button and Escape', async function(name) {
-    var t = GUI;
-    t.click('#' + name + '-menu');
-    t.eq(t.visible('#' + name + '-container'), true);
-    t.click('#' + name + '-close');
-    t.eq(t.visible('#' + name + '-container'), false);
-    t.click('#' + name + '-menu');
-    t.key(t.q('#' + name + '-container'), 'Escape');
-    t.eq(t.visible('#' + name + '-container'), false);
-  }, name);
-}
-
-webTest(tests, 'web shared dialogs retain their full card layout', async function() {
-  GUI.ok(Array.from(document.querySelectorAll('.main-dialog .page-cont'))
-    .every(card => !card.classList.contains('panel')));
-  GUI.ok(Array.from(document.querySelectorAll('.main-dialog .page-panel'))
-    .every(content => !content.classList.contains('panel')));
-  GUI.click('#settings-menu');
-  var card = document.querySelector('#settings-container .page-cont');
-  var content = document.querySelector('#settings-container .page-panel');
-  var button = document.querySelector('#settings-container .change-settings');
-  var card_bounds = card.getBoundingClientRect();
-  GUI.eq(getComputedStyle(card).position, 'relative');
-  GUI.ok(getComputedStyle(content).position !== 'absolute');
-  GUI.ok(card_bounds.height > 150);
-  GUI.ok(button.getBoundingClientRect().bottom <= card_bounds.bottom);
-  GUI.click('#settings-close');
-});
-
-webTest(tests, 'web settings language and history input persist in localStorage', async function() {
-  var t = GUI;
-  t.click('#settings-menu');
-  t.input('#language-select', 'rs', document, 'change');
-  t.eq(t.app.language.lang, 'rs');
-  t.input('#history-max-input', '7');
-  t.click('#settings-apply-button');
-  t.eq(t.app.history_max, 7);
-  t.input('#language-select', 'en', document, 'change');
-  t.eq(t.app.language.lang, 'en');
-  t.eq(t.app.storage.get('lang_index'), 0);
-});
-
-webTest(tests, 'web timestamp and autoscroll controls persist both states', async function() {
-  var t = GUI;
-  for(var name of ['timestamp', 'autoscroll']) {
-    var property = name === 'timestamp' ? 'show_timestamp' : 'autoscroll', before = t.app[property];
-    t.click('#command-window-' + name + '-button');
-    t.eq(t.app[property], !before);
-    t.eq(t.app.storage.get(property), !before);
-    t.click('#command-window-' + name + '-button');
-    t.eq(t.app[property], before);
-  }
-});
-
-webTest(tests, 'web terminal settings input clamps low values and closes with button/Escape', async function() {
-  var t = GUI;
-  const command = t.app.main.command_window;
-  const storage = t.app.storage;
-  const key = 'N_messages_max';
-  const maximum = command.N_messages_max;
-  const saved = storage.has(key);
-  const stored = storage.get(key);
-  try {
-    t.click('#command-window-settings-button');
-    t.input('#command-window-settings .N-messages-max', '1');
-    t.click('#command-window-settings-apply');
-    t.eq(t.app.N_messages_max, 5);
-    t.eq(t.visible('#command-window-settings'), false);
-    t.click('#command-window-settings-button');
-    t.click('#command-window-settings .options-close');
-    t.eq(t.visible('#command-window-settings'), false);
-    t.click('#command-window-settings-button');
-    t.key(t.q('#command-window-settings'), 'Escape');
-    t.eq(t.visible('#command-window-settings'), false);
-  } finally {
-    command.N_messages_max = maximum;
-    if(saved) storage.set(key, stored);
-    else storage.delete(key);
-  }
-});
-
-webTest(tests, 'web log timestamp checkbox and dialog close/Escape work', async function() {
-  var t = GUI;
-  t.click('#command-window-log-button');
-  var before = t.app.write_timestamps;
-  t.click('#command-window-write-timestamps');
-  t.eq(t.app.write_timestamps, !before);
-  t.click('#command-window-log .options-close');
-  t.eq(t.visible('#command-window-log'), false);
-  t.click('#command-window-log-button');
-  t.key(t.q('#command-window-log'), 'Escape');
-  t.eq(t.visible('#command-window-log'), false);
-});
-
-webTest(tests, 'web stats popup opens and outside click closes it', async function() {
-  var t = GUI;
-  t.click('#sandbox-stats-icon');
-  t.eq(t.app.status_popup_visible, true);
-  document.body.click();
-  t.eq(t.app.status_popup_visible, false);
-});
-
-webTest(tests, 'web command submit uses the real evaluator and updates workspace/history', async function() {
-  var t = GUI;
-  t.app.code_input.setValue('var gui_web_value = 17;');
-  t.click('#command-window-input-submit-cont');
-  await t.wait(() => t.app.workspace_state.some(row => row[0] === 'gui_web_value'), 'real evaluator workspace');
-  await t.wait(() => !t.app.main.evaluating && t.app.worker_debugger.state === 'idle', 'command evaluation completes');
-  t.eq(t.app.code_input.getValue(), '');
-  t.ok(t.app.history.includes('var gui_web_value = 17;'));
-});
-
-webTest(tests, 'web workspace shows pending timer work and updates the same row after it settles', async function() {
-  const selector = '#workspace-variable-table .row[variable="gui_async_activity"]';
-  GUI.app.code_input.setValue(`var gui_async_activity = 1;
-    setTimeout(async () => {
-      await new Promise(resolve => setTimeout(resolve, 1250));
-      gui_async_activity = 'finished';
-    }, 0);`);
-  GUI.click('#command-window-input-submit-cont');
-  await GUI.wait(() => !GUI.app.main.evaluating && document.querySelector(selector) &&
-    Number(GUI.q('#sandbox-promises-num').textContent) > 0, 'pending browser worker promise');
-  const row = GUI.q(selector);
-  GUI.eq(row.children[1].textContent, 'number');
-  await GUI.wait(() => row.children[1].textContent === 'string' &&
-    GUI.q('#sandbox-promises-num').textContent === '0', 'settled promise and updated workspace row');
-  GUI.eq(GUI.q(selector), row);
-  GUI.app.code_input.setValue('delete globalThis.gui_async_activity;');
-  GUI.click('#command-window-input-submit-cont');
-  await GUI.wait(() => !GUI.app.main.evaluating && !document.querySelector(selector), 'activity fixture removed');
-});
-
-webTest(tests, 'web workspace filter, row selection, inspect and dismissal work', async function() {
-  var t = GUI;
-  t.app.code_input.setValue('var gui_workspace_fixture = 17;');
-  t.click('#command-window-input-submit-cont');
-  await t.wait(() => !t.app.main.evaluating && t.app.workspace_state.some(row => row[0] === 'gui_workspace_fixture'));
-  t.input('#workspace-search', 'gui_workspace_fixture');
-  t.eq(document.querySelectorAll('#workspace-variable-table .row').length, 1);
-  var row = t.q('#workspace-variable-table .row');
-  t.app.code_input.setValue('gui_workspace_fixture = "changed";');
-  t.click('#command-window-input-submit-cont');
-  await t.wait(() => !t.app.main.evaluating && t.app.workspace_state.some(row => row[0] === 'gui_workspace_fixture' && row[1] === 'string'));
-  t.eq(t.q('#workspace-variable-table .row'), row);
-  row.click();
-  t.eq(t.app.code_input.getValue(), 'gui_workspace_fixture');
-  row.dispatchEvent(new MouseEvent('contextmenu', { clientX: 100, clientY: 100, bubbles: true, cancelable: true }));
-  t.eq(t.visible('#workspace-context-menu'), true);
-  t.click('#workspace-context-inspect');
-  await t.wait(() => document.querySelector('.jslab-inspector'));
-  t.eq(t.visible('#workspace-context-menu'), false);
-  t.key(t.q('#workspace-search'), 'Escape');
-  t.eq(t.q('#workspace-search').value, '');
-  t.input('#workspace-search', 'not-a-variable');
-  t.eq(document.querySelectorAll('#workspace-variable-table .row').length, 0);
-  t.key(t.q('#workspace-search'), 'Escape');
-});
-
-webTest(tests, 'web inspector input fields submit and all cancellation controls resolve', async function() {
-  var t = GUI;
-  for(var method of ['submit', 'enter', 'close', 'cancel', 'escape']) {
-    var promise = t.app.openInspectorInputDialog({ fields: [{ value: 'old' }, { value: 'old2' }] });
-    t.input('#inspector-input-field-1', 'first');
-    t.input('#inspector-input-field-2', 'second');
-    if(method === 'enter' || method === 'escape') {
-      t.key(t.q('#inspector-input-field-1'), method === 'enter' ? 'Enter' : 'Escape');
-    } else {
-      t.click('#inspector-input-' + method);
     }
-    var result = await promise;
-    if(['submit', 'enter'].includes(method)) {
-      t.eq(JSON.stringify(result.values), '["first","second"]');
-    } else {
-      t.eq(result, null);
+  }, assert);
+}, { tags: ['gui', 'web', 'workspace-file-cache'], gui_overrides: ['workspace-commit-gate'], timeout_ms: 45000 });
+
+tests.add('Browser diary saves one latest snapshot while a real storage commit is held', async function(assert, fixtures) {
+  const { main } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const storage = fixtures['workspace-commit-gate'];
+  const filename = 'queued-diary.log';
+  const count = 80;
+  await command.withWorkspaceDirectory({
+    name: 'create an empty diary file',
+    fun: function(assert, directory, filename) {
+      const file = pathJoin(directory, filename);
+      assert.equal(writeFile(file, ''), true);
+      return file;
+    },
+    workspace_directory: {
+      args: [filename],
+      async verify(assert, file) {
+        await main.evaluate(() => jslab_web.fs.flushWrites());
+        await storage.watchWrites(filename);
+        await storage.watchBuffers(file);
+        await storage.hold(filename);
+        try {
+          await command.runCommand(main, 'diary(' + JSON.stringify(file) + '); disp("Diary queued " + 0);', 'diary-started');
+          await storage.wait();
+          await command.runCommand(main, 'for(let i = 1; i <= ' + count + '; i++) disp("Diary queued " + i); diary("off");',
+            'diary-closed');
+          const in_memory = await main.evaluate(file => jslab_web.fs.readTextFileSync(file), file);
+          assert.deepEqual([...in_memory.matchAll(/^data-in: (?:\[[^\]\r\n]*\] )?Diary queued (\d+)\r?$/gm)]
+            .map(match => Number(match[1])),
+            Array.from({ length: count + 1 }, (_, i) => i));
+          const buffers = await storage.bufferCount();
+          assert.ok(buffers > 0 && buffers <= 10, 'Diary should reuse storage during the burst');
+          assert.equal((await storage.snapshots()).length, 1);
+          await storage.release();
+          await main.evaluate(() => jslab_web.fs.flushWrites());
+          const snapshots = await storage.snapshots();
+          assert.equal(snapshots.length, 2);
+          assert.ok(in_memory.startsWith(snapshots[0]));
+          assert.equal(snapshots[1], in_memory);
+          assert.equal(await main.evaluate(async file => {
+            await jslab_web.fs.refresh();
+            return jslab_web.fs.readTextFileSync(file);
+          }, file), in_memory);
+        } finally {
+          await storage.release();
+          if(await main.evaluate(() => win_main.command_window.diary_enabled)) {
+            await command.runCommand(main, 'diary("off");', 'diary-finished');
+          }
+        }
+      }
     }
-  }
-});
+  }, assert);
+}, { tags: ['gui', 'web', 'workspace-file-cache'], gui_overrides: ['workspace-commit-gate'], timeout_ms: 45000 });
 
-webTest(tests, 'web browser imports actual File objects and folder entries into OPFS', async function() {
-  var t = GUI;
-  t.click('#file-browser-import-button');
-  t.eq(t.visible('#file-browser-import-menu'), true);
-  document.body.click();
-  t.eq(t.visible('#file-browser-import-menu'), false);
-  var transfer = new DataTransfer();
-  transfer.items.add(new File(['// imported'], 'gui-import.jsl', { type: 'text/javascript' }));
-  t.q('#file-picker').files = transfer.files;
-  t.q('#file-picker').dispatchEvent(new Event('change', { bubbles: true }));
-  await t.wait(() => t.app.fs.existsFileSync('/workspace/gui-import.jsl'));
-  t.eq(t.app.fs.readTextFileSync('/workspace/gui-import.jsl'), '// imported');
-  var folder = new DataTransfer(), file = new File(['folder text'], 'nested.txt');
-  Object.defineProperty(file, 'webkitRelativePath', { value: 'gui-folder/nested.txt' });
-  folder.items.add(file);
-  t.q('#folder-picker').files = folder.files;
-  t.q('#folder-picker').dispatchEvent(new Event('change', { bubbles: true }));
-  await t.wait(() => t.app.fs.existsFileSync('/workspace/gui-folder/nested.txt'));
-  t.eq(t.app.fs.readTextFileSync('/workspace/gui-folder/nested.txt'), 'folder text');
-});
+tests.add('Browser write bursts keep their last values on each side of an ordered write', async function(assert, fixtures) {
+  const { main } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const storage = fixtures['workspace-commit-gate'];
+  const filename = 'write-burst.txt';
+  const burst = (file, first, last) => command.runWorkspaceTest({
+    name: 'send repeated writes from the Command Window',
+    fun: function(assert, file, first, last) {
+      for(let value = first; value <= last; value++) assert.equal(writeFile(file, String(value)), true);
+      assert.equal(readFile(file, 'utf8'), String(last));
+    }
+  }, assert, file, first, last);
+  await command.withWorkspaceDirectory({
+    name: 'choose an isolated file for an ordered write',
+    fun: function(assert, directory, filename) { return pathJoin(directory, filename); },
+    workspace_directory: {
+      args: [filename],
+      async verify(assert, file) {
+        await storage.watchWrites(filename);
+        await storage.hold(filename);
+        try {
+          await burst(file, 0, 0);
+          await storage.wait();
+          await burst(file, 1, 20);
+          await main.evaluate(file => {
+            void jslab_web.fs.writeTextFile(file, '21');
+          }, file);
+          await burst(file, 22, 40);
+          assert.deepEqual(await storage.snapshots(), ['0']);
+          await storage.release();
+          await main.evaluate(() => jslab_web.fs.flushWrites());
+          assert.deepEqual(await storage.snapshots(), ['0', '20', '21', '40']);
+          assert.equal(await main.evaluate(async file => {
+            await jslab_web.fs.refresh();
+            return jslab_web.fs.readTextFileSync(file);
+          }, file), '40');
+        } finally {
+          await storage.release();
+        }
+      }
+    }
+  }, assert);
+}, { tags: ['gui', 'web', 'workspace-file-cache'], gui_overrides: ['workspace-commit-gate'], timeout_ms: 45000 });
 
-webTest(tests, 'web imported file tree expands, opens files and removes selected entries', async function() {
-  var t = GUI;
-  await t.app._refreshWorkspaceList();
-  var item = document.querySelector('[data-path="/workspace/gui-folder"]') || [...document.querySelectorAll('#file-browser-cont li')].find(el => el.textContent.includes('gui-folder'));
-  t.ok(item, 'imported folder tree node');
-  var expand = item.querySelector('.expend');
-  t.ok(expand);
-  expand.click();
-  t.ok(item.querySelector('ul'));
-  expand.click();
-  t.eq(item.querySelector('ul'), null);
-  var file = [...document.querySelectorAll('#file-browser-cont li')].find(el => el.textContent.trim() === 'gui-import.jsl');
-  t.ok(file);
-  file.querySelector('span').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-  var editor = await t.editor();
-  t.ok(editor.__JSLAB_WEB_EDITOR__);
-  file.querySelector('span').dispatchEvent(new MouseEvent('contextmenu', { clientX: 20, clientY: 20, bubbles: true, cancelable: true }));
-  t.eq(t.visible('#file-browser-context-menu'), true);
-  t.click('#file-browser-context-remove');
-  await t.wait(() => !t.app.fs.existsFileSync('/workspace/gui-import.jsl'));
-});
+tests.add('Deleting a browser diary folder keeps the new diary output and an independent sibling write', async function(assert, fixtures) {
+  const { main } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const storage = fixtures['workspace-commit-gate'];
+  const filename = 'reopened-diary.log';
+  await command.withWorkspaceDirectory({
+    name: 'create a diary folder and an independent sibling path',
+    fun: function(assert, directory, filename) {
+      const folder = pathJoin(directory, 'diary-folder');
+      const log = pathJoin(folder, filename);
+      mkdir(folder);
+      assert.equal(writeFile(log, ''), true);
+      return { folder, log, sibling: pathJoin(directory, 'sibling.txt') };
+    },
+    workspace_directory: {
+      args: [filename],
+      async verify(assert, { folder, log, sibling }) {
+        await main.evaluate(() => jslab_web.fs.flushWrites());
+        await storage.watchWrites(filename);
+        await storage.hold(filename);
+        try {
+          await command.runCommand(main, 'diary(' + JSON.stringify(log) + '); disp("Diary " + "before deletion");',
+            'diary-before-removal');
+          await storage.wait();
+          await command.runCommand(main, 'disp("Diary " + "pending before deletion");', 'diary-append-queued');
+          await command.runWorkspaceTest({
+            name: 'delete the held diary subtree and write a sibling file',
+            fun: function(assert, folder, log, sibling) {
+              deleteDir(folder);
+              assert.equal(existFile(log), false);
+              assert.equal(writeFile(sibling, 'independent bytes'), true);
+              assert.equal(readFile(sibling, 'utf8'), 'independent bytes');
+              disp('Diary ' + 'after deletion');
+              diary('off');
+            }
+          }, assert, folder, log, sibling);
+          assert.equal((await storage.snapshots()).length, 1);
+          await assert.waitFor(() => main.evaluate(async file => {
+            try {
+              const handle = await jslab_web.fs._getFileHandle(file);
+              return await (await handle.getFile()).text() === 'independent bytes';
+            } catch(error) {
+              if(error.name !== 'NotFoundError') throw error;
+              return false;
+            }
+          }, sibling), 'the independent file is committed while the diary is held');
+          const new_diary = await main.evaluate(file => jslab_web.fs.readTextFileSync(file), log);
+          assert.ok(new_diary.includes('Diary after deletion'));
+          assert.ok(!new_diary.includes('Diary before deletion') && !new_diary.includes('Diary pending before deletion'));
+          await storage.release();
+          await main.evaluate(() => jslab_web.fs.flushWrites());
+          const snapshots = await storage.snapshots();
+          assert.equal(snapshots.length, 3);
+          assert.ok(snapshots[1].includes('Diary pending before deletion'));
+          assert.equal(snapshots[2], new_diary);
+          assert.deepEqual(await main.evaluate(async (log, sibling) => {
+            await jslab_web.fs.refresh();
+            return [jslab_web.fs.readTextFileSync(log), jslab_web.fs.readTextFileSync(sibling)];
+          }, log, sibling), [new_diary, 'independent bytes']);
+        } finally {
+          await storage.release();
+          if(await main.evaluate(() => win_main.command_window.diary_enabled)) {
+            await command.runCommand(main, 'diary("off");', 'diary-finished');
+          }
+        }
+      }
+    }
+  }, assert);
+}, { tags: ['gui', 'web', 'workspace-file-cache'], gui_overrides: ['workspace-commit-gate'], timeout_ms: 45000 });
 
-webTest(tests, 'web console clear and to-bottom act on output and focus', async function() {
-  var t = GUI;
-  t.app.handleSandboxRuntimeLog('transient web message', 'info');
-  t.click('#clear-console-button');
-  t.eq(t.q('#command-window-messages').textContent.includes('transient web message'), false);
-  t.click('#to-bottom-button');
-  t.ok(t.app.code_input.hasFocus());
-  t.q('#command-window').click();
-  t.ok(t.app.code_input.hasFocus());
-  t.q('#command-window-input-container').click();
-  t.ok(t.app.code_input.hasFocus());
-});
+tests.add('Browser storage reads wait for deletion and cannot restore a deleted file', async function(assert, fixtures) {
+  const { main } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const storage = fixtures['workspace-commit-gate'];
+  const remove = file => command.runWorkspaceTest({
+    name: 'delete a file through the Command Window',
+    fun: function(assert, file) {
+      assert.equal(deleteFile(file), true);
+      assert.equal(existFile(file), false);
+    }
+  }, assert, file);
+  await command.withWorkspaceDirectory({
+    name: 'create a file for a pending deletion',
+    fun: function(assert, directory) {
+      const deleting = pathJoin(directory, 'deleting.txt');
+      assert.equal(writeFile(deleting, 'queued deletion'), true);
+      return { deleting, reading: pathJoin(directory, 'late-read.txt') };
+    },
+    workspace_directory: {
+      async verify(assert, { deleting, reading }) {
+        await main.evaluate(() => jslab_web.fs.flushWrites());
+        await storage.holdRemoval('deleting.txt');
+        try {
+          await remove(deleting);
+          await storage.wait();
+          let settled = false;
+          const read = main.evaluate(async file => {
+            try { return { text: await jslab_web.fs.readTextFile(file) }; }
+            catch(error) { return { error: error.name }; }
+          }, deleting).then(value => { settled = true; return value; });
+          const disk = await main.evaluate(async path => {
+            const handle = await jslab_web.fs._getFileHandle(path);
+            return (await handle.getFile()).text();
+          }, deleting);
+          assert.equal(disk, 'queued deletion');
+          assert.equal(settled, false);
+          await storage.release();
+          assert.deepEqual(await read, { error: 'NotFoundError' });
+        } finally {
+          await storage.release();
+        }
 
-webTest(tests, 'web command window scrolls once per output frame during a burst', async function() {
-  const command = GUI.app.main.command_window;
-  const buffer = command.message_buffer;
-  const scroll = buffer.scrollToBottom;
-  const autoscroll = command.autoscroll;
-  let scrolls = 0;
-  command.clear();
-  command.autoscroll = true;
-  buffer.scrollToBottom = function(...args) {
-    scrolls++;
-    return scroll.apply(this, args);
-  };
+        await main.evaluate(async file => {
+          const handle = await jslab_web.fs._getFileHandle(file, true);
+          const writer = await handle.createWritable();
+          await writer.write('disk-only bytes');
+          await writer.close();
+        }, reading);
+        await withFileReadGate(main, 'late-read.txt', async gate => {
+          const pending = main.evaluate(file => jslab_web.fs.readTextFile(file), reading);
+          await gate.waitForRead();
+          await remove(reading);
+          await main.evaluate(() => jslab_web.fs.flushWrites());
+          await gate.release();
+          assert.equal(await pending, 'disk-only bytes');
+          assert.equal(await main.evaluate(file => jslab_web.fs.existsFileSync(file), reading), false);
+        }, { after_read: true });
+      }
+    }
+  }, assert);
+}, { tags: ['gui', 'web', 'workspace-file-cache'], gui_overrides: ['workspace-commit-gate'], timeout_ms: 50000 });
+
+tests.add('Browser cache refresh preserves a Command Window write made during a disk read', async function(assert) {
+  const { main } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const filename = 'refresh-during-write.txt';
+  await command.withWorkspaceDirectory({
+    name: 'seed a real file for a disk snapshot',
+    fun: function(assert, directory, filename) {
+      const file = pathJoin(directory, filename);
+      assert.equal(writeFile(file, 'previous'), true);
+      return file;
+    },
+    workspace_directory: {
+      args: [filename],
+      async verify(assert, file) {
+        await main.evaluate(() => jslab_web.fs.flushWrites());
+        await withFileReadGate(main, filename, async gate => {
+          const refresh = main.evaluate(async path => {
+            await jslab_web.fs.refresh();
+            return jslab_web.fs.readTextFileSync(path);
+          }, file);
+          await gate.waitForRead();
+          await command.runWorkspaceTest({
+            name: 'overwrite the file while cache refresh holds older bytes',
+            fun: function(assert, file) {
+              assert.equal(readFile(file, 'utf8'), 'previous');
+              assert.equal(writeFile(file, 'latest'), true);
+            }
+          }, assert, file);
+          await main.evaluate(() => jslab_web.fs.flushWrites());
+          await gate.release();
+          assert.equal(await refresh, 'latest');
+        }, { after_read: true });
+      }
+    }
+  }, assert);
+}, { tags: ['gui', 'web', 'workspace-file-cache'], timeout_ms: 45000 });
+
+tests.add('Interrupting a browser file input read preserves the existing workspace file', async function(assert, fixtures) {
+  const { main } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const files = fixtures['file-input-sources'];
+  const name = 'gui-interrupted-import.txt';
+  const path = '/workspace/' + name;
+  const local = await files.write(name, 'later import');
+  const completed = 'gui-file-import-unexpectedly-completed';
+  const readOriginal = () => command.runWorkspaceTest({
+    name: 'read the existing workspace file',
+    fun: function(assert, path) { assert.equal(readFile(path, 'utf8'), 'keep original bytes'); }
+  }, assert, path);
+  await command.runCommand(main, 'writeFile(' + JSON.stringify(path) + ', "keep original bytes");', 'gui-file-import-seeded');
   try {
-    for(let index = 0; index < 200; index++) command.message('Telemetry status');
-    GUI.eq(command.log.at(-1).repeat_count, 200);
-    GUI.eq(scrolls, 0);
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    GUI.eq(scrolls, 1);
+    await files.withReadGate(main, name, async gate => {
+      await main.withFileChooser([local], () => command.submitCommand(main,
+        'await chooseFile(); disp(' + JSON.stringify(completed) + ');'));
+      await gate.waitForRead();
+      await main.press('c', 2);
+      await main.waitFor(() => !win_main.evaluating, 'the command finishes while the selected file read is held');
+      assert.equal(await main.evaluate(marker => [...document.querySelectorAll('#command-window-messages .data-in')]
+        .some(row => row.textContent.includes(marker)), completed), false);
+      await readOriginal();
+      await gate.release();
+    });
+    await readOriginal();
+    await main.withFileChooser([local], () => command.submitCommand(main, 'await chooseFile();'));
+    await main.waitFor(() => !win_main.evaluating, 'the subsequent file selection completes');
+    await command.runWorkspaceTest({
+      name: 'the subsequent selection updates the workspace file',
+      fun: function(assert, path) { assert.equal(readFile(path, 'utf8'), 'later import'); }
+    }, assert, path);
   } finally {
-    buffer.scrollToBottom = scroll;
-    command.autoscroll = autoscroll;
-    command.clear();
+    if(await main.evaluate(() => win_main.evaluating)) await main.press('c', 2);
+    await command.runCommand(main, 'deleteFile(' + JSON.stringify(path) + ');', 'gui-file-import-cleaned');
   }
-});
+}, { tags: ['gui', 'web', 'file-picker'], gui_overrides: ['browser-file-input-fallback', 'file-input-sources'], timeout_ms: 45000 });
 
-webTest(tests, 'web console search batches refreshes across a burst of output', async function() {
-  const command = GUI.app.main.command_window;
-  const input = command.console_filter_input;
-  const apply = command.applyConsoleFilter;
-  let refreshes = 0;
-  command.clear();
-  input.value = 'find this';
-  input.dispatchEvent(new Event('input'));
-  command.applyConsoleFilter = function(...args) {
-    refreshes++;
-    return apply.apply(this, args);
-  };
-  try {
-    for(let index = 0; index < 200; index++) {
-      command.message((index % 2 ? 'find this ' : 'hide this ') + index);
-    }
-    GUI.eq(refreshes, 0);
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    GUI.eq(refreshes, 1);
-    GUI.eq(command.console_filter_total.textContent, '100');
-    GUI.eq(command.messages[0].firstElementChild.style.display, 'none');
-
-    command.navigateConsoleFilter(1);
-    const selected = command.console_filter_matches[0];
-    const changes = [];
-    const observer = new MutationObserver(records => changes.push(...records));
-    observer.observe(selected, { attributes: true, attributeFilter: ['class', 'style'] });
-    observer.observe(command.messages[0].firstElementChild, { attributes: true, attributeFilter: ['class', 'style'] });
+tests.add('Interrupting Web picker imports releases an open file handle and a pending directory iteration', async function(assert, fixtures) {
+  const { main } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const picker = (...args) => filePickerHostCommand(main, fixtures['file-picker'], ...args);
+  const { open: [file], directory } = await picker('paths');
+  const nested = directory + '/first.txt';
+  const interrupt = async (kind, expression) => {
+    const marker = 'jslab-picker-' + kind + '-should-not-finish';
+    await picker('hold-io', kind);
     try {
-      command.message('another nonmatching row');
-      await new Promise(resolve => requestAnimationFrame(resolve));
-      GUI.eq(changes.length + observer.takeRecords().length, 0);
-      GUI.ok(selected.classList.contains('jslab-console-filter-current'));
+      await command.submitCommand(main, 'await ' + expression + '; disp(' + JSON.stringify(marker) + ');');
+      await assert.waitFor(async () => (await picker('io-state')).waiting, 'the selected handle reaches its actual browser I/O');
+      await main.press('c', 2);
+      await main.waitFor(() => !win_main.evaluating, 'the interrupted command retires while browser I/O is pending');
+      assert.equal(await main.evaluate(marker => [...document.querySelectorAll('#command-window-messages .data-in')]
+        .some(row => row.textContent.includes(marker)), marker), false);
+      if(kind === 'directory') {
+        assert.deepEqual(await picker('io-state'), { waiting: true, returns: 1, reads: 0 });
+      }
     } finally {
-      observer.disconnect();
+      await picker('release-io');
     }
-
-    command.message('new query');
-    input.value = 'new query';
-    input.dispatchEvent(new Event('input'));
-    GUI.eq(command.console_filter_total.textContent, '1');
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    GUI.eq(refreshes, 3);
-
-    command.message('new query again');
-    command.navigateConsoleFilter(1);
-    GUI.eq(command.console_filter_total.textContent, '2');
-    GUI.eq(command.console_filter_current.textContent, '2');
-    const highlights = command.messages[0].querySelectorAll('.jslab-console-filter-current');
-    GUI.eq(highlights.length, 1);
-    GUI.ok(highlights[0].textContent.includes('new query again'));
-    command.clear();
-    GUI.eq(command.console_filter_total.textContent, '0');
-  } finally {
-    command.applyConsoleFilter = apply;
-    input.value = '';
-    input.dispatchEvent(new Event('input'));
-    command.clear();
-  }
-});
-
-webTest(tests, 'web clear workspace control clears runtime variables', async function() {
-  var t = GUI;
-  t.click('#clear-workspace-search');
-  await t.wait(() => !t.app.workspace_state.some(row => row[0] === 'gui_web_value'));
-});
-
-webTest(tests, 'web clear command retires Simulate animation work owned by the UI sandbox', async function() {
-  const app = GUI.app;
-  const api = app.ui_sandbox_api;
-  const simulate = api.jsl.env._getSimulate();
-  const open = simulate._openSimulateAnimation;
-  const signals = [];
-  let stopped = 0;
-  const playback = api.jsl.inter.gui._createAnimationTimer(() => {}, 1000, () => { stopped++; });
-  simulate._openSimulateAnimation = (_data, signal) => {
-    signals.push(signal);
-    return false;
   };
   try {
-    await api.openSimulationAnimation({});
-    GUI.eq(signals[0].aborted, false);
-    playback.start();
-    const result = await app.runtime._executeCode('clear;');
-    GUI.ok(result.success);
-    GUI.eq(signals[0].aborted, true);
-    GUI.eq(stopped, 1);
-    await api.openSimulationAnimation({});
-    GUI.eq(signals[1].aborted, false);
-    await api.evaluate('clear;');
-    GUI.eq(signals[1].aborted, true);
+    await command.runCommand(main, 'writeFile(' + JSON.stringify(file) + ', "untouched");', 'picker-original-written');
+    await interrupt('open', 'chooseFile()');
+    await interrupt('directory', 'chooseFolder()');
+    await command.runWorkspaceTest({
+      name: 'retired handles leave the existing file and workspace folder intact',
+      fun: async function(assert, file, nested) {
+        assert.equal(readFile(file, 'utf8'), 'untouched');
+        assert.equal(existFile(nested), false);
+        await chooseFile();
+        await chooseFolder();
+        assert.equal(readFile(file, 'utf8'), 'first file');
+        assert.equal(readFile(nested, 'utf8'), 'first file');
+      }
+    }, assert, file, nested);
   } finally {
-    playback.stop();
-    simulate._openSimulateAnimation = open;
-    api.stopAnimations();
+    if(await main.evaluate(() => win_main.evaluating)) await main.press('c', 2);
+    await command.runWorkspaceTest({
+      name: 'remove both picker targets from the isolated workspace',
+      fun: function(assert, file, directory) {
+        if(existFile(file)) assert.equal(deleteFile(file), true);
+        if(existDirectory(directory)) assert.equal(deleteDir(directory), true);
+      }
+    }, assert, file, directory);
   }
-});
+}, { tags: ['gui', 'web', 'file-picker'], gui_overrides: ['file-picker'], timeout_ms: 50000 });
+
+tests.add('A retired Web file input cannot interfere with an overlapping live file selection', async function(assert, fixtures) {
+  const { main } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const sources = fixtures['file-input-sources'];
+  const channel_name = 'gui-picker-overlap-' + randomUUID();
+  const retired_name = channel_name + '-retired.txt';
+  const current_name = channel_name + '-current.txt';
+  const retired_file = await sources.write(retired_name, 'retired selection');
+  const current_file = await sources.write(current_name, 'current selection');
+  const paths = ['/workspace/' + retired_name, '/workspace/' + current_name];
+  const marker = channel_name + '-one-caller-canceled';
+  let selecting;
+  try {
+    await main.withFileChooserControl(async waitForChooser => {
+      await command.submitCommand(main, 'await chooseFile();');
+      const retired = await waitForChooser();
+      await main.press('c', 2);
+      await main.waitFor(() => !win_main.evaluating, 'the first picker command stops');
+      assert.equal(await retired.connected(), false);
+
+      selecting = command.runWorkspaceTest({
+        name: 'select a file with two overlapping real picker requests',
+        timeout_ms: 25000,
+        fun: async function(assert, channel_name, marker, paths) {
+          const controller = new AbortController();
+          const channel = new BroadcastChannel(channel_name);
+          channel.onmessage = () => controller.abort();
+          try {
+            const active = jsl.inter.env.showOpenDialog({ properties: ['openFile'] });
+            const overlap = jsl.inter.env.showOpenDialog({ properties: ['openFile'] }, controller.signal);
+            assert.equal(await overlap, false);
+            disp(marker);
+            assert.deepEqual(await active, [paths[1]]);
+            assert.equal(existFile(paths[0]), false);
+            assert.equal(readFile(paths[1], 'utf8'), 'current selection');
+          } finally {
+            channel.close();
+          }
+        }
+      }, assert, channel_name, marker, paths);
+      void selecting.catch(() => {});
+      const current = await waitForChooser();
+      await main.waitFor(() => {
+        const { file_picker, files } = jslab_web;
+        return files._file_input_dialogs.get(file_picker)?.waiters.size === 2;
+      }, 'both active callers share the current real input');
+      await main.evaluate(name => {
+        const channel = new BroadcastChannel(name);
+        channel.postMessage('cancel one caller');
+        channel.close();
+      }, channel_name);
+      await main.waitFor(marker => [...document.querySelectorAll('#command-window-messages .data-in')]
+        .some(row => row.textContent.includes(marker)), 'one caller cancels without closing the shared input', 10000, marker);
+      assert.equal(await current.connected(), true);
+      await retired.select([retired_file]);
+      await current.select([current_file]);
+      await selecting;
+      assert.equal(await current.connected(), false);
+    });
+  } finally {
+    if(await main.evaluate(() => win_main.evaluating)) await main.press('c', 2);
+    await selecting?.catch(() => {});
+    await command.runWorkspaceTest({
+      name: 'remove files from the picker overlap scenario',
+      fun: function(assert, paths) {
+        for(const file of paths) {
+          if(existFile(file)) assert.equal(deleteFile(file), true);
+        }
+      }
+    }, assert, paths);
+  }
+}, { tags: ['gui', 'web', 'file-picker'], gui_overrides: ['browser-file-input-fallback', 'file-input-sources'], timeout_ms: 50000 });
+
+tests.add('Resetting the Web sandbox discards a late selection from the retired worker', async function(assert, fixtures) {
+  const { main } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const picker = (...args) => filePickerHostCommand(main, fixtures['file-picker'], ...args);
+  const { open: [file] } = await picker('paths');
+  await picker('prepare', 'open', 'defer');
+  await picker('hold-io', 'open');
+  try {
+    await command.runCommand(main, 'var gui_retired_picker = chooseFile();', 'gui-picker-reset-started');
+    await assert.waitFor(async () => (await picker('requests')).some(request => request.kind === 'open'),
+      'the old worker opens the real picker');
+    const epoch = await main.evaluate(() => jslab_web.debug_inspection_epoch);
+    await command.submitCommand(main, 'resetSandbox();');
+    await main.waitFor(epoch => jslab_web.debug_inspection_epoch > epoch &&
+      jslab_web.worker_debugger?.state === 'idle' && !jslab_web.runtime._sandbox_reset && !win_main.evaluating,
+    'the replacement sandbox is ready in the Command Window', 15000, epoch);
+    await picker('release', 'open');
+    await command.runWorkspaceTest({
+      name: 'the replacement workspace has neither the retired variable nor its file',
+      fun: function(assert, file) {
+        assert.equal(typeof gui_retired_picker, 'undefined');
+        assert.equal(existFile(file), false);
+      }
+    }, assert, file);
+    assert.equal((await picker('io-state')).waiting, false);
+
+    await picker('release-io');
+    await picker('prepare', 'open', 'select');
+    await command.runWorkspaceTest({
+      name: 'the replacement sandbox can select and read a file',
+      fun: async function(assert, file) {
+        await chooseFile();
+        assert.equal(readFile(file, 'utf8'), 'first file');
+      }
+    }, assert, file);
+  } finally {
+    await picker('release', 'open');
+    await picker('release-io');
+    await command.runCommand(main, 'if(existFile(' + JSON.stringify(file) + ')) deleteFile(' + JSON.stringify(file) + ');',
+      'gui-picker-reset-cleaned');
+  }
+}, { tags: ['gui', 'web', 'file-picker'], gui_overrides: ['file-picker'], timeout_ms: 45000 });
+
+tests.add('Web Command Window updates worker files after host writes and retires rejected writes', async function(assert, fixtures) {
+  const { main } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const files = fixtures['web-workspace-file-observation'];
+  const binary = '/workspace/gui-worker-cache-observed.bin';
+  const denied = '/workspace/gui-worker-cache-denied.txt';
+  const checkContents = expected => command.runWorkspaceTest({
+    name: 'the active worker reads the host file',
+    fun: function(assert, file, expected) { assert.deepEqual(Array.from(readFile(file)), expected); }
+  }, assert, binary, expected);
+
+  try {
+    await files.watch(binary);
+    await files.publishBytes(binary, [1, 2, 3]);
+    await checkContents([1, 2, 3]);
+    assert.equal(await files.copies(), 1);
+    await checkContents([1, 2, 3]);
+    assert.equal(await files.copies(), 1);
+
+    await files.publishBytes(binary, [7]);
+    await checkContents([7]);
+    assert.equal(await files.copies(), 2);
+    await checkContents([7]);
+    assert.equal(await files.copies(), 2);
+
+    const revision = await files.revision();
+    for(const [index, [kind, content]] of [['text', '"stale"'], ['binary', 'Uint8Array.of(49)']].entries()) {
+      const message = 'JSLAB test workspace ' + kind + ' write was rejected';
+      await files.denyWrite(denied, message);
+      await command.submitCommand(main, 'writeFile(' + JSON.stringify(denied) + ', ' + content + ');');
+      await main.waitFor(message => !win_main.evaluating && [...document.querySelectorAll('#command-window-messages .error')]
+        .some(row => row.textContent.includes(message)), 'the command reports the rejected host write', 20000, message);
+      assert.equal(await files.revision(), revision);
+      await command.runWorkspaceTest({
+        name: 'the next workspace command sees no rejected file',
+        fun: function(assert, file) { assert.equal(existFile(file), false); }
+      }, assert, denied);
+      assert.equal(await main.evaluate(file => jslab_web.fs.existsFileSync(file), denied), false);
+      assert.equal(await files.copies(), 3 + index);
+    }
+  } finally {
+    const paths = JSON.stringify([binary, denied]);
+    await command.runCommand(main, 'for(const file of ' + paths + ') if(existFile(file)) deleteFile(file);', 'gui-worker-cache-cleaned');
+  }
+}, { tags: ['gui', 'workspace-file-cache'], gui_overrides: ['web-workspace-file-observation'],
+  expected_command_errors: [/^Error: JSLAB test workspace text write was rejected(?:\n|$)/,
+    /^Error: JSLAB test workspace binary write was rejected(?:\n|$)/], timeout_ms: 50000 });
+
+tests.add('browser worker sees copied workspace files during the same command', function(assert, directory) {
+  const file = name => pathJoin(directory, name);
+  const source = file('source.bin');
+  const existing = file('existing.js');
+  const created = file('new.js');
+  const fresh = file('fresh.txt');
+  assert.equal(writeFile(source, new TextEncoder().encode('module.exports = 42;')), true);
+  assert.equal(writeFile(existing, 'module.exports = 7;'), true);
+  assert.equal(require(existing), 7);
+  assert.equal(copyFile(file('SOURCE.bin'), created), true);
+  assert.equal(copyFile(source, existing), true);
+  assert.equal(existFile(created), true);
+  assert.equal(require(created), 42);
+  assert.equal(require(existing), 42);
+  assert.equal(copyFile(file('missing.bin'), file('missing.js')), false);
+  assert.equal(existFile(file('missing.js')), false);
+  assert.equal(writeFile(file('created.txt'), 'fresh'), true);
+  assert.equal(copyFile(file('created.txt'), fresh), true);
+  assert.equal(readFile(fresh, 'utf8'), 'fresh');
+  return fresh;
+}, { tags: ['command-window', 'web', 'workspace-file-cache'], workspace_directory: {
+  async verify(assert, file) {
+    assert.equal(await gui_test_app.main.evaluate(file => jslab_web.fs.readTextFileSync(file), file), 'fresh');
+  }
+} });
+
+tests.add('browser worker drops deleted workspace files during the same command', async function(assert, fixtures) {
+  const files = fixtures['web-workspace-file-observation'];
+  await files.watchRemoval('exact.js');
+  await PRDC_JSLAB_GUI_TESTER.withWorkspaceDirectory({
+    name: 'remove a cached module and a directory from an active Web workspace',
+    workspace_directory: {
+      async verify(assert, exact) {
+        assert.deepEqual(await files.removals(), [{ result: { path: exact, recursive: false }, scans: 0 }]);
+      }
+    },
+    workspace_fixture: fixtures['workspace-observation'],
+    fun: function(assert, observe, directory) {
+      const folder = pathJoin(directory, 'WorkerRemovalFixture');
+      const nested = pathJoin(folder, 'nested');
+      const one = pathJoin(folder, 'one.js');
+      const exact = pathJoin(folder, 'exact.js');
+      const two = pathJoin(folder, 'two.js');
+      const three = pathJoin(nested, 'three.js');
+      const sibling = pathJoin(directory, 'WorkerRemovalFixture-keep.js');
+      assert.equal(mkdir(nested), true);
+      for(const [file, value] of [[one, 1], [two, 2], [three, 3], [sibling, 4], [exact, 5]]) {
+        assert.equal(writeFile(file, 'module.exports = ' + value + ';'), true);
+      }
+      assert.equal(require(one), 1);
+
+      let scans = 0;
+      observe(jsl.inter.execution.module_cache.files, 'keys', proceed => {
+        scans++;
+        return proceed();
+      });
+      assert.equal(deleteFile(pathJoin(folder, 'ONE.js')), true);
+      assert.equal(scans, 0);
+      assert.equal(existFile(one), false);
+      assert.equal(deleteFile(exact), true);
+      assert.equal(existFile(exact), false);
+      assert.equal(existFile(two), true);
+      assert.equal(deleteDir(pathJoin(directory, 'workerremovalfixture')), true);
+      assert.equal(existFile(two), false);
+      assert.equal(existFile(three), false);
+      assert.equal(require(sibling), 4);
+      return exact;
+    }
+  }, assert);
+}, { tags: ['gui', 'web', 'workspace-file-cache'], gui_overrides: ['workspace-observation', 'web-workspace-file-observation'] });
+
 exports.MODULE_TESTS = tests;

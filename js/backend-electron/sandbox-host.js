@@ -15,6 +15,86 @@ const fs = require('fs');
 const { BrowserWindow, MenuItem } = require('electron');
 const { PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER } = require('./chromium-debugger');
 
+const windows_bluetooth_scan = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+$metadata = Join-Path $env:windir 'System32\WinMetadata'
+$parameters = New-Object System.CodeDom.Compiler.CompilerParameters
+$parameters.CompilerOptions = (@('Windows.Devices.winmd', 'Windows.Foundation.winmd', 'Windows.Storage.winmd') | ForEach-Object {
+  '/reference:"' + (Join-Path $metadata $_) + '"'
+}) -join ' '
+$framework = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
+foreach($assembly in @('System.dll', 'System.Core.dll', 'System.Runtime.dll', 'System.Runtime.WindowsRuntime.dll',
+    'System.Runtime.InteropServices.WindowsRuntime.dll')) {
+  $parameters.ReferencedAssemblies.Add((Join-Path $framework $assembly)) | Out-Null
+}
+$source = @'
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using Windows.Devices.Bluetooth.Advertisement;
+using Windows.Foundation;
+using Windows.Storage.Streams;
+
+public static class JSLABBluetoothAdvertisements {
+  public class Section {
+    public byte Type { get; set; }
+    public byte[] Data { get; set; }
+  }
+  public class Advertisement {
+    public string Address { get; set; }
+    public short RSSI { get; set; }
+    public string LocalName { get; set; }
+    public string[] ServiceUUIDs { get; set; }
+    public Section[] Sections { get; set; }
+  }
+  public static Advertisement[] Scan(int milliseconds) {
+    var devices = new Dictionary<ulong, Advertisement>();
+    var watcher = new BluetoothLEAdvertisementWatcher();
+    watcher.ScanningMode = BluetoothLEScanningMode.Active;
+    TypedEventHandler<BluetoothLEAdvertisementWatcher, BluetoothLEAdvertisementReceivedEventArgs> received = (sender, packet) => {
+      if(packet.BluetoothAddress == 0 || packet.RawSignalStrengthInDBm == -127) return;
+      lock(devices) {
+        Advertisement row;
+        if(!devices.TryGetValue(packet.BluetoothAddress, out row)) {
+          if(devices.Count >= 1024) return;
+          row = new Advertisement { Address = packet.BluetoothAddress.ToString("X12"), LocalName = "",
+            ServiceUUIDs = new string[0], Sections = new Section[0] };
+          devices.Add(packet.BluetoothAddress, row);
+        }
+        row.RSSI = packet.RawSignalStrengthInDBm;
+        var advertisement = packet.Advertisement;
+        if(!String.IsNullOrEmpty(advertisement.LocalName)) row.LocalName = advertisement.LocalName;
+        row.ServiceUUIDs = row.ServiceUUIDs.Union(advertisement.ServiceUuids.Select(uuid => uuid.ToString())).ToArray();
+        var sections = new List<Section>();
+        foreach(var item in advertisement.DataSections) {
+          using(var reader = DataReader.FromBuffer(item.Data)) {
+            var bytes = new byte[reader.UnconsumedBufferLength];
+            reader.ReadBytes(bytes);
+            sections.Add(new Section { Type = item.DataType, Data = bytes });
+          }
+        }
+        var replaced_types = new HashSet<byte>(sections.Select(section => section.Type));
+        row.Sections = row.Sections.Where(section => !replaced_types.Contains(section.Type)).Concat(sections).ToArray();
+      }
+    };
+    watcher.Received += received;
+    try {
+      watcher.Start();
+      // WinRT can still report Created when Start returns.
+      Thread.Sleep(milliseconds);
+    } finally {
+      watcher.Stop();
+      watcher.Received -= received;
+    }
+    lock(devices) return devices.Values.ToArray();
+  }
+}
+'@
+Add-Type -TypeDefinition $source -CompilerParameters $parameters
+`;
+
 /**
  * Implements runtime services for the application host.
  */
@@ -33,6 +113,157 @@ class PRDC_JSLAB_ELECTRON_SANDBOX_HOST {
     this.jobs = new Map();
     this.owners = new WeakSet();
     this._renderer_releases = new WeakMap();
+    this._bluetooth_requests = new WeakMap();
+  }
+
+  /**
+   * Runs the workspace's Bluetooth chooser for bounded discovery or an explicit device selection.
+   * @param {Electron.WebContents} owner Workspace web contents.
+   * @param {Object} request Device selector, timeout and Web Bluetooth request options.
+   * @returns {Promise<Object>} Device list or connection selection status.
+   */
+  async requestBluetooth(owner, request) {
+    const { identifier, timeout, options, key } = request ?? {};
+    if(this._bluetooth_requests.has(owner)) throw new Error('A Bluetooth request is already active.');
+    if(!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 60000 ||
+        !/^__JSLAB_BLE_[0-9a-f-]{36}$/.test(key) || !options || typeof options !== 'object' ||
+        (identifier !== undefined && (typeof identifier !== 'string' || !identifier.length))) {
+      throw new TypeError('Invalid Bluetooth request.');
+    }
+    const devices = new Map();
+    let callback, timer, resolve_stop, settled = false, selected = false;
+    const stopped = new Promise(resolve => { resolve_stop = resolve; });
+    const scanning = identifier === undefined;
+    const scan = new AbortController();
+    const native_scan = scanning && process.platform === 'win32' ? this._scanWindowsBluetooth(timeout, scan.signal).catch(() => []) : [];
+    const cancel_request = () => {
+      scan.abort();
+      cancel();
+    };
+    const address = this._bluetoothAddress(identifier);
+    const choose = id => {
+      const select = callback;
+      callback = undefined;
+      if(!owner.isDestroyed()) select?.(id);
+    };
+    const cancel = () => {
+      if(settled) return;
+      settled = true;
+      resolve_stop(scanning ? { devices: [...devices.values()] } : { error: 'Bluetooth selection ended before a device was chosen.' });
+      choose('');
+    };
+    const select = (event, list, finish) => {
+      event.preventDefault();
+      callback = finish;
+      for(const { deviceId, deviceName } of list) {
+        if(!deviceId) continue;
+        const device = { Id: deviceId, Name: deviceName || devices.get(deviceId)?.Name || '' };
+        const address = this._bluetoothAddress(deviceId);
+        if(address) device.Address = address;
+        devices.set(deviceId, device);
+      }
+      const match = devices.get(identifier) ?? (address && [...devices.values()].find(device => device.Address === address));
+      if(!selected && match && callback) {
+        selected = true;
+        clearTimeout(timer);
+        choose(match.Id);
+        timer = setTimeout(cancel, timeout);
+      }
+    };
+    this._bluetooth_requests.set(owner, { key, cancel: cancel_request });
+    owner.on('select-bluetooth-device', select);
+    owner.once('destroyed', cancel_request);
+    timer = setTimeout(() => {
+      const matching_names = [...devices.values()].filter(device => device.Name === identifier);
+      if(!scanning && matching_names.length === 1 && callback) {
+        selected = true;
+        choose(matching_names[0].Id);
+        timer = setTimeout(cancel, timeout);
+      } else {
+        cancel();
+      }
+    }, timeout);
+    try {
+      const source = `(async () => {
+        try {
+          const key = ${JSON.stringify(key)};
+          const request = globalThis[key];
+          if(!request) return { error: 'Bluetooth request ended.' };
+          const device = await request.select(${JSON.stringify(options)});
+          if(globalThis[key] !== request) return { error: 'Bluetooth request ended.' };
+          request.device = device;
+          return { selected: true };
+        } catch(error) {
+          return { error: error.message, name: error.name };
+        }
+      })()`;
+      const result = await Promise.race([owner.executeJavaScript(source, true), stopped]);
+      if(scanning && (result.devices || result.name === 'NotFoundError')) {
+        owner.removeListener('select-bluetooth-device', select);
+        const advertisements = new Map((await native_scan).map(item => [this._bluetoothAddress(item.Address), item]));
+        return { devices: [...devices.values()].map(device => {
+          const advert = device.Address && advertisements.get(device.Address);
+          if(!advert) return device;
+          const { LocalName, ServiceUUIDs, Sections, RSSI } = advert;
+          return { ...device, RSSI, Advertisement: { LocalName, ServiceUUIDs, Sections } };
+        }) };
+      }
+      return result;
+    } finally {
+      settled = true;
+      scan.abort();
+      clearTimeout(timer);
+      this._bluetooth_requests.delete(owner);
+      owner.removeListener('select-bluetooth-device', select);
+      owner.removeListener('destroyed', cancel_request);
+    }
+  }
+
+  /**
+   * Normalizes a physical address while keeping other Chromium device identifiers opaque.
+   * @param {string} identifier Chromium device identifier or physical address.
+   * @returns {string|undefined} Normalized address when the identifier contains one.
+   */
+  _bluetoothAddress(identifier) {
+    if(typeof identifier !== 'string' || !/^(?:[0-9a-f]{12}|(?:[0-9a-f]{2}:){5}[0-9a-f]{2}|(?:[0-9a-f]{2}-){5}[0-9a-f]{2})$/i.test(identifier)) {
+      return undefined;
+    }
+    return identifier.replace(/[:-]/g, '').toUpperCase().match(/../g).join(':');
+  }
+
+  /**
+   * Collects Windows WinRT advertisements for the Chromium discovery interval.
+   * @param {number} timeout Discovery interval in milliseconds.
+   * @param {AbortSignal} signal Cancellation signal for discovery.
+   * @returns {Promise<Object[]>} Advertisements observed during the interval.
+   */
+  _scanWindowsBluetooth(timeout, signal) {
+    const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const command = windows_bluetooth_scan + `ConvertTo-Json -InputObject @([JSLABBluetoothAdvertisements]::Scan(${timeout})) -Depth 6 -Compress`;
+    const encoded = Buffer.from(command, 'utf16le').toString('base64');
+    return new Promise((resolve, reject) => {
+      cp.execFile(executable, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+        signal, timeout: timeout + 5000, windowsHide: true, maxBuffer: 8 * 1024 * 1024
+      }, (error, stdout) => {
+        if(error) return reject(error);
+        try {
+          resolve(JSON.parse(stdout));
+        } catch(failure) {
+          reject(failure);
+        }
+      });
+    });
+  }
+
+  /**
+   * Cancels a Bluetooth request owned by the requesting workspace.
+   * @param {Electron.WebContents} owner Workspace web contents.
+   * @param {string} key Request identifier.
+   * @returns {void} No result is returned.
+   */
+  cancelBluetooth(owner, key) {
+    const request = this._bluetooth_requests.get(owner);
+    if(request?.key === key) request.cancel();
   }
 
   /**
@@ -59,15 +290,14 @@ class PRDC_JSLAB_ELECTRON_SANDBOX_HOST {
     });
     const sandbox_owner_id = sandbox.webContents.id;
     const isCurrent = () => this.application.win_sandbox === sandbox && !sandbox.isDestroyed();
+    // The Main window and Editor keep their debugger views when the sandbox is replaced.
+    const previous_debugger = this.application.debugger;
+    const revision = previous_debugger ? previous_debugger.revision + 1 : 0;
     const sandbox_debugger = this.application.debugger = new PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER(sandbox.webContents, {
       state: state => {
         if(!isCurrent()) return;
-        if(this.application.win_main && !this.application.win_main.isDestroyed()) {
-          this.application.win_main.send('MainWindow', 'debugger-state', state);
-        }
-        if(this.application.win_editor && !this.application.win_editor.isDestroyed()) {
-          this.application.win_editor.send('EditorWindow', 'debugger-state', state);
-        }
+        this.application._liveContents(this.application.win_main)?.send('MainWindow', 'debugger-state', state);
+        this.application._liveContents(this.application.win_editor)?.send('EditorWindow', 'debugger-state', state);
       },
       settings: settings => this.application.store.set('debugger-settings', settings),
       interrupted: (_id, result) => {
@@ -94,7 +324,8 @@ class PRDC_JSLAB_ELECTRON_SANDBOX_HOST {
         }
         console.error('[debugger] ' + error.message);
       }
-    });
+    }, revision);
+    this.application.debugger_view_state = { ...sandbox_debugger.status(), frame_index: 0 };
     const saved_debugger = this.application.store.get('debugger-settings', {});
     sandbox_debugger.ready.then(async () => {
       for(const point of saved_debugger.breakpoints || []) {
@@ -126,7 +357,9 @@ class PRDC_JSLAB_ELECTRON_SANDBOX_HOST {
         }
       });
       this.application.win_sandbox.webContents.on('did-start-loading', function() {
-        if(isCurrent()) obj.application.automation.reset();
+        if(!isCurrent()) return;
+        if(sandbox_debugger.execution_id !== null) sandbox_debugger.finish(sandbox_debugger.execution_id);
+        obj.application.automation.reset();
       });
       this.application.win_sandbox.webContents.on('destroyed', function() {
         if(obj.application.win_sandbox === sandbox) obj.application.automation.reset();
@@ -317,11 +550,10 @@ class PRDC_JSLAB_ELECTRON_SANDBOX_HOST {
         const contents = obj.application._liveContents(sandbox);
         if(contents) startup.push(contents.executeJavaScript('openDocumentation("about");'));
       }
-      if(obj.application.sandbox_reload_active) {
-        const contents = obj.application._liveContents(obj.application.win_main);
-        if(contents) startup.push(contents.executeJavaScript('win_main.onSandboxReset();'));
-        obj.application.sandbox_reload_active = false;
-      }
+      const main = obj.application._liveContents(obj.application.win_main);
+      if(main) startup.push(main.executeJavaScript(obj.application.sandbox_reload_active ?
+        'globalThis.win_main?.onSandboxReset();' : 'globalThis.win_main?._syncSandboxSettings();'));
+      obj.application.sandbox_reload_active = false;
       try {
         await Promise.all(startup);
       } catch(error) {
@@ -534,8 +766,20 @@ class PRDC_JSLAB_ELECTRON_SANDBOX_HOST {
     for(const win of Object.values(this.application.sandbox_sub_wins || {})) {
       const contents = this.application._liveContents(win);
       if(!contents || win.forClose || !contents.getURL().endsWith('/presentation-editor.html')) continue;
-      const approved = await this.application._waitForWindowConfirmation(win,
-        owner => owner.executeJavaScript('presentation_editor.confirmReload()', true));
+      const approved = await this.application._waitForWindowConfirmation(win, async owner => {
+        // Send save failures as values so Electron can settle the renderer request.
+        const result = await owner.executeJavaScript(`
+          (async () => {
+            try {
+              return { approved: await presentation_editor.confirmReload() };
+            } catch(error) {
+              return { error: String(error?.message ?? error) };
+            }
+          })()
+        `, true);
+        if(Object.hasOwn(result, 'error')) throw Error(result.error);
+        return result.approved;
+      });
       if(!approved) return false;
     }
     return true;

@@ -22,6 +22,7 @@ class PRDC_JSLAB_WEB_SANDBOX_HOST {
    */
   constructor(application) {
     this.application = application;
+    this.latex_lifetime = new AbortController();
     this._debugger_commands = new PRDC_JSLAB_DEBUGGER_DISPATCHER({
       getDebugger: () => application.worker_debugger.selectedClient(),
       getRootDebugger: () => application.worker_debugger,
@@ -33,7 +34,7 @@ class PRDC_JSLAB_WEB_SANDBOX_HOST {
         return this._workerDebugState();
       },
       reset: async () => {
-        await this._resetSandbox();
+        await this._resetSandbox(true);
         return this._workerDebugState();
       }
     });
@@ -52,18 +53,20 @@ class PRDC_JSLAB_WEB_SANDBOX_HOST {
 
   /**
    * Replaces the sandbox worker and its children while preserving the application.
-   * @param {boolean} [requested=false] Whether the sandbox requested the reset.
+   * @param {boolean} [requested=false] Whether an explicit request should retire the active evaluation without a reset error.
    * @returns {Promise<void>}
    */
   _resetSandbox(requested = false) {
     this._sandbox_reset ??= Promise.resolve().then(async () => {
       const app = this.application;
+      this.latex_lifetime.abort();
+      this.latex_lifetime = new AbortController();
       app.ui_sandbox_api?.stopAnimations();
-      app.main.debugger.global_workspace = null;
       app.worker_debugger?.dispose(requested);
       app.windows.closeSandboxWindows();
-      app._renderWorkspaceVariables([]);
-      await this._startWorkerDebugger();
+      if(this._canUseWorker()) await this._startWorkerDebugger();
+      else await this._startSandbox();
+      app.main.onSandboxReset();
     }).finally(() => {
       this._sandbox_reset = undefined;
     });
@@ -101,6 +104,7 @@ class PRDC_JSLAB_WEB_SANDBOX_HOST {
       this.application.sandbox_frame.remove();
       this.application.sandbox_frame = null;
       this.application.sandbox_api = null;
+      this.application.ui_sandbox_api = null;
     }
     this.application.sandbox_frame_url = null;
 
@@ -159,7 +163,7 @@ class PRDC_JSLAB_WEB_SANDBOX_HOST {
     }
 
     this.application.ui_sandbox_api = this.application.sandbox_api;
-    if(globalThis.crossOriginIsolated && typeof SharedArrayBuffer === 'function') {
+    if(this._canUseWorker()) {
       await this._startWorkerDebugger();
       const shell = this;
       this.application.sandbox_api = {
@@ -189,10 +193,8 @@ class PRDC_JSLAB_WEB_SANDBOX_HOST {
           if(worker.state !== 'idle') return { success: false };
           return worker.operation('console-preview', { expression });
         },
-        isConsoleExpressionComplete: async code => {
-          await shell._startWorkerDebugger();
-          return shell.application.worker_debugger.operation('console-expression-complete', { code });
-        },
+        // Parse input in the UI sandbox so a paused worker can still accept expressions.
+        isConsoleExpressionComplete: code => shell.application.ui_sandbox_api.isConsoleExpressionComplete(code),
         clearWorkspace: async () => {
           await shell._startWorkerDebugger();
           return shell.application.worker_debugger.operation('clear');
@@ -207,6 +209,11 @@ class PRDC_JSLAB_WEB_SANDBOX_HOST {
     var handshake = this.application.sandbox_api.handshake();
     this.application._setStatus('ready', '', 87);
     this.application._renderWorkspaceVariables(handshake.workspace || []);
+  }
+
+  /** Reports whether the current host can use the shared-memory debugger worker. */
+  _canUseWorker() {
+    return globalThis.crossOriginIsolated && typeof SharedArrayBuffer === 'function';
   }
 
   /**
@@ -325,6 +332,21 @@ class PRDC_JSLAB_WEB_SANDBOX_HOST {
         if(operation.kind === 'write-bytes') {
           return this.application.bridge.writeWorkspaceBytesSync(operation.path, operation.bytes);
         }
+        if(operation.kind === 'read-file-snapshot') {
+          return this.application.bridge.readWorkspaceFileSnapshot(operation.path);
+        }
+        if(operation.kind === 'open-file-blob') {
+          return this.application.bridge.openWorkspaceFileBlob(operation.path);
+        }
+        if(operation.kind === 'patch-file-ranges') {
+          return this.application.bridge.patchWorkspaceFile(operation.path, operation.change);
+        }
+        if(operation.kind === 'read-file-range') {
+          return this.application.bridge.readWorkspaceFileRange(operation.path, operation.offset, operation.count);
+        }
+        if(operation.kind === 'replace-file-snapshot') {
+          return this.application.bridge.replaceWorkspaceFileSnapshot(operation.path, operation.bytes, operation.expected);
+        }
         if(operation.kind === 'write-text') {
           return this.application.bridge.writeWorkspaceTextSync(operation.path, operation.text);
         }
@@ -415,8 +437,11 @@ class PRDC_JSLAB_WEB_SANDBOX_HOST {
     if(!this.application.worker_debugger) {
       await this._startWorkerDebugger();
     }
-    if(method === 'update_debug_script' && args.code == null) {
-      args = { ...args, code: this.application.fs.readTextFileSync(args.path) };
+    if(method === 'update_debug_script') {
+      if(args.code == null) args = { ...args, code: this.application.fs.readTextFileSync(args.path) };
+      const result = await this._debugger_commands.dispatch(method, args);
+      if(result?.success === false) throw Error(result.error);
+      return result;
     }
     return this._debugger_commands.dispatch(method, args);
   }
@@ -441,7 +466,7 @@ class PRDC_JSLAB_WEB_SANDBOX_HOST {
    */
   _updateWorkerEditor(frame) {
     const state = this._workerDebugState();
-    this.application.main.evaluating = state.state == 'running';
+    this.application.main.evaluating = state.state === 'running' || state.state === 'stopping';
     this.application.main.debugger.frame_index = state.frame_index || 0;
     this.application.main.debugger.update(state);
     this._publishWorkerEditor(frame);
@@ -516,20 +541,27 @@ class PRDC_JSLAB_WEB_SANDBOX_HOST {
   async _executeCode(code, options = {}) {
     const app = this.application;
     app.main.evaluating = true;
+    app.main.command_window.invalidateConsolePreviews?.();
     app._setStatus('busy', '', 88);
     let client;
     try {
+      if(!this._canUseWorker()) {
+        await this._sandbox_reset;
+        return await app.ui_sandbox_api.evaluateResult(code, options);
+      }
       client = await this._startWorkerDebugger();
       const result = await client.evaluate(String(code), this._workerEvaluationOptions(options));
       if(app.worker_debugger !== client) return result;
-      if(!result.success && !result.interrupted) {
+      // The sandbox publishes formatted evaluation errors through its runtime log.
+      if(!result.success && !result.interrupted && !result.error_details) {
         app.main.command_window.error(result.error);
       }
       return result;
     } finally {
       if(!client || app.worker_debugger === client) {
         app.main.evaluating = false;
-        if(this._activeWorkerDebugger()?.state === 'idle') {
+        app.main.command_window.scheduleConsolePreview?.();
+        if(!client || this._activeWorkerDebugger()?.state === 'idle') {
           app._setStatus('ready', '', 87);
         }
       }

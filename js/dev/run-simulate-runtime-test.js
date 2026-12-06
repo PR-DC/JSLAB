@@ -155,7 +155,7 @@ class PRDC_JSLAB_SIMULATE_RUNTIME_TEST {
       "$owned = @(Get-CimInstance Win32_Process -Filter \"Name = 'electron.exe'\" | " +
       'Where-Object { $_.CommandLine -and $_.CommandLine.Contains($profile) }); ' +
       'if($owned.Count -eq 0) { exit 0 }; ' +
-      'foreach($ownedProcess in $owned) { & taskkill /PID $ownedProcess.ProcessId /T /F 2>$null | Out-Null }; ' +
+      'foreach($ownedProcess in $owned) { Stop-Process -Id $ownedProcess.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
       'Start-Sleep -Milliseconds 100 }; exit 1';
     await new Promise(function(resolve, reject) {
       cp.execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
@@ -221,7 +221,7 @@ class PRDC_JSLAB_SIMULATE_RUNTIME_TEST_HOST {
 
     app.whenReady().then(async function() {
       obj._win = new BrowserWindow({
-        show: false,
+        show: true,
         webPreferences: { nodeIntegration: true, contextIsolation: false }
       });
       ipcMain.once('JSLAB_SIMULATE_RUNTIME_TEST', function(_event, response) {

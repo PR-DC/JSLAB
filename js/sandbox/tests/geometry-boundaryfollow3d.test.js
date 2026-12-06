@@ -5,56 +5,30 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for geometry boundaryfollow3d test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_GEOMETRY_BOUNDARYFOLLOW3D_TEST_HELPER {
-
-  /**
-   * Creates language harness.
-   * @returns {Object}
-   */
-  static createLanguageHarness() {
-    return {
-      inter: {
-        lang: {
-          string: function(id) {
-            return 'LANG_' + id;
-          }
-        }
-      }
-    };
-  }
-}
-
-
-const { PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_3D } = require('../geometry-boundaryfollow3d');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 var tests = new PRDC_JSLAB_TESTS();
 
 
 tests.add('constructor validates bbox and normalizes 3D bounds', function(assert) {
-  var jsl = PRDC_JSLAB_SANDBOX_TESTS_GEOMETRY_BOUNDARYFOLLOW3D_TEST_HELPER.createLanguageHarness();
-
   assert.throws(function() {
-    return new PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_3D(jsl, function() {
+    return boundaryFollow3D(function() {
       return true;
     }, null);
   }, function(err) {
-    return String(err.message).includes('LANG_274');
+    return err.message === jsl.inter.lang.string(274);
   });
 
   assert.throws(function() {
-    return new PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_3D(jsl, function() {
+    return boundaryFollow3D(function() {
       return true;
     }, {
       bbox: { xmin: 0, xmax: 1, ymin: 0, ymax: 1, zmin: 0, zmax: Infinity }
     });
   }, function(err) {
-    return String(err.message).includes('LANG_275');
+    return err.message === jsl.inter.lang.string(275);
   });
 
-  var follower = new PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_3D(jsl, function() {
+  var follower = boundaryFollow3D(function() {
     return true;
   }, {
     bbox: { xmin: 2, xmax: -2, ymin: 4, ymax: -4, zmin: 6, zmax: -6 }
@@ -64,12 +38,11 @@ tests.add('constructor validates bbox and normalizes 3D bounds', function(assert
     ymin: -4, ymax: 4,
     zmin: -6, zmax: 6
   });
-}, { tags: ['unit', 'geometry-boundaryfollow3d'] });
+}, { tags: ['command-window', 'geometry-boundaryfollow3d'] });
 
 tests.add('feasible cache avoids duplicate evaluations and honors maxEval', function(assert) {
   var calls = 0;
-  var follower = new PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_3D(
-    PRDC_JSLAB_SANDBOX_TESTS_GEOMETRY_BOUNDARYFOLLOW3D_TEST_HELPER.createLanguageHarness(),
+  var follower = boundaryFollow3D(
     function(x, y, z) {
       calls += 1;
       return x + y + z > 0;
@@ -91,8 +64,7 @@ tests.add('feasible cache avoids duplicate evaluations and honors maxEval', func
   assert.equal(calls, 1);
   assert.equal(follower.N[0].length, 2);
 
-  var limited = new PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_3D(
-    PRDC_JSLAB_SANDBOX_TESTS_GEOMETRY_BOUNDARYFOLLOW3D_TEST_HELPER.createLanguageHarness(),
+  var limited = boundaryFollow3D(
     function() {
       return true;
     },
@@ -105,8 +77,8 @@ tests.add('feasible cache avoids duplicate evaluations and honors maxEval', func
   assert.throws(function() {
     limited._feasibleXYZ(0, 0, 0);
   }, function(err) {
-    return String(err.message).includes('LANG_276');
+    return err.message === jsl.inter.lang.string(276).replace('{max}', 0);
   });
-}, { tags: ['unit', 'geometry-boundaryfollow3d'] });
+}, { tags: ['command-window', 'geometry-boundaryfollow3d'] });
 
 exports.MODULE_TESTS = tests;

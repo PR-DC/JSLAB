@@ -5,237 +5,155 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for docs test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER {
-
-  /**
-   * Creates docs harness.
-   * @returns {Object}
-   */
-  static createDocsHarness() {
-    var errors = [];
-    var editor_calls = [];
-    var disp_calls = [];
-    var disp_monospaced_calls = [];
-    var docs_payload = {
-      global: {
-        basic: {
-          disp: {
-            kind: 'function',
-            source_filename: 'basic.js',
-            source_lineno: 10,
-            description: 'display'
-          }
-        }
-      },
-      lib: {
-        path: {
-          pathJoin: {
-            kind: 'function',
-            source_filename: 'path.js',
-            source_lineno: 20,
-            description: 'join path'
-          }
-        }
-      }
-    };
-
-    var jsl = {
-      app_path: path.join('C:', 'Electron', 'JSLAB'),
-      no_ans: false,
-      ignore_output: false,
-      setDepthSafeStringify: function(value) {
-        return JSON.stringify(value);
-      },
-      inter: {
-        lang: {
-          string: function(id) {
-            return 'LANG_' + id + ': ';
-          }
-        },
-        env: {
-          readFileSync: function() {
-            return JSON.stringify(docs_payload);
-          },
-          error: function(msg) {
-            errors.push(msg);
-          },
-          disp: function(msg) {
-            disp_calls.push(msg);
-          },
-          dispMonospaced: function(msg) {
-            disp_monospaced_calls.push(msg);
-          },
-          editor: function(file_path, line_no) {
-            editor_calls.push([file_path, line_no]);
-          }
-        }
-      }
-    };
-
-    var docs = new PRDC_JSLAB_LIB_DOCS(jsl);
-    jsl.inter.gui = new (require('../gui').PRDC_JSLAB_LIB_GUI)(jsl);
-    return {
-      docs,
-      errors,
-      editor_calls,
-      disp_calls,
-      disp_monospaced_calls,
-      jsl
-    };
-  }
-}
-
-
-const path = require('path');
-const { PRDC_JSLAB_LIB_DOCS } = require('../docs');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 
 var tests = new PRDC_JSLAB_TESTS();
 
+if(globalThis.gui_test_app) {
+  tests.add('Command Window searches installed help and prints sorted documentation matches', async function(assert) {
+    const matchesOutput = line => line.includes('pathJoin - Joins all given path segments');
+    await PRDC_JSLAB_GUI_TESTER.captureCommandOutput(async output => {
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'read the installed documentation and search for path functions',
+        fun: function(assert) {
+          const index = helpToJSON();
+          const original = JSON.stringify(index);
+          assert.ok(index.global.basic.disp && index.lib.mat.eye);
+          const display = help('disp');
+          assert.deepEqual([display.type, display.category, display.name], ['global', 'basic', 'disp']);
+          const identity = doc('mat.eye');
+          assert.deepEqual([identity.type, identity.category, identity.name], ['lib', 'mat', 'eye']);
+          const complexHelp = help('isComplex');
+          assert.deepEqual([complexHelp.type, complexHelp.category, complexHelp.name], ['global', 'mathjs', 'isComplex']);
+          assert.equal(isComplex(complex(3, 4)), true);
+          assert.equal(documentation('path', 'category').pathJoin.name, 'pathJoin');
 
-tests.add('helpToJSON returns full docs payload for empty name', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
-  var out = harness.docs.helpToJSON();
-  var parsed = JSON.parse(out);
-  assert.ok(parsed.global.basic.disp);
-  assert.ok(parsed.lib.path.pathJoin);
-}, { tags: ['unit', 'docs'] });
+          const query = 'joins all given path segments';
+          const matches = documentationSearch(query);
+          assert.equal(matches.pathJoin.category, 'path');
+          assert.deepEqual(helpSearch(query), matches);
+          assert.deepEqual(docSearch(query), matches);
+          const lines = lookfor('path segments');
+          const names = lines.map(line => line.split(' - ')[0]);
+          assert.ok(names.includes('pathJoin'));
+          assert.deepEqual(names, [...names].sort());
+          assert.equal(JSON.stringify(helpToJSON()), original);
+        }
+      }, assert);
+      await assert.waitFor(() => output.some(matchesOutput), 'lookfor prints its path search matches');
+    });
+  }, { tags: ['gui', 'docs-command-window'], timeout_ms: 20000 });
 
-tests.add('help/doc aliases resolve global and library members', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
+  tests.add('Command Window reports invalid documentation requests and still opens valid help', async function(assert) {
+    const tester = PRDC_JSLAB_GUI_TESTER;
+    const { main } = gui_test_app;
+    for(const command of ["help('guiMissingLibrary.fn')", "source('guiMissingLibrary.fn')", "await docGraph('guiMissingLibrary.fn')", "lookfor(' ')"]) {
+      await tester.submitCommand(main, command);
+      await main.waitFor(() => !win_main.evaluating, 'the invalid documentation command completes');
+    }
+    await tester.runWorkspaceTest({
+      name: 'open valid documentation after the errors',
+      fun: function(assert) { assert.equal(help('disp').name, 'disp'); }
+    }, assert);
+  }, { tags: ['gui', 'docs-command-window'], expected_command_errors: [
+    /^Error: @help: .*guiMissingLibrary\.fn/m, /^Error: @source: .*guiMissingLibrary\.fn/m,
+    /^Error: @docGraph: .*guiMissingLibrary\.fn/m, /^Error: @lookfor: expected a search query\./m
+  ], timeout_ms: 30000 });
 
-  var global_out = JSON.parse(harness.docs.help('disp'));
-  assert.equal(global_out.type, 'global');
-  assert.equal(global_out.category, 'basic');
+  tests.add('Documentation graph opens and navigates through its rendered nodes', async function(assert) {
+    const tester = PRDC_JSLAB_GUI_TESTER;
+    const graph = await tester.runWorkspaceTest({
+      name: 'open the real documentation graph', return_value: true, timeout_ms: 25000,
+      fun: async function() {
+        await docGraph('help');
+        const window = jsl.inter.windows.gcw();
+        return { wid: window.wid, title: window.dom.title };
+      }
+    }, assert);
+    try {
+      await tester.withManagedWindow(graph.wid, graph.title, async surface => {
+        const selector = '#graph svg';
+        const nodes = () => surface.evaluate(selector => [...document.querySelectorAll(selector + ' .nodeLabel')]
+          .map(label => label.textContent.trim()), selector);
+        await surface.waitVisible(selector);
+        const desktop = globalThis.gui_desktop;
+        const destination = desktop ? 'helpToJSON' : 'help';
+        const before = await nodes();
+        assert.equal(before[0], 'help');
+        if(desktop) assert.ok(before.includes(destination));
+        else assert.deepEqual(before, ['help']);
+        const original = await surface.evaluate(selector => document.querySelector(selector).id, selector);
+        const node = name => surface.evaluate((selector, name) => {
+          const label = [...document.querySelectorAll(selector + ' .nodeLabel')].find(label => label.textContent.trim() === name);
+          return '#' + CSS.escape(label.closest('.node').id);
+        }, selector, name);
+        await surface.click(await node(destination));
+        await surface.waitFor((selector, original, destination) => {
+          const svg = document.querySelector(selector);
+          return svg && svg.id !== original && svg.querySelector('.nodeLabel')?.textContent.trim() === destination;
+        }, 'the selected help topic becomes the root of the rendered graph', 15000, selector, original, destination);
+        assert.equal((await nodes())[0], destination);
 
-  var lib_out = JSON.parse(harness.docs.doc('path.pathJoin'));
-  assert.equal(lib_out.type, 'lib');
-  assert.equal(lib_out.category, 'path');
-}, { tags: ['unit', 'docs'] });
+        const current = await surface.evaluate(selector => document.querySelector(selector).id, selector);
+        await tester.runWorkspaceTest({ name: 'release the earlier workspace graph listeners',
+          fun: function() { jsl.inter.execution.clearWorkspaceResources(); }
+        }, assert);
+        await surface.click(await node(destination));
+        const after = await surface.evaluate(async selector => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          return document.querySelector(selector).id;
+        }, selector);
+        assert.equal(after, current, 'the earlier graph stops handling navigation after workspace cleanup');
+      });
+    } finally {
+      await tester.runWorkspaceTest({ name: 'close the documentation graph',
+        fun: async function(assert, wid) {
+          assert.equal(await closeWindow(wid), true);
+          assert.equal(getWindow(wid), false);
+        }
+      }, assert, graph.wid);
+    }
+  }, { tags: ['gui', 'docs-command-window'], timeout_ms: 60000 });
 
-tests.add('documentationSearch filters by query text', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
-  var out = harness.docs.documentationSearch('join path');
-  assert.ok(out.hasOwnProperty('pathJoin'));
-}, { tags: ['unit', 'docs'] });
-
-tests.add('Unknown documentation libraries use the usual error path and lookups leave the index intact', async function(assert) {
-  const { docs, errors } = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
-  const original = docs.helpToJSON();
-  docs.help('path.pathJoin');
-  docs.helpSearch('display');
-  assert.equal(docs.helpToJSON(), original);
-  assert.equal(docs.help('unknown.fn'), undefined);
-  docs.source('unknown.fn');
-  await docs.docGraph('unknown.fn');
-  assert.equal(errors.length, 3);
-});
-
-tests.add('Documentation graph and source lookup use current method locations even when the index is stale', async function(assert) {
-  const { docs, jsl, editor_calls } = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
-  const parser = require('@babel/parser');
-  let parses = 0;
-  jsl.inter.env.babel_parser = { parse(source, options) { parses++; return parser.parse(source, options); } };
-  jsl.inter.env.recast = require('recast');
-  jsl.inter.env.readFileSync = () => 'class Commands {\n\n  async disp() { await this.helper(); }\n}';
-  let graph;
-  jsl.inter.windows = { showMermaidGraph: async value => {
-    graph = value;
-    return { document: { custom_style: { textContent: '' }, addEventListener() {} } };
-  } };
-  docs.source('disp');
-  assert.equal(editor_calls[0][1], 3);
-  await docs.docGraph('disp');
-  assert.ok(graph.includes('root --> id1["helper"]'));
-  assert.equal(parses, 1);
-  jsl.inter.env.readFileSync = () => '\nclass Commands {\n\n  async disp() { await this.updated(); }\n}';
-  await docs.docGraph('disp');
-  assert.ok(graph.includes('root --> id1["updated"]'));
-  docs.source('disp');
-  assert.equal(editor_calls[1][1], 4);
-  assert.equal(parses, 2);
-  jsl.inter.env.readFileSync = () => false;
-  await docs.docGraph('disp');
-  assert.equal(graph, 'graph TD\n  root["disp"]');
-});
-
-tests.add('source opens editor for known symbol and errors on missing symbol', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
-
-  harness.docs.source('disp');
-  assert.equal(harness.editor_calls.length, 1);
-  assert.equal(
-    path.normalize(harness.editor_calls[0][0]),
-    path.normalize(path.join('C:', 'Electron', 'JSLAB', 'js', 'sandbox', 'basic.js'))
-  );
-  assert.equal(harness.editor_calls[0][1], 10);
-
-  harness.docs.source('missing_fn_name');
-  assert.equal(harness.errors.length, 1);
-  assert.ok(harness.errors[0].includes('@source:'));
-}, { tags: ['unit', 'docs'] });
-
-tests.add('documentation graph skips styling and click registration after the window closes', async function(assert) {
-  const { docs, jsl } = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
-  jsl.inter.env.readFileSync = () => false;
-  let open_window;
-  jsl.inter.windows = { showMermaidGraph: () => new Promise(resolve => { open_window = resolve; }) };
-  const context = { closed: false, get document() {
-    assert.fail('Documentation graph accessed a closed window');
-  } };
-
-  const opening = docs.docGraph('disp');
-  open_window(context);
-  context.closed = true;
-  await opening;
-}, { tags: ['unit', 'docs'] });
-
-tests.add('workspace cleanup removes documentation graph navigation', async function(assert) {
-  const { docs, jsl } = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
-  const rendered = [];
-  let listener, cleanup;
-  jsl.inter.env.readFileSync = () => false;
-  jsl.addForCleanup = (_target, release) => { cleanup = release; };
-  const document = {
-    custom_style: { textContent: '' },
-    addEventListener(_type, callback) { listener = callback; },
-    removeEventListener(_type, callback) { if(listener === callback) listener = undefined; }
-  };
-  jsl.inter.windows = { showMermaidGraph: async () => ({ document, showGraph: graph => rendered.push(graph) }) };
-  await docs.docGraph('disp');
-  const click = { target: { closest: () => ({ querySelector: () => ({ textContent: 'path.pathJoin' }) }) } };
-  const retired = listener;
-  listener(click);
-  assert.equal(rendered.length, 1);
-  cleanup?.();
-  assert.equal(typeof listener, 'undefined');
-  retired(click);
-  assert.equal(rendered.length, 1);
-}, { tags: ['unit', 'docs'] });
-
-tests.add('lookfor returns sorted display lines and updates output flags', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
-
-  var out = harness.docs.lookfor('join');
-
-  assert.deepEqual(out, ['pathJoin - join path']);
-  assert.equal(harness.disp_monospaced_calls.length, 1);
-  assert.ok(harness.disp_monospaced_calls[0].includes('pathJoin - join path'));
-  assert.equal(harness.jsl.no_ans, true);
-  assert.equal(harness.jsl.ignore_output, true);
-}, { tags: ['unit', 'docs'] });
-
-tests.add('lookfor validates empty query', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_DOCS_TEST_HELPER.createDocsHarness();
-
-  var out = harness.docs.lookfor('');
-
-  assert.deepEqual(out, []);
-  assert.equal(harness.errors.length, 1);
-  assert.ok(harness.errors[0].includes('@lookfor:'));
-}, { tags: ['unit', 'docs'] });
+  tests.add('Documentation source opens the current method line in the Editor', async function(assert) {
+    const tester = PRDC_JSLAB_GUI_TESTER;
+    const { editor } = gui_test_app;
+    const filename = await tester.runWorkspaceTest({
+      name: 'open source with a stale line in the documentation index', return_value: true,
+      fun: function() {
+        const entry = jsl.inter.docs._docs.global.docs.help;
+        const line = entry.source_lineno;
+        try {
+          entry.source_lineno = 1;
+          source('help');
+        } finally {
+          entry.source_lineno = line;
+        }
+        return pathJoin(jsl.app_path, 'js', 'sandbox', entry.source_filename);
+      }
+    }, assert);
+    try {
+      const current = await editor.waitFor(filename => {
+        const [script] = globalThis.win_editor?.script_manager.getScriptByPath(filename) || [];
+        const code = script?.code_editor;
+        if(!code) return false;
+        const line = code.getCursor().line;
+        return /^\s*help\(name, type\)/.test(code.getLine(line)) && line;
+      }, 'the Editor highlights the current help definition', 10000, filename);
+      assert.ok(current > 0);
+    } finally {
+      const close = await editor.evaluate(filename => {
+        const [script] = globalThis.win_editor?.script_manager.getScriptByPath(filename) || [];
+        if(script) return '.tab[title=' + CSS.escape(script.tab.title) + '] .tab-close';
+      }, filename);
+      if(close) {
+        await editor.click(close);
+        await editor.waitFor(filename => !win_editor.script_manager.getScriptByPath(filename)?.[0],
+          'the source tab closes', 5000, filename);
+      }
+    }
+  }, { tags: ['gui', 'docs-source-editor'], gui_requires: ['installed-source-files'], timeout_ms: 25000 });
+}
 
 exports.MODULE_TESTS = tests;

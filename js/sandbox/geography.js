@@ -23,6 +23,24 @@ class PRDC_JSLAB_LIB_GEOGRAPHY {
   }
 
   /**
+   * Looks up civil IANA time-zone identifiers for a GPS position.
+   * @param {number} latitude Latitude in degrees.
+   * @param {number} longitude Longitude in degrees.
+   * @returns {Promise<string[]>} Matching zone identifiers, including overlaps.
+   */
+  async tzlookup(latitude, longitude) {
+    const { env, lang } = this.jsl.inter;
+    if(!Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
+        !Number.isFinite(longitude) || Math.abs(longitude) > 180) {
+      throw new RangeError(lang.string(178));
+    }
+    if(!env._timezoneAt) {
+      throw new Error(/* lang-fixed */ 'GPS time-zone lookup requires the desktop workspace.');
+    }
+    return await env._timezoneAt(latitude, longitude);
+  }
+
+  /**
    * Initializes and returns a new 2D web map instance.
    * @param {...*} args - Arguments for configuring the web map.
    * @returns {Promise<PRDC_JSLAB_GEOGRAPHY_MAP>} The initialized 2D web map instance.
@@ -42,6 +60,463 @@ class PRDC_JSLAB_LIB_GEOGRAPHY {
     var map_3d = new PRDC_JSLAB_GEOGRAPHY_MAP_3D(this.jsl, ...args);
     await map_3d.createWindow();
     return map_3d;
+  }
+
+  /**
+   * Reads a GeoTIFF as rows, columns, and optional bands.
+   * @param {string} file_path GeoTIFF path.
+   * @param {Object} [options] Bands (one-based), OutputType, StandardizeMissing, CoordinateSystemType,
+   *   and Window ([left, top, right, bottom], zero-based and half-open).
+   * @returns {Promise<Array>} Tuple containing the raster, its spatial reference, and its color map.
+   */
+  async readgeoraster(file_path, options = {}) {
+    return this._withGeoTIFF(file_path, async image => {
+      const width = image.getWidth(), height = image.getHeight();
+      const band_count = image.getSamplesPerPixel();
+      const {
+        Bands = 'all', OutputType = 'native', StandardizeMissing = true,
+        Window = [0, 0, width, height], CoordinateSystemType = 'auto'
+      } = options;
+      const bands = Bands === 'all' ? Array.from({ length: band_count }, (_, index) => index + 1) :
+        (Array.isArray(Bands) || ArrayBuffer.isView(Bands) ? Array.from(Bands) : [Bands]);
+      if(!['native', 'single', 'double'].includes(OutputType) || !bands.length ||
+          bands.some(band => !Number.isInteger(band) || band < 1 || band > band_count)) {
+        throw new RangeError(/* lang-fixed */ '@readgeoraster: Invalid output type or band selection.');
+      }
+      const [left, top, right, bottom] = Window;
+      if(Window.length !== 4 || Array.from(Window).some(value => !Number.isSafeInteger(value)) ||
+          left < 0 || top < 0 || right > width || bottom > height || left >= right || top >= bottom) {
+        throw new RangeError(/* lang-fixed */ '@readgeoraster: Invalid raster window.');
+      }
+      const transform = this._geoTIFFTransform(image);
+      const flip_x = transform && transform[0][1] < 0;
+      const flip_y = transform && transform[1][2] > 0;
+      const rows = bottom - top, cols = right - left;
+      const missing = image.getGDALNoData();
+      const data = await image.readRasters({ window: Array.from(Window), samples: bands.map(band => band - 1) });
+      const valueAt = (band, index) => {
+        const value = data[band][index];
+        if(OutputType !== 'native' && StandardizeMissing && value === missing) return NaN;
+        return OutputType === 'single' ? Math.fround(value) : value;
+      };
+      const raster = Array.from({ length: rows }, (_, row) => {
+        const row_offset = (flip_y ? rows - 1 - row : row) * cols;
+        return Array.from({ length: cols }, (_, col) => {
+          const index = row_offset + (flip_x ? cols - 1 - col : col);
+          return bands.length === 1 ? valueAt(0, index) : bands.map((_, band) => valueAt(band, index));
+        });
+      });
+      const reference = this._geoTIFFReference(image, transform, Window, flip_x, flip_y, CoordinateSystemType);
+      const palette = image.getFileDirectory().ColorMap ?? [];
+      const count = palette.length / 3;
+      const colormap = Array.from({ length: count }, (_, i) => [palette[i], palette[count + i], palette[2 * count + i]]
+        .map(value => value / 65535));
+      return [raster, reference, colormap];
+    });
+  }
+
+  /**
+   * Inspects dimensions, band types, and georeferencing without decoding pixels.
+   * @param {string} file_path GeoTIFF path.
+   * @returns {Promise<Object>} Raster metadata.
+   */
+  async georasterinfo(file_path) {
+    return this._withGeoTIFF(file_path, image => {
+      const width = image.getWidth(), height = image.getHeight();
+      const transform = this._geoTIFFTransform(image);
+      const reference = this._geoTIFFReference(image, transform, [0, 0, width, height],
+        transform && transform[0][1] < 0, transform && transform[1][2] > 0, 'auto');
+      const bands = image.getSamplesPerPixel();
+      const band_types = Array.from({ length: bands }, (_, band) => {
+        const buffer_type = image.getArrayForSample(band, 0).constructor.name;
+        return ({ Float32Array: 'single', Float64Array: 'double' })[buffer_type] ??
+          buffer_type.replace(/Array$/, '').toLowerCase();
+      });
+      return { Filename: file_path, RasterSize: [height, width], NumBands: bands, BandTypes: band_types,
+        NativeFormat: band_types.every(type => type === band_types[0]) ? band_types[0] : band_types,
+        MissingDataIndicator: image.getGDALNoData(), RasterReference: reference,
+        CoordinateReferenceSystem: reference?.CoordinateReferenceSystem ?? null,
+        Metadata: image.getGeoKeys() ?? {} };
+    });
+  }
+
+  /**
+   * Opens the first raster image and closes its source after the operation.
+   * @param {string} file_path GeoTIFF path.
+   * @param {Function} read Image operation.
+   * @returns {Promise<*>} Operation result.
+   */
+  async _withGeoTIFF(file_path, read) {
+    const source = await this.jsl.inter.env.openGeoTIFF(file_path);
+    try {
+      return await read(await source.getImage());
+    } finally {
+      await source.close();
+    }
+  }
+
+  /**
+   * Builds native affine coefficients for x and y from the GeoTIFF tags.
+   * @param {Object} image Raster decoder.
+   * @returns {number[][]|null} Two rows of origin, column step, and row step.
+   */
+  _geoTIFFTransform(image) {
+    const { ModelTransformation, ModelTiepoint, ModelPixelScale } = image.getFileDirectory();
+    if(ModelTransformation?.length === 16) {
+      return [[ModelTransformation[3], ModelTransformation[0], ModelTransformation[1]],
+        [ModelTransformation[7], ModelTransformation[4], ModelTransformation[5]]];
+    }
+    if(ModelTiepoint?.length >= 6 && ModelPixelScale?.length >= 2) {
+      const [i, j, , x, y] = ModelTiepoint;
+      const [dx, dy] = ModelPixelScale;
+      return [[x - dx * i, dx, 0], [y + dy * j, 0, -dy]];
+    }
+    return null;
+  }
+
+  /**
+   * Describes the returned window, including orientation, extent, and CRS.
+   * @param {Object} image Raster decoder.
+   * @param {number[][]|null} transform File affine transform.
+   * @param {number[]} window Selected raster window.
+   * @param {boolean} flip_x Whether columns were reversed.
+   * @param {boolean} flip_y Whether rows were reversed.
+   * @param {string} type Automatic or explicit coordinate system type.
+   * @returns {Object|null} Raster reference, if the file supplies a transform.
+   */
+  _geoTIFFReference(image, transform, window, flip_x, flip_y, type) {
+    if(!transform) return null;
+    const [left, top, right, bottom] = window;
+    const [rows, cols] = [bottom - top, right - left];
+    const keys = image.getGeoKeys() ?? {};
+    const projected = keys.ProjectedCSTypeGeoKey ?? keys.ProjectedCRSGeoKey;
+    const geographic = keys.GeographicTypeGeoKey ?? keys.GeodeticCRSGeoKey;
+    const model = keys.GTModelTypeGeoKey;
+    const coordinate_type = type === 'auto' ? (projected || model === 1 ? 'planar' :
+      (geographic || model === 2 ? 'geographic' : 'planar')) : type;
+    if(!['planar', 'geographic'].includes(coordinate_type)) {
+      throw new RangeError(/* lang-fixed */ '@readgeoraster: Invalid coordinate system type.');
+    }
+    const epsg = coordinate_type === 'planar' ? projected : geographic;
+    const postings = keys.GTRasterTypeGeoKey === 2;
+    const x0 = flip_x ? right - Number(postings) : left;
+    const y0 = flip_y ? bottom - Number(postings) : top;
+    const affine = transform.map(([start, x, y]) => [start + x * x0 + y * y0, flip_x ? -x : x, flip_y ? -y : y]);
+    const corners = [[0, 0], [cols - Number(postings), 0], [0, rows - Number(postings)],
+      [cols - Number(postings), rows - Number(postings)]];
+    const [x_limits, y_limits] = affine.map(([start, x, y]) => {
+      const values = corners.map(([col, row]) => start + x * col + y * row);
+      return [Math.min(...values), Math.max(...values)];
+    });
+    return { RasterSize: [rows, cols], RasterInterpretation: postings ? 'postings' : 'cells',
+      CoordinateSystemType: coordinate_type, Transform: affine,
+      CoordinateReferenceSystem: epsg && epsg !== 32767 ? { Authority: 'EPSG', Code: epsg } : null,
+      ...(coordinate_type === 'geographic' ? { LongitudeLimits: x_limits, LatitudeLimits: y_limits } :
+        { XWorldLimits: x_limits, YWorldLimits: y_limits }) };
+  }
+
+  /**
+   * Calculates the apparent direction of the Sun from an observer on WGS84.
+   * @param {Date|string|number} date UTC instant or milliseconds since the Unix epoch.
+   * @param {number} lat Latitude in degrees.
+   * @param {number} lon Longitude in degrees east.
+   * @param {Object} [options] Observer Height in meters and Refraction option.
+   * @returns {Promise<Object>} Azimuth and altitude in degrees and distance in kilometers.
+   */
+  async sunPosition(date, lat, lon, options = {}) {
+    const cesium = await this._astronomyCesium();
+    const instant = this._astronomyDate(date);
+    await this._preloadAstronomyRotation(cesium, instant, instant);
+    return this._sunObservation(cesium, instant, lat, lon, options).position;
+  }
+
+  /**
+   * Calculates the solar direction using an initialized Cesium API.
+   * @param {Object} cesium Cesium API.
+   * @param {Date|string|number} date UTC instant.
+   * @param {number} lat Latitude in degrees.
+   * @param {number} lon Longitude in degrees.
+   * @param {Object} options Observer options.
+   * @returns {Object} Observer-relative position and local components.
+   */
+  _sunObservation(cesium, date, lat, lon, options) {
+    const time = cesium.JulianDate.fromDate(this._astronomyDate(date));
+    const sun = cesium.Simon1994PlanetaryPositions.computeSunPositionInEarthInertialFrame(time);
+    return this._observerAstronomy(cesium, time, sun, lat, lon, options);
+  }
+
+  /**
+   * Calculates the apparent direction and parallactic angle of the Moon.
+   * @param {Date|string|number} date UTC instant or milliseconds since the Unix epoch.
+   * @param {number} lat Latitude in degrees.
+   * @param {number} lon Longitude in degrees east.
+   * @param {Object} [options] Observer Height in meters and Refraction option.
+   * @returns {Promise<Object>} Position, distance in kilometers, and parallactic angle in degrees.
+   */
+  async moonPosition(date, lat, lon, options = {}) {
+    const cesium = await this._astronomyCesium();
+    const instant = this._astronomyDate(date);
+    await this._preloadAstronomyRotation(cesium, instant, instant);
+    return this._moonPosition(cesium, instant, lat, lon, options);
+  }
+
+  /**
+   * Calculates the lunar direction using an initialized Cesium API.
+   * @param {Object} cesium Cesium API.
+   * @param {Date|string|number} date UTC instant.
+   * @param {number} lat Latitude in degrees.
+   * @param {number} lon Longitude in degrees.
+   * @param {Object} options Observer options.
+   * @returns {Object} Observer-relative lunar position.
+   */
+  _moonPosition(cesium, date, lat, lon, options) {
+    const time = cesium.JulianDate.fromDate(this._astronomyDate(date));
+    const moon = cesium.Simon1994PlanetaryPositions.computeMoonPositionInEarthInertialFrame(time);
+    const { position, east, north, up } = this._observerAstronomy(cesium, time, moon, lat, lon, options);
+    const latitude = cesium.Math.toRadians(lat);
+    const horizontal = Math.hypot(east, north);
+    const magnitude = Math.hypot(horizontal, up);
+    const declination = Math.asin(cesium.Math.clamp((north * Math.cos(latitude) + up * Math.sin(latitude)) / magnitude, -1, 1));
+    const hour_angle = Math.atan2(-east, up * Math.cos(latitude) - north * Math.sin(latitude));
+    const angle = Math.atan2(Math.sin(hour_angle) * Math.cos(latitude),
+      Math.sin(latitude) * Math.cos(declination) -
+      Math.cos(latitude) * Math.sin(declination) * Math.cos(hour_angle));
+    return { ...position, parallacticAngle: cesium.Math.toDegrees(angle) };
+  }
+
+  /**
+   * Calculates lunar phase and bright-limb orientation from Cesium inertial vectors.
+   * @param {Date|string|number} date UTC instant or milliseconds since the Unix epoch.
+   * @returns {Promise<Object>} Illuminated fraction, phase in [0,1), and bright-limb angle in degrees.
+   */
+  async moonIllumination(date) {
+    const cesium = await this._astronomyCesium();
+    const { Cartesian3, JulianDate, Simon1994PlanetaryPositions: positions, Math: angles } = cesium;
+    const time = JulianDate.fromDate(this._astronomyDate(date));
+    const sun = positions.computeSunPositionInEarthInertialFrame(time);
+    const moon = positions.computeMoonPositionInEarthInertialFrame(time);
+    const moon_to_sun = Cartesian3.subtract(sun, moon, new Cartesian3());
+    const moon_to_observer = Cartesian3.negate(moon, new Cartesian3());
+    const fraction = (1 + Math.cos(Cartesian3.angleBetween(moon_to_sun, moon_to_observer))) / 2;
+    // J2000 mean obliquity because the two inertial vectors share the J2000 axes.
+    const obliquity = angles.toRadians(23.4392911);
+    const longitude = body => Math.atan2(body.y * Math.cos(obliquity) + body.z * Math.sin(obliquity), body.x);
+    const phase = ((longitude(moon) - longitude(sun)) / (2 * Math.PI) + 1) % 1;
+    const moon_declination = Math.atan2(moon.z, Math.hypot(moon.x, moon.y));
+    const sun_declination = Math.atan2(sun.z, Math.hypot(sun.x, sun.y));
+    const ascension_difference = Math.atan2(sun.y, sun.x) - Math.atan2(moon.y, moon.x);
+    const angle = Math.atan2(Math.cos(sun_declination) * Math.sin(ascension_difference),
+      Math.sin(sun_declination) * Math.cos(moon_declination) -
+      Math.cos(sun_declination) * Math.sin(moon_declination) * Math.cos(ascension_difference));
+    return { fraction, phase, angle: angles.toDegrees(angle) };
+  }
+
+  /**
+   * Finds solar events during the selected civil day using Cesium positions.
+   * @param {Date|string|number} date Any UTC instant within the selected day.
+   * @param {number} lat Latitude in degrees.
+   * @param {number} lon Longitude in degrees east.
+   * @param {Object} [options] Height in meters and UtcOffsetMinutes (default UTC).
+   * @returns {Promise<Object>} UTC Date values, with null for absent crossings.
+   */
+  async sunTimes(date, lat, lon, options = {}) {
+    const cesium = await this._astronomyCesium();
+    const day = this._astronomyDay(date, options);
+    const end = day + 86400000;
+    await this._preloadAstronomyRotation(cesium, new Date(day - 600000), new Date(end + 600000));
+    const geometric = { ...options, Refraction: false };
+    const observations = new Map();
+    const observe = time => {
+      if(!observations.has(time)) observations.set(time, this._sunObservation(cesium, time, lat, lon, geometric));
+      return observations.get(time);
+    };
+    const { points, at } = this._sampleAstronomyDay(day, time => observe(time).position.altitude);
+    const east = time => observe(time).east;
+    const meridian = this._astronomyCrossings(points.map(({ time }) => ({ time, value: east(time) })), east, 0, day, end);
+    const dip = 1.76 * Math.sqrt(Math.max(0, options.Height ?? 0)) / 60;
+    const events = { solarNoon: meridian.set, nadir: meridian.rise };
+    for(const [angle, rise_name, set_name] of [
+      [-0.833 - dip, 'sunrise', 'sunset'], [-0.3 - dip, 'sunriseEnd', 'sunsetStart'],
+      [-6, 'dawn', 'dusk'], [-12, 'nauticalDawn', 'nauticalDusk'], [-18, 'nightEnd', 'night'],
+      [6, 'goldenHourEnd', 'goldenHour']
+    ]) {
+      const { rise, set } = this._astronomyCrossings(points, at, angle, day, end);
+      events[rise_name] = rise;
+      events[set_name] = set;
+    }
+    return events;
+  }
+
+  /**
+   * Finds Moon rise and set during the selected civil day.
+   * @param {Date|string|number} date Any UTC instant within the selected day.
+   * @param {number} lat Latitude in degrees.
+   * @param {number} lon Longitude in degrees east.
+   * @param {Object} [options] Height in meters and UtcOffsetMinutes (default UTC).
+   * @returns {Promise<Object>} UTC rise/set times and flags for a day wholly above or below the horizon.
+   */
+  async moonTimes(date, lat, lon, options = {}) {
+    const cesium = await this._astronomyCesium();
+    const day = this._astronomyDay(date, options);
+    const end = day + 86400000;
+    await this._preloadAstronomyRotation(cesium, new Date(day - 600000), new Date(end + 600000));
+    const dip = 1.76 * Math.sqrt(Math.max(0, options.Height ?? 0)) / 60;
+    const geometric = { ...options, Refraction: false };
+    const visible = timestamp => {
+      const { altitude, distance } = this._moonPosition(cesium, timestamp, lat, lon, geometric);
+      const radius = Math.asin(1737.4 / distance) * 180 / Math.PI;
+      return altitude + radius + 34 / 60 + dip;
+    };
+    const { points, maximum, minimum, at } = this._sampleAstronomyDay(day, visible);
+    const { rise, set } = this._astronomyCrossings(points, at, 0, day, end);
+    return { rise, set, alwaysUp: !rise && !set && minimum.value > 0, alwaysDown: !rise && !set && maximum.value < 0 };
+  }
+
+  /**
+   * Finds the UTC timestamp of civil midnight at the requested fixed offset.
+   * @param {Date|string|number} date Any instant on that civil day.
+   * @param {Object} options Civil time options.
+   * @returns {number} UTC milliseconds at the start of the day.
+   */
+  _astronomyDay(date, options) {
+    const offset = options.UtcOffsetMinutes ?? 0;
+    if(!Number.isFinite(offset) || Math.abs(offset) > 24 * 60) {
+      throw new RangeError(/* lang-fixed */ 'UtcOffsetMinutes must be a finite offset within one day.');
+    }
+    const shift = offset * 60000;
+    const day = this._astronomyDate(date).getTime() + shift;
+    return Math.floor(day / 86400000) * 86400000 - shift;
+  }
+
+  /**
+   * Samples a day and refines each local extremum, including near-horizon grazes.
+   * @param {number} day UTC milliseconds at civil midnight.
+   * @param {Function} evaluate Altitude function.
+   * @returns {Object} Cached sampler, samples, and extrema.
+   */
+  _sampleAstronomyDay(day, evaluate) {
+    const values = new Map();
+    const at = time => {
+      if(!values.has(time)) values.set(time, evaluate(time));
+      return values.get(time);
+    };
+    const points = Array.from({ length: 147 }, (_, index) => {
+      const time = day + (index - 1) * 600000;
+      return { time, value: at(time) };
+    });
+    const refined = [];
+    for(let index = 1; index < points.length - 1; index++) {
+      const [left, center, right] = points.slice(index - 1, index + 2);
+      const peak = center.value >= left.value && center.value >= right.value;
+      const trough = center.value <= left.value && center.value <= right.value;
+      if(peak === trough) continue;
+      const scale = peak ? -1 : 1;
+      const result = this.jsl.inter.optim.fminbnd(time => scale * at(time), left.time, right.time, 1000);
+      refined.push({ time: result.x, value: result.fx * scale });
+    }
+    points.push(...refined);
+    points.sort((a, b) => a.time - b.time);
+    const inside = points.filter(point => point.time >= day && point.time <= day + 86400000);
+    const maximum = inside.reduce((a, b) => b.value > a.value ? b : a);
+    const minimum = inside.reduce((a, b) => b.value < a.value ? b : a);
+    return { points, maximum, minimum, at };
+  }
+
+  /**
+   * Refines the first ascending and descending crossings of a threshold.
+   * @param {Object[]} points Ordered time/altitude samples.
+   * @param {Function} at Altitude sampler.
+   * @param {number} threshold Threshold in degrees.
+   * @param {number} start Inclusive first instant of the civil day.
+   * @param {number} end Exclusive last instant of the civil day.
+   * @returns {{rise: Date|null, set: Date|null}} Crossings in UTC.
+   */
+  _astronomyCrossings(points, at, threshold, start, end) {
+    let rise = null, set = null;
+    for(let index = 1; index < points.length && (!rise || !set); index++) {
+      const a = points[index - 1], b = points[index];
+      if(b.time < start || a.time >= end) continue;
+      const rising = a.value < threshold && b.value >= threshold;
+      const setting = a.value >= threshold && b.value < threshold;
+      if(!(rising && !rise) && !(setting && !set)) continue;
+      const root = this.jsl.inter.optim.optimBisect(time => at(time) - threshold, a.time, b.time, { tolerance: 250 });
+      if(root < start || root >= end) continue;
+      const crossing = new Date(Math.max(start, Math.min(end - 1, Math.round(root / 1000) * 1000)));
+      if(rising) rise = crossing;
+      else set = crossing;
+    }
+    return { rise, set };
+  }
+
+  /**
+   * Returns the installed Cesium ephemeris implementation.
+   * @returns {Promise<Object>} Cesium API.
+   */
+  async _astronomyCesium() {
+    const { env } = this.jsl.inter;
+    const cesium = typeof env.getAstronomyCesium === 'function' ? await env.getAstronomyCesium() : env.Cesium;
+    if(!cesium?.Simon1994PlanetaryPositions) {
+      throw new Error(/* lang-fixed */ 'Cesium planetary positions are unavailable in this workspace.');
+    }
+    return cesium;
+  }
+
+  /**
+   * Preloads the bundled IAU 2006 precession-nutation samples for the requested UTC interval.
+   * @param {Object} cesium Cesium API.
+   * @param {Date} start First instant.
+   * @param {Date} stop Last instant.
+   * @returns {Promise<void>} Completion of the requested Earth orientation data preload.
+   */
+  async _preloadAstronomyRotation(cesium, start, stop) {
+    const { Transforms, JulianDate, TimeInterval } = cesium;
+    await Transforms.preloadIcrfFixed(new TimeInterval({ start: JulianDate.fromDate(start), stop: JulianDate.fromDate(stop) }));
+  }
+
+  /**
+   * Normalizes an instant. ISO strings without offsets are interpreted as UTC.
+   * @param {Date|string|number} value Instant.
+   * @returns {Date} UTC instant.
+   */
+  _astronomyDate(value) {
+    if(typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d\d:\d\d(?::\d\d(?:\.\d+)?)?$/.test(value)) value += 'Z';
+    const date = new Date(value);
+    if(!Number.isFinite(date.getTime())) throw new RangeError(/* lang-fixed */ 'Expected a valid UTC instant.');
+    return date;
+  }
+
+  /**
+   * Transforms an inertial position to observer-local east, north, and up.
+   * @param {Object} cesium Cesium API.
+   * @param {Object} time Julian date.
+   * @param {Object} body Inertial Cartesian position.
+   * @param {number} lat Latitude in degrees.
+   * @param {number} lon Longitude in degrees east.
+   * @param {Object} options Height and Refraction options.
+   * @returns {Object} Local components and angular coordinates.
+   */
+  _observerAstronomy(cesium, time, body, lat, lon, options) {
+    const { Cartesian3, Matrix3, Matrix4, Transforms, Math: angles } = cesium;
+    const height = options.Height ?? 0;
+    if(!Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lon) || !Number.isFinite(height)) {
+      throw new RangeError(/* lang-fixed */ 'Expected finite observer coordinates and latitude between -90 and 90.');
+    }
+    const observer = Cartesian3.fromDegrees(lon, lat, height);
+    // Retain the approximate transform for dates outside the bundled IAU 2006 sample range.
+    const rotation = Transforms.computeIcrfToFixedMatrix(time) ?? Transforms.computeTemeToPseudoFixedMatrix(time);
+    const fixed = Matrix3.multiplyByVector(rotation, body, new Cartesian3());
+    const delta = Cartesian3.subtract(fixed, observer, new Cartesian3());
+    const enu = Transforms.eastNorthUpToFixedFrame(observer);
+    const local = Matrix4.getMatrix3(enu, new Matrix3());
+    Matrix3.transpose(local, local);
+    const { x: east, y: north, z: up } = Matrix3.multiplyByVector(local, delta, new Cartesian3());
+    const azimuth = (angles.toDegrees(Math.atan2(east, north)) + 360) % 360;
+    let altitude = angles.toDegrees(Math.atan2(up, Math.hypot(east, north)));
+    if(options.Refraction !== false && altitude > -1 && altitude < 89.9) {
+      // Standard approximate optical refraction, arcminutes at sea-level pressure.
+      altitude += 1.02 / Math.tan(angles.toRadians(altitude + 10.3 / (altitude + 5.11))) / 60;
+    }
+    return { east, north, up, position: { azimuth, altitude, distance: Cartesian3.magnitude(delta) / 1000 } };
   }
 
   /**

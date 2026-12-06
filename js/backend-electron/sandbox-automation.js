@@ -173,7 +173,7 @@ class PRDC_JSLAB_SANDBOX_AUTOMATION {
         if(typeof args.name !== 'string' || !args.name.length) {
           throw new Error('Expected a function or category name.');
         }
-        return String(jsl.inter.docs.helpToJSON(args.name, args.type)).slice(0, 64000);
+        return jsl.inter.docs._formatHelp(args.name, args.type);
       case 'check_code': {
         var source_path = this.filePath(args.path);
         if(fs.statSync(source_path).size > 512000) {

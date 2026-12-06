@@ -3958,5 +3958,70 @@
     "en": "This symbolic value belongs to a different or cleared symbolic session.",
     "rs": "Ova simbolička vrednost pripada drugoj ili obrisanoj simboličkoj sesiji.",
     "rsc": "Ова симболичка вредност припада другој или обрисаној симболичкој сесији."
+  },
+  "793": {
+    "en": "SMTP email requires the desktop workspace.",
+    "rs": "Slanje e-pošte putem SMTP-a zahteva radni prostor desktop aplikacije.",
+    "rsc": "Слање е-поште путем SMTP-а захтева радни простор десктоп апликације."
+  },
+  "794": {
+    "en": "Enter valid email recipients, a subject, message text, and optional file paths.",
+    "rs": "Unesite ispravne primaoce e-pošte, naslov, tekst poruke i opcione putanje datoteka.",
+    "rsc": "Унесите исправне примаоце е-поште, наслов, текст поруке и опционе путање датотека."
+  },
+  "795": {
+    "en": "Enter valid SMTP server, sender, and connection settings.",
+    "rs": "Unesite ispravan SMTP server, pošiljaoca i podešavanja veze.",
+    "rsc": "Унесите исправан SMTP сервер, пошиљаоца и подешавања везе."
+  },
+  "796": {
+    "en": "Use an existing SMTP profile or provide SMTP settings.",
+    "rs": "Koristite postojeći SMTP profil ili navedite SMTP podešavanja.",
+    "rsc": "Користите постојећи SMTP профил или наведите SMTP подешавања."
+  },
+  "797": {
+    "en": "Cannot open the email attachment.",
+    "rs": "Nije moguće otvoriti prilog e-pošte.",
+    "rsc": "Није могуће отворити прилог е-поште."
+  },
+  "798": {
+    "en": "The desktop rejected the SMTP request.",
+    "rs": "Desktop aplikacija je odbila SMTP zahtev.",
+    "rsc": "Десктоп апликација је одбила SMTP захтев."
+  },
+  "799": {
+    "en": "Math and simulation",
+    "rs": "Matematika i simulacija",
+    "rsc": "Математика и симулација"
+  },
+  "800": {
+    "en": "Data and file formats",
+    "rs": "Podaci i formati datoteka",
+    "rsc": "Подаци и формати датотека"
+  },
+  "801": {
+    "en": "Interface and visualization",
+    "rs": "Interfejs i vizuelizacija",
+    "rsc": "Интерфејс и визуелизација"
+  },
+  "802": {
+    "en": "Documents and publishing",
+    "rs": "Dokumenti i publikovanje",
+    "rsc": "Документи и публиковање"
+  },
+  "803": {
+    "en": "Devices and networking",
+    "rs": "Uređaji i mreže",
+    "rsc": "Уређаји и мреже"
+  },
+  "804": {
+    "en": "Runtime and development tools",
+    "rs": "Izvršno okruženje i razvojni alati",
+    "rsc": "Извршно окружење и развојни алати"
+  },
+  "805": {
+    "en": "The requested export is missing from the module.",
+    "rs": "Traženi izvoz nedostaje u modulu.",
+    "rsc": "Тражени извоз недостаје у модулу."
   }
 }

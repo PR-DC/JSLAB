@@ -1203,7 +1203,7 @@ npm run build-native-wasm
 
 The Control module uses Eigen for state-space conversion, discretization, simulation, and transfer-function fitting. The same WASM bundle includes the versioned SLICOT routines for series, parallel, and feedback interconnections.
 
-The numerical and geometry bundles and their manifest are generated under build/wasm/native. Desktop packaging includes these numerical and geometry bundles under build/wasm in the application. The web distribution serves them from wasm/. Giac uses a prebuilt bundle selected by config/giac.json. The maintainer rebuild writes the Giac loader and binary to build/wasm/giac for review before a bundle update. End users of packaged releases do not need Emscripten.
+The numerical and geometry bundles and their manifest are generated under build/wasm/native. Desktop packaging includes these numerical and geometry bundles under build/wasm in the application. The web distribution serves them from wasm/. The GIAC\_BUNDLE setting in config/config.js selects the prebuilt Giac bundle. The maintainer rebuild writes the Giac loader and binary to build/wasm/giac for review before a bundle update. End users of packaged releases do not need Emscripten.
 
 
 \subsection{Runtime organization}
@@ -1394,13 +1394,13 @@ The web debugger inserts synchronous source checkpoints automatically, including
 
 For native work that must be cancellable while retaining parent variables, use \texttt{await runInterruptible(function, args, options)}. It runs a function in an owned desktop process or browser child Worker and copies arguments/results. The function can use that runtime's scientific commands but must not depend on caller closures. \texttt{options.timeout\_ms} and \texttt{options.signal} provide a timeout and explicit AbortSignal; Ctrl+C also cancels owned jobs. For example, \texttt{await runInterruptible(values => new Float64Array(Array.from(values, x => x * 2)), [new Float64Array([1, 2, 3])])}. Hard cancellation discards only the isolated runtime. It cannot roll back files, device effects or other external work already performed. Desktop sessions allow up to four such jobs concurrently.
 
-The Editor debugger areas show bounded asynchronous scheduling ancestry, separately from inspectable live scopes. Desktop captures up to 128 history entries; browser scheduling history is also bounded. Historical locals are unavailable after their frames have disappeared. Desktop \textbf{Apply saved source} uses V8 live editing and reports engine restrictions instead of silently restarting execution. \textbf{Restart frame} is explicit because side effects can repeat. Browser \textbf{Apply saved functions} replaces ordinary function definitions for future calls without rerunning top-level initializers; executing frames retain their original code and locals. Browser frame restart and arbitrary active-code replacement are unavailable through ordinary page APIs.
+The Editor debugger areas show bounded asynchronous scheduling ancestry, separately from inspectable live scopes. Desktop captures up to 128 history entries; browser scheduling history is also bounded. Historical locals are unavailable after their frames have disappeared. Desktop \textbf{Apply saved source} uses live editing when the installed V8 engine supports it. When V8 rejects a live edit, JSLAB reports the restriction and preserves the paused frame and its code. \textbf{Restart frame} is explicit because side effects can repeat. Browser \textbf{Apply saved functions} replaces ordinary function definitions for future calls without rerunning top-level initializers; executing frames retain their original code and locals. Browser frame restart and arbitrary active-code replacement are unavailable through ordinary page APIs.
 
 JSLAB retains its shared source rewriter for persistent workspace properties, \texttt{clear}, script/module adaptation and expression results. DevTools' native REPL supports persistent lexical declarations and top-level await, but those declarations do not have JSLAB's deletable workspace-property semantics, and normal web pages cannot access the Chrome debugging protocol. Source maps translate generated locations back to original scripts, including selected-line offsets and functions retained from earlier evaluations.
 
 Failed agent executions include structured \texttt{error\_details}: \texttt{name}, \texttt{message}, \texttt{kind}, original \texttt{location} (\texttt{path}, one-based \texttt{line} and \texttt{column}), \texttt{frames}, and \texttt{stack}. Nested \texttt{run} calls and CommonJS module failures preserve their originating file and caller frames. Syntax errors, awaited rejections and primitive thrown values use the same reporting path. Detached callback/rejection errors are reported independently and do not complete an unrelated evaluation.
 
-Run desktop debugger/error integration checks with \texttt{node js/dev/run-debugger-tests.js --sandbox-suite}; this starts an isolated JSLAB desktop session and tests its MCP interface. Run browser checks with \texttt{node js/dev/run-web-gui-tests.js}.
+Run both visible GUI suites with \texttt{npm test}. Use \texttt{npm test -- --backend=web} for browser checks or \texttt{npm test -- --suite=debugger} for the MCP debugger scenarios in the visible Electron suite.
 
 Results contain bounded textual previews rather than a lossless serialization of arbitrary objects. Output captures JSLAB display, warning and error methods, including the JSLAB console. Capture ends when the requested operation completes; detached asynchronous work can continue afterward. Output is limited to 200 messages and 64000 characters, and previews to 16000 characters. Inspect selected variables or save large results to files when needed.
 
@@ -2074,10 +2074,10 @@ and \textasciigrave{}diary('<file>')\textasciigrave{} enables logging to the spe
 \noindent \textbf{Parameters:}
 \begin{itemize}
   \item \texttt{file\_path} \texttt{<string>}: Path where variables will be saved.
-  \item \texttt{args} \texttt{<string>}: Variables to save. If omitted or 'all', saves all workspace variables.
+  \item \texttt{args} \texttt{<string>}: Variable names, a MAT version flag, or a final options object with Format set to mat.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<void>}:
+\noindent \textbf{Returns:} \texttt{<void>}: MAT-file saves return a completion promise.
 
 \noindent Saves specified variables to a file using workspace serializer.
 
@@ -2087,13 +2087,13 @@ and \textasciigrave{}diary('<file>')\textasciigrave{} enables logging to the spe
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{args} \texttt{<*>}: A single filename or a scope and filename to specify where to load the variables.
+  \item \texttt{args} \texttt{<*>}: An optional destination scope, followed by the filename and optional variable names.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}:
 
 \noindent Loads variables from a specified file into the specified scope or the default script context.
-Supports current JSLAB workspace format and legacy plain JSON object files.
+Supports the current JSLAB workspace format, legacy JSON, and Level 5 and v7.3 MAT files.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{getCompletions(data)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -2700,6 +2700,660 @@ MATLAB-compatible alias for documentation search.
 \noindent Seeds the random number generator with the provided arguments.
 
 \vspace{5mm}
+\noindent \codeBlock{\texttt{rat(X, [tol])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<number>}: Input values.
+  \item \texttt{tol} \texttt{<number>}: Absolute tolerance, defaulting to 1e-6 times the input 1-norm.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Numerators and real denominators in the input shape.
+
+\noindent Approximates real or complex entries of a scalar or array by rational fractions.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{geomean(X, [dim], [missing])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Data.
+  \item \texttt{dim} \texttt{<number>}: One-based dimensions, all, or missing-value policy.
+  \item \texttt{missing} \texttt{<string>}: Missing-value policy.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Geometric means.
+
+\noindent Computes the geometric mean along a dimension.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{harmmean(X, [dim], [missing])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Data.
+  \item \texttt{dim} \texttt{<number>}: One-based dimensions, all, or missing-value policy.
+  \item \texttt{missing} \texttt{<string>}: Missing-value policy.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Harmonic means.
+
+\noindent Computes the harmonic mean along a dimension.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{iqr(X, [dim], [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Data.
+  \item \texttt{dim} \texttt{<number>}: One-based dimensions or all.
+  \item \texttt{options} \texttt{<Object>}: Set ReturnQuartiles to return the first and third quartiles.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Interquartile ranges, or a tuple of ranges and quartiles.
+
+\noindent Computes the difference between the third and first quartiles.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{quantile(X, p, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<*>}: Numeric data.
+  \item \texttt{p} \texttt{<number>}: Probabilities between zero and one.
+  \item \texttt{args} \texttt{<*>}: Optional one-based dimension, dimensions vector or all, followed by Method.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}: Quantiles with the probability dimension in place of the reduced dimension.
+
+\noindent Returns sample quantiles, omitting NaN values.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{prctile(X, p, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<*>}: Numeric data.
+  \item \texttt{p} \texttt{<number>}: Percentages between zero and one hundred.
+  \item \texttt{args} \texttt{<*>}: Optional one-based dimension, dimensions vector or all, followed by Method.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}: Percentiles.
+
+\noindent Returns sample percentiles, omitting NaN values.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{randsample(population, k, [replacement], [weights])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{population} \texttt{<number>}: Population size or vector.
+  \item \texttt{k} \texttt{<number>}: Number of samples.
+  \item \texttt{replacement} \texttt{<boolean>}: Allow repeated indices.
+  \item \texttt{weights} \texttt{<Array.<number>>}: Optional sampling weights with replacement.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Samples.
+
+\noindent Samples a population vector or the integers from one to a population size.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{datasample(X, k, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<*>}: Input data.
+  \item \texttt{k} \texttt{<number>}: Number of slices.
+  \item \texttt{args} \texttt{<*>}: Optional one-based axis followed by Replace, Weights and ReturnIndices.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}: Samples, or samples and one-based indices with ReturnIndices.
+
+\noindent Samples array slices along an axis.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{zscore(X, [flag], [dim], [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Data.
+  \item \texttt{flag} \texttt{<number>}: Zero for sample scaling, one for population scaling.
+  \item \texttt{dim} \texttt{<number>}: One-based dimensions or all.
+  \item \texttt{options} \texttt{<Object>}: Set ReturnStats to get scores, means, and standard deviations.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Standardized values or a tuple of values and fitted statistics.
+
+\noindent Centers and scales each sample slice.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{skewness(X, [flag], [dim])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Data.
+  \item \texttt{flag} \texttt{<number>}: Use zero or false for bias correction.
+  \item \texttt{dim} \texttt{<number>}: One-based dimensions or all.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Skewness values.
+
+\noindent Computes sample skewness, ignoring missing values.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{kurtosis(X, [flag], [dim])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Data.
+  \item \texttt{flag} \texttt{<number>}: Use zero or false for bias correction.
+  \item \texttt{dim} \texttt{<number>}: One-based dimensions or all.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Kurtosis values.
+
+\noindent Computes Pearson kurtosis, ignoring missing values.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{cov(X, [second], [third], [missing])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Real or complex data.
+  \item \texttt{second} \texttt{<Array>}: Second variable or normalization flag.
+  \item \texttt{third} \texttt{<number>}: Normalization flag or missing-row policy.
+  \item \texttt{missing} \texttt{<string>}: Missing-row policy for two input variables.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Covariance values.
+
+\noindent Computes variance or a covariance matrix for columns of observations.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{corrcoef(X, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Data.
+  \item \texttt{args} \texttt{<*>}: Optional second variable followed by an options object or name-value pairs.
+Options include Rows (all, complete, or pairwise), Alpha (default 0.05), and ReturnStats.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Pearson coefficients, or [R, P, RL, RU] with ReturnStats. Off-diagonal
+inference requires real coefficients and gives two-sided p-values with at least three observations
+and Fisher bounds with at least four.
+
+\noindent Computes Pearson correlation coefficients for columns of real or complex observations.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{corr(X, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: First set of observations.
+  \item \texttt{args} \texttt{<*>}: Optional second matrix and Type, Rows, Tail or ReturnStats options.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Correlation matrix, or a tuple with the p-value matrix. Spearman p-values use a t approximation.
+
+\noindent Computes Pearson or Spearman correlations between observation columns.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{ttest(X, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<number>}: Sample values.
+  \item \texttt{args} \texttt{<*>}: Null mean, paired sample, or named test options.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<boolean>}: Hypothesis decision, or decision with statistics when requested.
+
+\noindent Tests a sample mean or the mean difference between paired samples.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{ttest2(X, Y, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: First independent sample.
+  \item \texttt{Y} \texttt{<Array>}: Second independent sample.
+  \item \texttt{args} \texttt{<*>}: Named test options such as variance assumption and significance level.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<boolean>}: Hypothesis decision, or decision with statistics when requested.
+
+\noindent Tests equality of independent sample means under pooled or unequal variances.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{normcdf(X, [mu], [sigma], [tail])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<number>}: Evaluation points.
+  \item \texttt{mu} \texttt{<number>}: Mean of the distribution.
+  \item \texttt{sigma} \texttt{<number>}: Standard deviation.
+  \item \texttt{tail} \texttt{<string>}: Select upper-tail probabilities when set to upper.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Cumulative probabilities.
+
+\noindent Evaluates the normal cumulative distribution function.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{norminv(P, [mu], [sigma])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{P} \texttt{<number>}: Cumulative probabilities.
+  \item \texttt{mu} \texttt{<number>}: Mean of the distribution.
+  \item \texttt{sigma} \texttt{<number>}: Standard deviation.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Quantiles at the supplied probabilities.
+
+\noindent Evaluates the inverse normal cumulative distribution function.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{binopdf(X, N, P)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<number>}: Number of successes.
+  \item \texttt{N} \texttt{<number>}: Number of trials.
+  \item \texttt{P} \texttt{<number>}: Per-trial success probability.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Point probabilities.
+
+\noindent Evaluates the binomial probability mass function.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{binocdf(X, N, P, [tail])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<number>}: Success count thresholds.
+  \item \texttt{N} \texttt{<number>}: Number of trials.
+  \item \texttt{P} \texttt{<number>}: Per-trial success probability.
+  \item \texttt{tail} \texttt{<string>}: Select upper-tail probabilities when set to upper.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Cumulative probabilities.
+
+\noindent Evaluates the binomial cumulative distribution function.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{poisspdf(X, lambda)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<number>}: Event counts.
+  \item \texttt{lambda} \texttt{<number>}: Expected number of events.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Point probabilities.
+
+\noindent Evaluates the Poisson probability mass function.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{poisscdf(X, lambda, [tail])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<number>}: Event count thresholds.
+  \item \texttt{lambda} \texttt{<number>}: Expected number of events.
+  \item \texttt{tail} \texttt{<string>}: Select upper-tail probabilities when set to upper.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Cumulative probabilities.
+
+\noindent Evaluates the Poisson cumulative distribution function.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{ksdensity(X, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Univariate observations.
+  \item \texttt{args} \texttt{<*>}: Evaluation points and named density-estimation options.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Estimated values, optionally with points and bandwidth.
+
+\noindent Estimates univariate density with a Gaussian kernel at specified or automatic points.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{chi2gof(X, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Data vector.
+  \item \texttt{args} \texttt{<*>}: Optional binning, expected counts, distribution and test options.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<boolean>}: Test decision, or decision, p-value and statistics with ReturnStats.
+
+\noindent Tests whether observed counts agree with expected counts or a specified distribution.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{rescale(A, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{A} \texttt{<number>}: Inputs to rescale.
+  \item \texttt{args} \texttt{<*>}: Optional output bounds and named input limits.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Rescaled values in the input shape.
+
+\noindent Scales a numeric array to a target range, with optional clipping limits.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{sgolayfilt(X, order, frameLength, [weights], [dim])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Samples to smooth.
+  \item \texttt{order} \texttt{<number>}: Polynomial degree.
+  \item \texttt{frameLength} \texttt{<number>}: Odd length of the fitting window.
+  \item \texttt{weights} \texttt{<Array.<number>>}: Optional fitting weights.
+  \item \texttt{dim} \texttt{<number>}: One-based operating dimension.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Filtered values with the original shape.
+
+\noindent Smooths each signal with a weighted local polynomial, including the boundary samples.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{pdist(X, [metric], [parameter])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Observation matrix.
+  \item \texttt{metric} \texttt{<string>}: Distance metric or a function of one row and a matrix of other rows.
+  \item \texttt{parameter} \texttt{<number>}: Minkowski exponent, coordinate scales, or covariance matrix.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array.<number>>}: Distances, ordered by the first row and then the second row.
+
+\noindent Computes pairwise distances between rows in condensed upper-triangle order.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{pdist2(X, Y, [metric], [parameter], [options], [count])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: First observation matrix.
+  \item \texttt{Y} \texttt{<Array>}: Second observation matrix.
+  \item \texttt{metric} \texttt{<string>}: Distance metric or a function of one row and a matrix of other rows.
+  \item \texttt{parameter} \texttt{<number>}: Minkowski exponent, coordinate scales, or covariance matrix.
+  \item \texttt{options} \texttt{<Object>}: Smallest or Largest count, with ReturnIndices for one-based row indices.
+  \item \texttt{count} \texttt{<number>}: Count when using a positional Smallest or Largest option.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Distance matrix or a tuple of distances and indices.
+
+\noindent Computes distances from each row of X to each row of Y.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{pca(X, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Observations in rows, variables in columns.
+  \item \texttt{options} \texttt{<Object>}: Supports Algorithm, Centered, Economy, NumComponents, Rows,
+Weights and VariableWeights.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Coefficients, scores, variances, explained percentages, means and Hotelling statistics.
+
+\noindent Computes principal components of a real observation matrix.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{confusionmat(actual, predicted, [options], args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{actual} \texttt{<Array>}: Actual labels.
+  \item \texttt{predicted} \texttt{<Array>}: Predicted labels.
+  \item \texttt{options} \texttt{<Object>}: Order and ReturnOrder options, or the first option name.
+  \item \texttt{args} \texttt{<*>}: Remaining values and names when using name-value options.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Count matrix or a tuple of count matrix and labels when ReturnOrder is set.
+
+\noindent Counts actual and predicted label pairs by class.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fitcknn(X, labels, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Training observations.
+  \item \texttt{labels} \texttt{<Array>}: Class labels in training row order.
+  \item \texttt{options} \texttt{<Object>}: Supports NumNeighbors, Distance, Exponent, Scale, Cov, DistanceWeight,
+Standardize, IncludeTies and BreakTies.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Fitted classifier with class names, preprocessing statistics and predict.
+
+\noindent Fits a k-nearest neighbor classifier to numeric predictors and class labels.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fitctree(X, Y, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Numeric predictor rows.
+  \item \texttt{Y} \texttt{<Array>}: Class labels in observation order.
+  \item \texttt{args} \texttt{<*>}: Named options controlling tree growth.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Classification model with a prediction method.
+
+\noindent Fits a classification tree to numeric predictors.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fitrtree(X, Y, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Numeric predictor rows.
+  \item \texttt{Y} \texttt{<Array.<number>>}: Responses in observation order.
+  \item \texttt{args} \texttt{<*>}: Named options controlling tree growth.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Regression model with a prediction method.
+
+\noindent Fits a regression tree to numeric predictors.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fitcnb(X, Y, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Numeric predictor rows.
+  \item \texttt{Y} \texttt{<Array>}: Class labels in observation order.
+  \item \texttt{args} \texttt{<*>}: Named options including class order and prior probabilities.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Naive Bayes model with a prediction method.
+
+\noindent Fits Gaussian naive Bayes with empirical, uniform or explicitly supplied class priors.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{TreeBagger(numTrees, X, Y, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{numTrees} \texttt{<number>}: Number of trees to grow.
+  \item \texttt{X} \texttt{<Array>}: Numeric predictor rows.
+  \item \texttt{Y} \texttt{<Array>}: Class labels or numerical responses.
+  \item \texttt{args} \texttt{<*>}: Named ensemble and split options.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Trained ensemble with a prediction method.
+
+\noindent Fits a bootstrap ensemble of classification or regression trees.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{crossval(loss, X, Y, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{loss} \texttt{<string>}: 'mcr', 'mse', or a function receiving training predictors and labels, then test predictors and labels.
+  \item \texttt{X} \texttt{<Array>}: Predictors.
+  \item \texttt{Y} \texttt{<Array>}: Responses.
+  \item \texttt{args} \texttt{<*>}: Predfun, KFold, Holdout, Leaveout, CVPartition or Seed.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Pooled loss or one custom result per fold.
+
+\noindent Cross-validates a prediction model or computes a custom statistic over held-out folds.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{linkage(X, [method], [metric], [parameter])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Observation matrix or condensed distance vector.
+  \item \texttt{method} \texttt{<string>}: Linkage method.
+  \item \texttt{metric} \texttt{<string>}: Observation distance metric.
+  \item \texttt{parameter} \texttt{<*>}: Optional metric parameter.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array.<Array>>}: Rows with one-based child IDs and merge distances.
+
+\noindent Builds a hierarchical linkage tree from observations or condensed distances.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{cluster(Z, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{Z} \texttt{<Array.<Array>>}: Linkage matrix.
+  \item \texttt{args} \texttt{<*>}: Cutoff, MaxClust, Criterion and Depth.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: One-based group assignments, with one column per requested threshold.
+
+\noindent Cuts a linkage tree by merge distance, inconsistency or maximum group count.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{perfcurve(labels, scores, positiveClass)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{labels} \texttt{<Array>}: True binary class labels.
+  \item \texttt{scores} \texttt{<Array.<number>>}: Scores for the positive class.
+  \item \texttt{positiveClass} \texttt{<*>}: Label identifying the positive class.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: False-positive rates, true-positive rates, thresholds, and area under the curve.
+
+\noindent Computes binary ROC false-positive rates, true-positive rates, thresholds and area.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fitlm(X, y, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: One predictor per column.
+  \item \texttt{y} \texttt{<Array>}: Response vector.
+  \item \texttt{options} \texttt{<Object>}: Intercept, PredictorNames and Exclude (logical mask or one-based row indices).
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Coefficients, residuals, fit diagnostics, and a prediction function.
+
+\noindent Fits an ordinary least-squares linear model to numeric predictors.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{kmeans(X, k, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Observations in rows.
+  \item \texttt{k} \texttt{<number>}: Number of clusters, inferred for numeric starting centroids when omitted.
+  \item \texttt{options} \texttt{<Object>}: Start, Replicates, Seed, EmptyAction and MaxIter.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: One-based indices, centers, within-cluster sums, distances and convergence status.
+
+\noindent Clusters observations using squared Euclidean distance.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{ckmeans(X, k)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Numeric vector.
+  \item \texttt{k} \texttt{<number>}: Maximum cluster count. A constant vector forms one cluster.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array.<Array.<number>>>}: Sorted clusters in ascending order.
+
+\noindent Finds an optimal partition of finite one-dimensional values by within-cluster squared error.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{plsregress(X, Y, [ncomp], [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<Array>}: Numeric predictor observations.
+  \item \texttt{Y} \texttt{<Array>}: Numeric response observations with the same row count.
+  \item \texttt{ncomp} \texttt{<number>}: Number of components, defaulting to the smaller of the predictor count and available degrees.
+  \item \texttt{options} \texttt{<Object>}: Set Intercept to false to fit without column centering.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Predictor and response loadings, scores, coefficients, explained variance, and fit statistics.
+
+\noindent Fits partial least squares regression by SIMPLS with optional centering.
+
+\vspace{5mm}
 \noindent \codeBlock{\texttt{interp(x, y, xq, mode)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
@@ -3056,10 +3710,10 @@ If \textasciigrave{}A\textasciigrave{} is an array of roots, computes the polyno
 \begin{itemize}
   \item \texttt{x} \texttt{<Array.<number>>}: The array of x-values.
   \item \texttt{y} \texttt{<Array.<number>>}: The array of y-values corresponding to each x-value.
-  \item \texttt{n} \texttt{<number>}: The degree of the polynomial to fit.
+  \item \texttt{n} \texttt{<number>}: Polynomial degree or the powers to fit.
 \end{itemize}
 
-\noindent \textbf{Returns:} \texttt{<Array.<number>>}: The coefficients of the fitted polynomial in descending order.
+\noindent \textbf{Returns:} \texttt{<Array.<number>>}: Coefficients in descending degree order, or reverse order of the supplied powers.
 
 \noindent Fits a polynomial of degree n to the given data points and returns the coefficients (highest degree first).
 
@@ -4658,14 +5312,6 @@ The function receives copied arguments and must not depend on caller closures.
 
 \subsection{time}
 \vspace{5mm}
-\noindent \code{\texttt{timezone}}{\color{jsl-gray}\vspace{2mm}\hrule}\vspace{4mm}
-
-
-\noindent \textbf{Type:} \texttt{<Unknown>}
-
-\noindent Current timezone string.
-
-\vspace{5mm}
 \noindent \code{\texttt{last\_tic}}{\color{jsl-gray}\vspace{2mm}\hrule}\vspace{4mm}
 
 
@@ -4773,6 +5419,48 @@ The function receives copied arguments and must not depend on caller closures.
 \noindent \textbf{Returns:} \texttt{<void>}:
 
 \noindent Sets the timezone to be used for time calculations and formatting. This method allows the application to adjust displayed times according to a specific timezone.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{timezone(longitude, [units], [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{longitude} \texttt{<number>}: Longitude in degrees or radians.
+  \item \texttt{units} \texttt{<string>}: Angle units.
+  \item \texttt{options} \texttt{<Object>}: Set ReturnDetails for the zone letters and formatted descriptions.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}: Zone numbers, or [numbers, letters, descriptions] with preserved input shape.
+
+\noindent Returns nautical time-zone descriptions from longitude, with negative offsets east of Greenwich.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{timezones([area])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{area} \texttt{<string>}: Geographic region prefix.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Table with Name, Area, UTCOffset and DSTOffset columns. Offsets are in hours.
+
+\noindent Lists the host's IANA time zones and current-year offset ranges.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{tzoffset(input, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{input} \texttt{<*>}: Luxon DateTime values, or Date values, epoch milliseconds or ISO strings with TimeZone.
+  \item \texttt{options} \texttt{<Object>}: TimeZone and ReturnDST.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}: Offsets or [offsets, estimated seasonal shifts] with preserved input shape.
+
+\noindent Returns the UTC offset of each zoned datetime in hours.
 
 
 \subsection{array}
@@ -5586,6 +6274,32 @@ The function receives copied arguments and must not depend on caller closures.
 \noindent Reverses the order of elements in each row of a matrix.
 
 \vspace{5mm}
+\noindent \codeBlock{\texttt{ndims(A)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{A} \texttt{<*>}: Array or scalar.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Rank of at least two.
+
+\noindent Returns the number of array dimensions, excluding trailing singleton axes.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{flipud(A)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{A} \texttt{<*>}: Array or scalar.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}: Flipped array with the same shape.
+
+\noindent Flips an array along its first dimension.
+
+\vspace{5mm}
 \noindent \codeBlock{\texttt{movelr(array, n)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
@@ -5918,19 +6632,90 @@ If multiple operands are arrays, they must be of the same length.
 \noindent Computes the reciprocal of each element in the array.
 
 \vspace{5mm}
-\noindent \codeBlock{\texttt{reshape(A, rows, cols)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+\noindent \codeBlock{\texttt{reshape(A, dimensions)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
 \noindent \textbf{Parameters:}
 \begin{itemize}
-  \item \texttt{A} \texttt{<Array>}: The array to reshape.
-  \item \texttt{rows} \texttt{<number>}: Number of rows, or the workspace \textasciigrave{}\_\textasciigrave{} selector to infer it.
-  \item \texttt{cols} \texttt{<number>}: Number of columns, or the workspace \textasciigrave{}\_\textasciigrave{} selector to infer it.
+  \item \texttt{A} \texttt{<*>}: The array or scalar to reshape.
+  \item \texttt{dimensions} \texttt{<*>}: Size vector or separate dimensions. Use one empty array or
+the workspace \textasciigrave{}\_\textasciigrave{} selector to infer a dimension.
 \end{itemize}
 
 \noindent \textbf{Returns:} \texttt{<Array>}: The reshaped array.
 
-\noindent Reshapes an array into a new dimension.
+\noindent Reshapes an array in column-major order.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{permute(value, order)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{value} \texttt{<*>}: Array or scalar to permute.
+  \item \texttt{order} \texttt{<Array>}: One-based source axis for each output axis.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Permuted array.
+
+\noindent Reorders the dimensions of a rectangular array.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{ipermute(value, order)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{value} \texttt{<*>}: Array or scalar to permute.
+  \item \texttt{order} \texttt{<Array>}: One-based permutation previously applied.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Array with its original axis order restored.
+
+\noindent Inverts a dimension permutation.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{pagetranspose(value)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{value} \texttt{<*>}: Array or scalar to transpose.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Page-wise transpose.
+
+\noindent Transposes each matrix page, preserving the page dimensions.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{pagemtimes(A, B, [right], [right\_operation])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{A} \texttt{<*>}: Left scalar, matrix, or paged array.
+  \item \texttt{B} \texttt{<*>}: Right operand, or left transpose option in the four-argument form.
+  \item \texttt{right} \texttt{<*>}: Right operand in the four-argument form.
+  \item \texttt{right\_operation} \texttt{<string>}: none, transpose, or ctranspose.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Page-wise matrix product.
+
+\noindent Multiplies matrix pages with singleton expansion across the page dimensions.
+Flat vectors are treated as columns.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{ndgrid(vectors)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{vectors} \texttt{<*>}: Grid vectors. Use \textasciigrave{}ndgrid(vector, \{ Dimensions: n \})\textasciigrave{} to reuse one vector.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: One coordinate grid per input vector.
+
+\noindent Builds rectangular coordinate grids with each vector varying along its own axis.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{maxi(A)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -6857,6 +7642,90 @@ Each key in the object represents a column in the CSV. This function handles une
 \noindent Reads and draws an audio sample in the realm that owns the analyser and canvas.
 
 \vspace{5mm}
+\noindent \codeBlock{\texttt{blelist([options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{options} \texttt{<number>}: Scan duration in seconds or options with Timeout and Services.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Device table with names, identifiers, RSSI, and desktop addresses and advertisements when available.
+
+\noindent Lists nearby devices in Electron or devices already granted to the browser.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{ble([identifier], [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{identifier} \texttt{<string>}: Device ID, name or desktop address. Omit to open the browser chooser.
+  \item \texttt{options} \texttt{<Object>}: Timeout in seconds and Services to authorize.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Connection with its name, ID, services and disconnect method.
+
+\noindent Connects to a Bluetooth Low Energy device and discovers authorized services.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{characteristic(connection, service\_id, characteristic\_id)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{connection} \texttt{<Object>}: Active connection returned by ble.
+  \item \texttt{service\_id} \texttt{<string>}: Service UUID or assigned Bluetooth name.
+  \item \texttt{characteristic\_id} \texttt{<string>}: Characteristic UUID or assigned Bluetooth name.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Characteristic handle.
+
+\noindent Resolves a service characteristic and its read, write and notification methods.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{descriptor(characteristic, descriptor\_id)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{characteristic} \texttt{<Object>}: Characteristic handle.
+  \item \texttt{descriptor\_id} \texttt{<string>}: Descriptor UUID or assigned name.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Descriptor handle.
+
+\noindent Resolves a GATT descriptor on an existing Bluetooth characteristic.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{read(handle)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{handle} \texttt{<Object>}: Connected characteristic or descriptor handle.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Uint8Array>>}: Bytes returned by the Bluetooth device.
+
+\noindent Reads the current value of a Bluetooth characteristic or descriptor.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{write(handle, data, [mode])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{handle} \texttt{<Object>}: Connected characteristic or descriptor handle.
+  \item \texttt{data} \texttt{<ArrayBuffer>}: Bytes to send.
+  \item \texttt{mode} \texttt{<string>}: Selects the characteristic write mode.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}: Completion of the write.
+
+\noindent Writes bytes to a Bluetooth characteristic or descriptor.
+
+\vspace{5mm}
 \noindent \codeBlock{\texttt{checkDriver(driver\_name)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
@@ -7246,6 +8115,381 @@ Each key in the object represents a column in the CSV. This function handles une
 
 \subsection{file\_system}
 \vspace{5mm}
+\noindent \codeBlock{\texttt{memmapfile(path, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: File to open.
+  \item \texttt{options} \texttt{<Object>}: Format, Offset, Repeat, Writable and MachineFormat.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Map handle with read, write, flush, and close operations.
+
+\noindent Opens typed records over a file. Desktop handles expose lazy, zero-based Data indexing.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fitsinfo(path)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: File and header-data unit descriptions.
+
+\noindent Lists FITS headers, image geometry, and table schemas without decoding payloads.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fitsread(path, [extension], [index], [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+  \item \texttt{extension} \texttt{<string>}: Extension type, EXTNAME, or options.
+  \item \texttt{index} \texttt{<number>}: One-based index among matching extensions.
+  \item \texttt{options} \texttt{<Object>}: Raw, PixelRegion, GroupIndices, TableRows and TableColumns, or the raw flag.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Array>>}: Image data or an array of table columns.
+
+\noindent Reads a FITS image or a selected ASCII or binary table extension.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fitswrite(data, path, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{data} \texttt{<*>}: One-dimensional spectrum, image or data cube in workspace order.
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+  \item \texttt{options} \texttt{<Object>}: WriteMode, Datatype, Header, ExtensionName, Compression, TileSize and QuantizeLevel.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}: Whether the data were saved.
+
+\noindent Writes a FITS image or appends it as an image extension.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{tdmsinfo(path)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: TDMS file information.
+
+\noindent Lists TDMS groups, channels, sample counts, units, and file properties.IsIncomplete is true when only the recoverable portion of the final segment was indexed.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{tdmsread(path, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+  \item \texttt{options} \texttt{<Object>}: ChannelGroupName, ChannelNames, RowTimes, UseWaveformTime and Raw.Raw DAQmx samples with scaler IDs are returned as objects keyed by ID. Digital-line polarity is applied before scaling.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Array.<PRDC\_JSLAB\_TABLE>>>}: Tables or timetables in file order.
+
+\noindent Reads one workspace table per selected TDMS group.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{tdmsreadprop(path, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+  \item \texttt{options} \texttt{<Object>}: ChannelGroupName, ChannelName and PropertyNames.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<PRDC\_JSLAB\_TABLE>>}: Selected properties.
+
+\noindent Returns file, group, or channel properties as one row of a table.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{tdmswrite(path, data, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+  \item \texttt{data} \texttt{<PRDC\_JSLAB\_TABLE>}: One or more groups of channel data.
+  \item \texttt{options} \texttt{<Object>}: ChannelGroupNames, ChannelTypes, TimeChannel, FileProperties, and DAQmxChannels.DAQmxChannels maps a channel name to \{ Scalers: [\{ ID, DataType \}], Digital, Properties, PropertyTypes \}.Digital lines use raw storage and receive an identity scale when a single scaler has no explicit scaling.A channel accepts sample records keyed by scaler ID, or scalar samples when it has one scaler.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}: Whether the file was written.
+
+\noindent Writes JSLAB tables or timetables as TDMS groups, appending to an existing file.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{parquetinfo(path)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Schema, file attributes, and row group information.
+
+\noindent Inspects a Parquet file's schema and row groups without decoding its rows.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{parquetread(path, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+  \item \texttt{options} \texttt{<Object>}: SelectedVariableNames and one-based RowGroups.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<PRDC\_JSLAB\_TABLE>>}: Workspace table.
+
+\noindent Reads a Parquet file or a projection of its columns and row groups.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{parquetwrite(path, table, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+  \item \texttt{table} \texttt{<PRDC\_JSLAB\_TABLE>}: Data to write.
+  \item \texttt{options} \texttt{<Object>}: VariableCompression, scalar RowGroupHeights, Version, and optional VariableTypes by name.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}: Whether the file was written.
+
+\noindent Writes a JSLAB table in Parquet format.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{parquetDatastore(location, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{location} \texttt{<string>}: Files, directories or patterns.
+  \item \texttt{options} \texttt{<Object>}: ReadSize, SelectedVariableNames, RowGroups and IncludeSubfolders.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Table datastore.
+
+\noindent Creates a datastore that decodes selected Parquet columns in record batches.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{ncinfo(path, [location])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+  \item \texttt{location} \texttt{<string>}: NetCDF group or variable path.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: File or variable dimensions, groups and attributes.
+
+\noindent Inspects a NetCDF file, group or variable.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{ncread(path, variable, [start], [count], [stride])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+  \item \texttt{variable} \texttt{<string>}: NetCDF variable path.
+  \item \texttt{start} \texttt{<Array.<number>>}: Starting indices per dimension.
+  \item \texttt{count} \texttt{<Array.<number>>}: Number of values per dimension, or Infinity to read to the end.
+  \item \texttt{stride} \texttt{<Array.<number>>}: Step per dimension.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}: Scalar or array with unpacking attributes applied.
+
+\noindent Reads NetCDF variables and one-based strided selections in MATLAB dimension order.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{ncreadatt(path, location, name)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+  \item \texttt{location} \texttt{<string>}: NetCDF group or variable path, or / for global attributes.
+  \item \texttt{name} \texttt{<string>}: Attribute name.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}: Text, scalar or array attribute value.
+
+\noindent Reads an attribute of a NetCDF file, group or variable.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{nccreate(path, variable, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+  \item \texttt{variable} \texttt{<string>}: Variable name or path within an existing group.
+  \item \texttt{options} \texttt{<Object>}: Dimensions in MATLAB order, Datatype, Format, ChunkSize, FillValue, DeflateLevel and Shuffle.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}: Whether the variable was created.
+
+\noindent Defines a new NetCDF variable and creates its file when necessary.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{ncwrite(path, variable, data, [start], [stride])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+  \item \texttt{variable} \texttt{<string>}: Variable path.
+  \item \texttt{data} \texttt{<*>}: Data in MATLAB dimension order.
+  \item \texttt{start} \texttt{<Array.<number>>}: Starting indices.
+  \item \texttt{stride} \texttt{<Array.<number>>}: Step per dimension.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}: Whether the data were written.
+
+\noindent Writes NetCDF data starting at one-based indices, extending unlimited dimensions as needed.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{ncwriteatt(path, location, name, value, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Workspace file path.
+  \item \texttt{location} \texttt{<string>}: Group or variable path, or / for a global attribute.
+  \item \texttt{name} \texttt{<string>}: Attribute name.
+  \item \texttt{value} \texttt{<*>}: Text or numeric value or array.
+  \item \texttt{options} \texttt{<Object>}: Optional Datatype override.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}: Whether the attribute was written.
+
+\noindent Writes a file, group or variable attribute.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{h5info(path, [location])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: File path.
+  \item \texttt{location} \texttt{<string>}: Group or dataset path.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Group, dataset, and attribute metadata.
+
+\noindent Returns HDF5 group or dataset metadata using MATLAB's dimension order.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{h5read(path, dataset, [start], [count], [stride])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: File path.
+  \item \texttt{dataset} \texttt{<string>}: Dataset path.
+  \item \texttt{start} \texttt{<Array.<number>>}: Starting indices per dimension.
+  \item \texttt{count} \texttt{<Array.<number>>}: Number of values per dimension, or Infinity to read to the end.
+  \item \texttt{stride} \texttt{<Array.<number>>}: Step per dimension.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}: Dataset values arranged in MATLAB dimension order.
+
+\noindent Reads an HDF5 dataset or a one-based MATLAB-style hyperslab.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{h5readatt(path, location, name)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: File path.
+  \item \texttt{location} \texttt{<string>}: Object path.
+  \item \texttt{name} \texttt{<string>}: Attribute name.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}: Attribute value.
+
+\noindent Reads an attribute from an HDF5 group or dataset.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{h5create(path, dataset, dims, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: File path.
+  \item \texttt{dataset} \texttt{<string>}: Dataset path.
+  \item \texttt{dims} \texttt{<Array.<number>>}: MATLAB dimensions. Infinity marks an initially empty unlimited dimension.
+  \item \texttt{options} \texttt{<Object>}: Datatype, ChunkSize, Deflate and optional MaxSize.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}: Whether the dataset was created.
+
+\noindent Creates a numeric or string HDF5 dataset.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{h5write(path, dataset, data, [start], [count], [stride])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: File path.
+  \item \texttt{dataset} \texttt{<string>}: Dataset path.
+  \item \texttt{data} \texttt{<*>}: Values in MATLAB dimension order.
+  \item \texttt{start} \texttt{<Array.<number>>}: Starting indices.
+  \item \texttt{count} \texttt{<Array.<number>>}: Number of values per dimension.
+  \item \texttt{stride} \texttt{<Array.<number>>}: Step per dimension.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}: Whether the data were written.
+
+\noindent Writes a whole HDF5 dataset or a one-based hyperslab, extending unlimited dimensions if needed.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{h5writeatt(path, location, name, data)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: File path.
+  \item \texttt{location} \texttt{<string>}: Group or dataset path.
+  \item \texttt{name} \texttt{<string>}: Attribute name.
+  \item \texttt{data} \texttt{<*>}: Attribute value.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<boolean>>}: Whether the attribute was stored.
+
+\noindent Creates or replaces an HDF5 attribute.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{matfile(file\_path, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{file\_path} \texttt{<string>}: MAT file path.
+  \item \texttt{options} \texttt{<Object>}: Set Writable to allow edits, Compression for writes, or Version to create a new v7.3 file.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: A handle with who, whos, size, read, and write methods.
+
+\noindent Opens a MAT file for named variable and metadata access.
+
+\vspace{5mm}
 \noindent \codeBlock{\texttt{readFile(file\_path, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
@@ -7287,6 +8531,193 @@ Each key in the object represents a column in the CSV. This function handles une
 \noindent \textbf{Returns:} \texttt{<boolean>}: Returns true if the file was written successfully, false if an error occurred.
 
 \noindent Writes data to a specified file synchronously. This method should overwrite the file if it already exists.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{readstruct(file\_path, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{file\_path} \texttt{<string>}: Path to the structured file.
+  \item \texttt{options} \texttt{<Object>}: FileType, StructSelector, JSON ParsingMode, or XML ImportAttributes and AttributeSuffix.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}: Parsed structure or false if the host could not read the file.
+
+\noindent Reads a JSON or XML file as a JavaScript structure.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{writestruct(value, file\_path, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{value} \texttt{<Object>}: Structure to write.
+  \item \texttt{file\_path} \texttt{<string>}: Output file path.
+  \item \texttt{options} \texttt{<Object>}: FileType, PrettyPrint, StructNodeName, AttributeSuffix, and PreserveInfAndNaN options.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<boolean>}: Whether the file was written.
+
+\noindent Writes a JavaScript structure to a JSON or XML file.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fopen(path, [permission], [machinefmt])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: File path.
+  \item \texttt{permission} \texttt{<string>}: Read, write, or append access.
+  \item \texttt{machinefmt} \texttt{<string>}: Byte order.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Binary file handle.
+
+\noindent Opens a binary file with the requested access and byte order.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fread(file, [size], [precision], [skip], [machinefmt])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{file} \texttt{<Object>}: Open file.
+  \item \texttt{size} \texttt{<number>}: Scalar count or two-dimensional output size.
+  \item \texttt{precision} \texttt{<string>}: Source and optional output precision.
+  \item \texttt{skip} \texttt{<number>}: Bytes to skip after a value or precision block.
+  \item \texttt{machinefmt} \texttt{<string>}: Byte order override.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Values and count.
+
+\noindent Reads typed binary values and the number of values read.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fwrite(file, data, [precision], [skip], [machinefmt])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{file} \texttt{<Object>}: Open file.
+  \item \texttt{data} \texttt{<Array>}: Values to write.
+  \item \texttt{precision} \texttt{<string>}: Output precision.
+  \item \texttt{skip} \texttt{<number>}: Bytes to skip after a value or precision block.
+  \item \texttt{machinefmt} \texttt{<string>}: Byte order override.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Number of values written.
+
+\noindent Writes typed binary values in column-major order.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fseek(file, offset, [origin])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{file} \texttt{<Object>}: Open file.
+  \item \texttt{offset} \texttt{<number>}: Byte offset relative to the origin.
+  \item \texttt{origin} \texttt{<number>}: Beginning, current position, or end.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Zero on success.
+
+\noindent Moves a binary file cursor.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{ftell(file)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{file} \texttt{<Object>}: Open file.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Byte position.
+
+\noindent Reads the current byte position of an open binary file.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{frewind(file)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{file} \texttt{<Object>}: Open file.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Zero on success.
+
+\noindent Moves the binary file cursor to the start and clears its EOF flag.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{feof(file)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{file} \texttt{<Object>}: Open file.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<boolean>}: End-of-file state.
+
+\noindent Checks whether a read on a binary file encountered end of file.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fclose(file)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{file} \texttt{<Object>}: File to close.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<number>}: Zero on success.
+
+\noindent Closes an open binary file and releases its handle.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{datastore(location, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{location} \texttt{<string>}: Files, folders, or wildcard patterns.
+  \item \texttt{options} \texttt{<Object>}: Datastore options.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Datastore.
+
+\noindent Opens a datastore for delimited text or files with an explicit reader.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fileDatastore(location, options)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{location} \texttt{<string>}: Files, folders, or wildcard patterns.
+  \item \texttt{options} \texttt{<Object>}: ReadFcn and optional file selection options.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: File datastore.
+
+\noindent Opens a datastore that reads one file per block through a supplied function.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{tabularTextDatastore(location, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{location} \texttt{<string>}: Files, folders, or wildcard patterns.
+  \item \texttt{options} \texttt{<Object>}: ReadSize, Delimiter, SelectedVariableNames, and parser options.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Table datastore.
+
+\noindent Opens a streaming datastore for delimited text files.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{deleteFile(file\_path)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -7759,6 +9190,20 @@ and the second element is an array of process IDs if the program is running.
 
 \subsection{geography}
 \vspace{5mm}
+\noindent \codeBlock{\texttt{tzlookup(latitude, longitude)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{latitude} \texttt{<number>}: Latitude in degrees.
+  \item \texttt{longitude} \texttt{<number>}: Longitude in degrees.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Array.<string>>>}: Matching zone identifiers, including overlaps.
+
+\noindent Looks up civil IANA time-zone identifiers for a GPS position.
+
+\vspace{5mm}
 \noindent \codeBlock{\texttt{webmap(args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
@@ -7783,6 +9228,111 @@ and the second element is an array of process IDs if the program is running.
 \noindent \textbf{Returns:} \texttt{<Promise.<PRDC\_JSLAB\_GEOGRAPHY\_MAP\_3D>>}: The initialized 3D geoglobe instance.
 
 \noindent Initializes and returns a new 3D geoglobe instance.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{readgeoraster(file\_path, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{file\_path} \texttt{<string>}: GeoTIFF path.
+  \item \texttt{options} \texttt{<Object>}: Bands (one-based), OutputType, StandardizeMissing, CoordinateSystemType,
+  and Window ([left, top, right, bottom], zero-based and half-open).
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Array>>}: Tuple containing the raster, its spatial reference, and its color map.
+
+\noindent Reads a GeoTIFF as rows, columns, and optional bands.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{georasterinfo(file\_path)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{file\_path} \texttt{<string>}: GeoTIFF path.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Raster metadata.
+
+\noindent Inspects dimensions, band types, and georeferencing without decoding pixels.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{sunPosition(date, lat, lon, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{date} \texttt{<Date>}: UTC instant or milliseconds since the Unix epoch.
+  \item \texttt{lat} \texttt{<number>}: Latitude in degrees.
+  \item \texttt{lon} \texttt{<number>}: Longitude in degrees east.
+  \item \texttt{options} \texttt{<Object>}: Observer Height in meters and Refraction option.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Azimuth and altitude in degrees and distance in kilometers.
+
+\noindent Calculates the apparent direction of the Sun from an observer on WGS84.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{moonPosition(date, lat, lon, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{date} \texttt{<Date>}: UTC instant or milliseconds since the Unix epoch.
+  \item \texttt{lat} \texttt{<number>}: Latitude in degrees.
+  \item \texttt{lon} \texttt{<number>}: Longitude in degrees east.
+  \item \texttt{options} \texttt{<Object>}: Observer Height in meters and Refraction option.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Position, distance in kilometers, and parallactic angle in degrees.
+
+\noindent Calculates the apparent direction and parallactic angle of the Moon.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{moonIllumination(date)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{date} \texttt{<Date>}: UTC instant or milliseconds since the Unix epoch.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Illuminated fraction, phase in [0,1), and bright-limb angle in degrees.
+
+\noindent Calculates lunar phase and bright-limb orientation from Cesium inertial vectors.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{sunTimes(date, lat, lon, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{date} \texttt{<Date>}: Any UTC instant within the selected day.
+  \item \texttt{lat} \texttt{<number>}: Latitude in degrees.
+  \item \texttt{lon} \texttt{<number>}: Longitude in degrees east.
+  \item \texttt{options} \texttt{<Object>}: Height in meters and UtcOffsetMinutes (default UTC).
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: UTC Date values, with null for absent crossings.
+
+\noindent Finds solar events during the selected civil day using Cesium positions.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{moonTimes(date, lat, lon, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{date} \texttt{<Date>}: Any UTC instant within the selected day.
+  \item \texttt{lat} \texttt{<number>}: Latitude in degrees.
+  \item \texttt{lon} \texttt{<number>}: Longitude in degrees east.
+  \item \texttt{options} \texttt{<Object>}: Height in meters and UtcOffsetMinutes (default UTC).
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: UTC rise/set times and flags for a day wholly above or below the horizon.
+
+\noindent Finds Moon rise and set during the selected civil day.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{calculateTilesBoundingBox(tile\_coordinates)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -8008,6 +9558,243 @@ The MSL altitude is first converted to Ellipsoid altitude using the EGM96 geoid 
 \noindent Checks if the environment is currently online.
 
 \vspace{5mm}
+\noindent \codeBlock{\texttt{mavlinkdialect([name], [version])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{name} \texttt{<string>}: Name of the minimal, common, or ardupilotmega dialect.
+  \item \texttt{version} \texttt{<number>}: MAVLink protocol version.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Dialect handle.
+
+\noindent Opens a bundled MAVLink message dialect.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{createmsg(dialect, id)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{dialect} \texttt{<Object>}: MAVLink dialect handle.
+  \item \texttt{id} \texttt{<number>}: Message ID or name.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Message ID and editable default payload.
+
+\noindent Creates a blank message from its dialect.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{msginfo(dialect, id)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{dialect} \texttt{<Object>}: MAVLink dialect handle.
+  \item \texttt{id} \texttt{<number>}: Message ID or name.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Message metadata and its wire fields.
+
+\noindent Returns the field definitions for a MAVLink message.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{mavlinktlog(filename, [dialect])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{filename} \texttt{<string>}: TLOG file path.
+  \item \texttt{dialect} \texttt{<Object>}: Bundled name or dialect handle.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Log summary and readmsg handle.
+
+\noindent Opens a recorded MAVLink telemetry log and indexes its messages.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{readmsg(log, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{log} \texttt{<Object>}: MAVLink telemetry log returned by mavlinktlog.
+  \item \texttt{args} \texttt{<*>}: MessageID, MessageName, SystemID, ComponentID and Time filters.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Table containing one payload timetable per group.
+
+\noindent Returns messages grouped by type, system, component and MAVLink version.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{mavlinkio([dialect], args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{dialect} \texttt{<Object>}: Dialect handle or bundled name.
+  \item \texttt{args} \texttt{<*>}: Optional protocol version, SystemID, ComponentID, ComponentType, and AutopilotType.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Client with connection and message methods.
+
+\noindent Creates a local MAVLink client without opening a connection.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{connect(client, type, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{client} \texttt{<Object>}: Local MAVLink client.
+  \item \texttt{type} \texttt{<string>}: UDP or Serial.
+  \item \texttt{args} \texttt{<*>}: Transport options.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Connection details, including the bound local port.
+
+\noindent Opens a MAVLink UDP or serial connection.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{disconnect(client, [connection])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{client} \texttt{<Object>}: Local MAVLink client.
+  \item \texttt{connection} \texttt{<Object>}: Connection handle or name to close.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}: Resolves after the native transports close.
+
+\noindent Closes one MAVLink transport or all transports owned by the client.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{sendmsg(client, message, [remote])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{client} \texttt{<Object>}: Local MAVLink client.
+  \item \texttt{message} \texttt{<Object>}: Message returned by createmsg.
+  \item \texttt{remote} \texttt{<Object>}: Target client identity for a learned UDP endpoint.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}: Resolves when transports accept the message.
+
+\noindent Sends a prepared MAVLink message through the client's open connections.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{mavlinkclient(client, system\_id, component\_id)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{client} \texttt{<Object>}: Local MAVLink client.
+  \item \texttt{system\_id} \texttt{<number>}: Remote system ID.
+  \item \texttt{component\_id} \texttt{<number>}: Remote component ID.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Remote identity.
+
+\noindent Creates an identity for a remote MAVLink client.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{mavlinksub(client, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{client} \texttt{<Object>}: Local MAVLink client.
+  \item \texttt{args} \texttt{<*>}: Remote client, topic name or ID, and BufferSize or NewMessageFcn options.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Subscription handle with latestmsgs and close.
+
+\noindent Subscribes to messages from a client, by optional remote and topic.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{latestmsgs(subscriber, [count])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{subscriber} \texttt{<Object>}: MAVLink subscription.
+  \item \texttt{count} \texttt{<number>}: Maximum number of messages, defaulting to the entire buffer.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array.<Object>>}: Received messages.
+
+\noindent Returns the latest messages with the most recent first without consuming the buffer.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{listConnections(client)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{client} \texttt{<Object>}: Local MAVLink client.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Table of open connections.
+
+\noindent Lists the open transports owned by a MAVLink client.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{listClients(client)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{client} \texttt{<Object>}: Local MAVLink client.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Table of remote identities.
+
+\noindent Lists remote system and component IDs seen on open transports.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{listTopics(client)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{client} \texttt{<Object>}: Local MAVLink client.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Table of topics and average message frequencies in Hz.
+
+\noindent Lists MAVLink message names received by a client.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{sendmail(recipients, subject, [message], [attachments], [options], [options.host], [options.from], [options.port], [options.secure], [options.requireTLS], [options.user], [options.password], [options.timeout], [options.profile], [options.saveProfile])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{recipients} \texttt{<string>}: Recipient addresses.
+  \item \texttt{subject} \texttt{<string>}: Subject line.
+  \item \texttt{message} \texttt{<string>}: Message text or one string per line.
+  \item \texttt{attachments} \texttt{<string>}: Local file paths or SMTP options.
+  \item \texttt{options} \texttt{<Object>}: SMTP settings or a stored profile.
+  \item \texttt{options.host} \texttt{<string>}: SMTP server.
+  \item \texttt{options.from} \texttt{<string>}: Sender address.
+  \item \texttt{options.port} \texttt{<number>}: SMTP port, default 587 or 465 for implicit TLS.
+  \item \texttt{options.secure} \texttt{<boolean>}: Use implicit TLS.
+  \item \texttt{options.requireTLS} \texttt{<boolean>}: Require STARTTLS when using a regular SMTP port.
+  \item \texttt{options.user} \texttt{<string>}: SMTP username.
+  \item \texttt{options.password} \texttt{<string>}: SMTP password.
+  \item \texttt{options.timeout} \texttt{<number>}: Delivery timeout in milliseconds.
+  \item \texttt{options.profile} \texttt{<string>}: Use a saved SMTP profile.
+  \item \texttt{options.saveProfile} \texttt{<string>}: Save the supplied settings under this profile name.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: SMTP response, accepted and rejected recipients, and message ID.
+
+\noindent Sends a plain-text email with optional local file attachments.
+
+\vspace{5mm}
 \noindent \codeBlock{\texttt{crc16xmodem(byte\_array)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
 
@@ -8179,6 +9966,20 @@ The MSL altitude is first converted to Ellipsoid altitude using the EGM96 geoid 
 
 
 \subsection{format}
+\vspace{5mm}
+\noindent \codeBlock{\texttt{rats(X, [width])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{X} \texttt{<number>}: Input values.
+  \item \texttt{width} \texttt{<number>}: Field precision and width.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<string>}: Text for a scalar or vector, or text rows for a matrix.
+
+\noindent Formats real or complex rational approximations in fixed-width fields.
+
 \vspace{5mm}
 \noindent \codeBlock{\texttt{getContentType(filePath, file\_path)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
@@ -9364,6 +11165,68 @@ timetable(times, \{ A: colA, B: colB \})
 \noindent Fills missing values for scalar/array/table.
 
 
+\subsection{database}
+\vspace{5mm}
+\noindent \codeBlock{\texttt{sqlite(path, [mode], [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{path} \texttt{<string>}: Database file, :memory:, or a libSQL/Turso SQL-over-HTTP endpoint.
+  \item \texttt{mode} \texttt{<string>}: Use create for a new local file, connect or readonly for an existing database, or pass an options object with a mode property.
+  \item \texttt{options} \texttt{<Object>}: Remote authToken and timeout in milliseconds. The remote database must already exist. Use a server-issued read-only token for remote readonly access.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<PRDC\_JSLAB\_SQLITE>>}: Open connection.
+
+\noindent Creates a local database or opens an existing local or remote database.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{sqlread(connection, name)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{connection} \texttt{<PRDC\_JSLAB\_SQLITE>}: Active connection.
+  \item \texttt{name} \texttt{<string>}: Table name.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<PRDC\_JSLAB\_TABLE>>}: Query results.
+
+\noindent Reads a named SQLite table using a connection.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{sqlwrite(connection, name, table)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{connection} \texttt{<PRDC\_JSLAB\_SQLITE>}: Active connection.
+  \item \texttt{name} \texttt{<string>}: Table name.
+  \item \texttt{table} \texttt{<PRDC\_JSLAB\_TABLE>}: Values to append.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<number>>}: Inserted row count.
+
+\noindent Appends a JSLAB table to a SQLite table.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{sqlupdate(connection, name, table, keys)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{connection} \texttt{<PRDC\_JSLAB\_SQLITE>}: Active connection.
+  \item \texttt{name} \texttt{<string>}: Table name.
+  \item \texttt{table} \texttt{<PRDC\_JSLAB\_TABLE>}: Updated values.
+  \item \texttt{keys} \texttt{<string>}: Matching columns.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<number>>}: Updated row count.
+
+\noindent Updates SQLite rows matched by explicit key columns.
+
+
 \subsection{render}
 \vspace{5mm}
 \noindent \codeBlock{\texttt{debounceIn(func, wait)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -9409,6 +11272,199 @@ timetable(times, \{ A: colA, B: colB \})
 
 
 \subsection{geometry}
+\vspace{5mm}
+\noindent \codeBlock{\texttt{quaternion([input], [second], [third], [fourth])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{input} \texttt{<number>}: Scalar part, component rows, Euler angles, or rotation data.
+  \item \texttt{second} \texttt{<number>}: Second component or form euler, eulerd, rotvec, rotvecd, rotmat, or axisangle.
+  \item \texttt{third} \texttt{<number>}: Third component, Euler sequence, or rotmat convention.
+  \item \texttt{fourth} \texttt{<number>}: Fourth component or Euler point/frame convention.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Quaternion with compact, norm, and algebra and rotation methods.
+
+\noindent Constructs scalar-first quaternions from components or from a rotation representation.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{eul2quat(eul, [sequence])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{eul} \texttt{<Array>}: Euler angles or rows of angles in the supplied sequence.
+  \item \texttt{sequence} \texttt{<string>}: Three-axis Euler sequence.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Quaternion component vector or rows.
+
+\noindent Converts intrinsic Euler angles in radians to scalar-first quaternion components.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{quat2eul(q, [sequence])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{q} \texttt{<Object>}: Quaternion or scalar-first component rows.
+  \item \texttt{sequence} \texttt{<string>}: Three-axis Euler sequence.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Euler vector or rows. At a singularity the last angle is zero.
+
+\noindent Converts quaternions to intrinsic Euler angles in radians.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{rotm2quat(R, [convention])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{R} \texttt{<Array>}: A 3 by 3 matrix or a 3 by 3 by N array of rotation pages.
+  \item \texttt{convention} \texttt{<string>}: Point or frame rotation matrices.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Quaternion component vector or rows.
+
+\noindent Converts proper rotation matrices to scalar-first quaternion components.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{quat2rotm(q, [convention])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{q} \texttt{<Object>}: Quaternion or scalar-first component rows.
+  \item \texttt{convention} \texttt{<string>}: Point or frame rotation matrices.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: A 3 by 3 matrix or a 3 by 3 by N array.
+
+\noindent Converts normalized quaternion rotations to matrices.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{parts(q)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{q} \texttt{<Object>}: Quaternion or quaternion array.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Scalar, i, j, and k component arrays in order.
+
+\noindent Splits quaternions into scalar-first component arrays.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{uminus(q)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{q} \texttt{<*>}: Quaternion or numeric value.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}: Negated quaternion or numeric result.
+
+\noindent Negates each component of a quaternion; supports ordinary numeric inputs.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{rdivide(q, divisor)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{q} \texttt{<*>}: Quaternion or numeric dividend.
+  \item \texttt{divisor} \texttt{<*>}: Quaternion or numeric divisor.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}: Element-wise quotient.
+
+\noindent Divides a quaternion by multiplying it on the right by the inverse divisor.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{exp(q, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{q} \texttt{<*>}: Quaternion or Math.js input.
+  \item \texttt{args} \texttt{<*>}: Arguments forwarded for a non-quaternion value.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}: Exponential of the input.
+
+\noindent Returns the exponential of a quaternion or a Math.js value.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{log(q, args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{q} \texttt{<*>}: Quaternion or Math.js input.
+  \item \texttt{args} \texttt{<*>}: Arguments forwarded for a non-quaternion value.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}: Logarithm of the input.
+
+\noindent Returns the principal logarithm of a quaternion or a Math.js value.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{power(q, exponent)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{q} \texttt{<*>}: Quaternion or numeric base.
+  \item \texttt{exponent} \texttt{<number>}: Real exponents.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<*>}: Element-wise powers.
+
+\noindent Raises quaternions or ordinary values to real powers element by element.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{rotvec(q)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{q} \texttt{<Object>}: Quaternion or quaternion array.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Rotation vector or array of rotation vectors in radians.
+
+\noindent Returns quaternion rotation vectors in radians.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{rotvecd(q)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{q} \texttt{<Object>}: Quaternion or quaternion array.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Rotation vector or array of rotation vectors in degrees.
+
+\noindent Returns quaternion rotation vectors in degrees.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{randrot(dimensions)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{dimensions} \texttt{<number>}: Square size, separate dimensions, or a vector of dimensions.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Quaternion value or batch.
+
+\noindent Generates uniformly distributed unit quaternions.
+
 \vspace{5mm}
 \noindent \codeBlock{\texttt{spaceSearch(args)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 
@@ -10579,6 +12635,58 @@ Discrete controllers use backward Euler for integral and derivative terms.
 - \textasciigrave{}x\textasciigrave{}: The parameters corresponding to the minimum function value.
 
 \noindent Performs search using the Nelder-Mead algorithm.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{lsqnonlin(residual, [x0], [lb], [ub], [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{residual} \texttt{<function>}: Residual function or problem with objective and x0 fields.
+  \item \texttt{x0} \texttt{<number>}: Initial parameters.
+  \item \texttt{lb} \texttt{<number>}: Lower bounds, or solver options when bounds are omitted.
+  \item \texttt{ub} \texttt{<number>}: Upper bounds.
+  \item \texttt{options} \texttt{<Object>}: Termination limits, tolerances, and finite-difference settings.
+Set SpecifyObjectiveGradient to receive [residual, jacobian] from the function.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Fitted x, residual, resnorm, exitflag, diagnostics, and an analytic Jacobian when supplied.
+
+\noindent Minimizes the sum of squares of a real residual array.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{lsqcurvefit(model, [x0], [xdata], [ydata], [lb], [ub], [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{model} \texttt{<function>}: Function of parameters and xdata, or a problem object.
+  \item \texttt{x0} \texttt{<number>}: Initial parameters.
+  \item \texttt{xdata} \texttt{<*>}: Input data passed to the model.
+  \item \texttt{ydata} \texttt{<number>}: Real observations matching the model output.
+  \item \texttt{lb} \texttt{<number>}: Lower bounds or solver options.
+  \item \texttt{ub} \texttt{<number>}: Upper bounds.
+  \item \texttt{options} \texttt{<Object>}: Options for lsqnonlin.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Object>}: Fitted parameters and least-squares diagnostics.
+
+\noindent Fits a model by minimizing its difference from observations.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{lsqnonneg(C, d, [options])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{C} \texttt{<Array>}: Coefficient matrix.
+  \item \texttt{d} \texttt{<Array>}: Observations.
+  \item \texttt{options} \texttt{<Object>}: Least-squares options, including ReturnStats.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Array>}: Coefficients or solver diagnostics with ReturnStats.
+
+\noindent Minimizes the squared residual of a linear system with nonnegative coefficients.
 
 \vspace{5mm}
 \noindent \codeBlock{\texttt{fminbnd(func, a, b, [tol])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
@@ -12675,6 +14783,126 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 \noindent \textbf{Returns:} \texttt{<string>}:
 
 \noindent Pretty string representation.
+
+
+\subsection{SQLite}
+\vspace{5mm}
+\noindent \code{\texttt{AutoCommit}}{\color{jsl-gray}\vspace{2mm}\hrule}\vspace{4mm}
+
+
+\noindent \textbf{Type:} \texttt{<Unknown>}
+
+\noindent Selects automatic commits or manual transactions.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{isopen()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Returns:} \texttt{<boolean>}: Connection state.
+
+\noindent Reports whether the underlying connection is available.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{fetch(sql, [params])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{sql} \texttt{<string>}: Parameterized SQL statement.
+  \item \texttt{params} \texttt{<Array>}: Positional or named parameters.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<PRDC\_JSLAB\_TABLE>>}: Query result.
+
+\noindent Executes a query and returns its results as a JSLAB table.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{execute(sql, [params])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{sql} \texttt{<string>}: SQL statement.
+  \item \texttt{params} \texttt{<Array>}: Positional or named parameters.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Change count and most recent insert row ID.
+
+\noindent Executes a single parameterized SQL statement.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{sqlread(name)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{name} \texttt{<string>}: SQL table name.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<PRDC\_JSLAB\_TABLE>>}: Table contents.
+
+\noindent Reads a named table.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{sqlwrite(name, table)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{name} \texttt{<string>}: SQL table name.
+  \item \texttt{table} \texttt{<PRDC\_JSLAB\_TABLE>}: Data to append.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<number>>}: Inserted row count.
+
+\noindent Creates a table if needed and appends rows in one transaction.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{sqlupdate(name, table, keys)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{name} \texttt{<string>}: SQL table name.
+  \item \texttt{table} \texttt{<PRDC\_JSLAB\_TABLE>}: Replacement values.
+  \item \texttt{keys} \texttt{<string>}: Matching columns.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<number>>}: Updated row count.
+
+\noindent Updates rows matched by key columns in a single transaction.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{commit()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}: Completion of the manual transaction commit.
+
+\noindent Commits pending writes in the current manual transaction.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{rollback()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}: Completion of the manual transaction rollback.
+
+\noindent Discards pending writes in the current manual transaction.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{export()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Uint8Array>>}: Database bytes. Commit or roll back any active transaction first.
+
+\noindent Exports the main database as a standalone SQLite file.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{close()}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Returns:} \texttt{<Promise.<void>>}: Completion of connection shutdown.
+
+\noindent Closes the connection and releases its workspace cleanup registration.
 
 
 \subsection{Window}

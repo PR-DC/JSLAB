@@ -169,6 +169,7 @@ class PRDC_JSLAB_SIMULATE_PARAMETERS {
         return;
       }
       var replacement = '';
+      var changed = !item.draft;
       var declaration_start = item.parameter.declaration_start == null ? item.parameter.source_start : item.parameter.declaration_start;
       if(item.draft) {
         var has_binding = obj.parameter_bindings.has(item.parameter.name);
@@ -181,6 +182,7 @@ class PRDC_JSLAB_SIMULATE_PARAMETERS {
           renames.push([item.parameter.name, item.draft.name.trim()]);
         }
         if(item.draft.description !== item.parameter.description) {
+          changed = true;
           var escaped_description = String(item.draft.description || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
           var description_range = item.parameter.description_range;
           var old_description = description_range ? replacement.slice(description_range.start - declaration_start,
@@ -198,6 +200,7 @@ class PRDC_JSLAB_SIMULATE_PARAMETERS {
           }
         }
         if(item.draft.type !== item.parameter.type) {
+          changed = true;
           var type_index = replacement.indexOf(item.parameter.type);
           if(type_index >= 0) {
             replacement = replacement.slice(0, type_index) + item.draft.type.trim() +
@@ -209,13 +212,15 @@ class PRDC_JSLAB_SIMULATE_PARAMETERS {
       }
       var key = item.parameter.source_start;
       if(!clauses.has(key)) {
-        clauses.set(key, { start: key, end: item.parameter.source_end, declarations: [] });
+        clauses.set(key, { start: key, end: item.parameter.source_end, declarations: [], changed: false });
       }
+      var clause = clauses.get(key);
+      clause.changed ||= changed;
       if(replacement) {
-        clauses.get(key).declarations.push(replacement);
+        clause.declarations.push(replacement);
       }
     });
-    source = obj.applySourcePatches(source, Array.from(clauses.values()).map(function(clause) {
+    source = obj.applySourcePatches(source, Array.from(clauses.values()).filter(clause => clause.changed).map(function(clause) {
       return { start: clause.start, end: clause.end, value: clause.declarations.join('\n') };
     }));
     var added = obj.parameter_draft.filter(function(parameter) {

@@ -9,7 +9,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { app, net, protocol } = require('electron');
-const { folder } = require('../../config/texlive.json');
+const { PRDC_APP_CONFIG } = require('../../config/config');
 
 /**
  * Exposes only the bundled TeX Live directory through a local URL scheme.
@@ -38,7 +38,7 @@ class PRDC_JSLAB_ELECTRON_LATEX_ASSETS {
     if(request.method !== 'GET') return missing();
     const url = new URL(request.url);
     if(url.host !== 'assets') return missing();
-    const root = await fs.realpath(path.join(app.getAppPath(), 'lib', folder)).catch(() => null);
+    const root = await fs.realpath(path.join(app.getAppPath(), 'lib', PRDC_APP_CONFIG.TEXLIVE_BUNDLE)).catch(() => null);
     if(!root) return missing();
     let name;
     try {

@@ -5,87 +5,104 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for table test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_TABLE_TEST_HELPER {
-
-  /**
-   * Creates sample table.
-   * @returns {*}
-   */
-  static makeSampleTable() {
-    return jsl.table.table(
-      [1, 2, 3],
-      ['c', 'a', 'b'],
-      { VariableNames: ['id', 'label'] }
-    );
-  }
-}
-
-
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { PRDC_JSLAB_LIB_INSPECTOR } = require('../inspector');
-const { PRDC_JSLAB_LIB_TABLE } = require('../table');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 var tests = new PRDC_JSLAB_TESTS();
 
 
 tests.add('table constructor creates correct shape and names', function(assert) {
-  var T = PRDC_JSLAB_SANDBOX_TESTS_TABLE_TEST_HELPER.makeSampleTable();
+  var T = jsl.table.table({ id: [1, 2, 3], label: ['c', 'a', 'b'] });
   assert.equal(T.height(), 3);
   assert.equal(T.width(), 2);
   assert.deepEqual(T.VariableNames, ['id', 'label']);
   assert.deepEqual(T.getVariable('id'), [1, 2, 3]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window'] });
 
-tests.add('table and timetable previews build only visible rows and report the full height', function(assert) {
-  const { table, format, lang } = jsl.inter;
-  const values = Array.from({ length: 256 }, (_, index) => index);
-  const input = [table.table({ reading: values }), table.timetable(values, { reading: values })];
-  let model;
-  const runtime = { context: {}, formatLang: jsl.formatLang.bind(jsl),
-    inter: { format, lang, env: { showInspector(value) { model = value; } } } };
-  const inspector = new PRDC_JSLAB_LIB_INSPECTOR(runtime);
-  for(const value of input) {
-    let reads = 0;
-    Object.defineProperty(value._columns.reading, '255', { get() { reads++; return 9999; } });
-    runtime.context.displayed = value;
-    inspector.inspectVariable('displayed', { max_rows: 2 });
-    assert.equal(reads, 0);
-    assert.equal(model.content.rows.length, 2);
-    assert.ok(model.meta_parts.some(part => part.endsWith('256 x 1')));
-    inspector.inspectVariable('displayed', { max_rows: 2, filter: '9999' });
-    assert.equal(model.content.rows.length, 1);
-    assert.equal(model.content.rows[0].cells[0].preview_text, '255');
-    assert.equal(value.getInspectorRows().length, 256);
+/**
+ * Checks the inspector's rendered table for a real workspace variable.
+ * @param {Object} assert Runner assertion service.
+ * @param {string} setup Command defining the test variable and tracked sample.
+ * @param {Object} options Inspector options.
+ * @param {Object} expected Expected visible row and column details.
+ * @returns {Promise<void>}
+ */
+async function checkTablePreview(assert, setup, options, expected) {
+  const { main } = gui_test_app;
+  const inspect = async (parameters, marker) => {
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main,
+      'inspectVariable("gui_preview_value", ' + JSON.stringify(parameters) + ');', marker);
+    return main.evaluate(() => {
+      const inspector = [...document.querySelectorAll('#command-window-messages .jslab-inspector')].at(-1);
+      const rows = Array.from(inspector.querySelectorAll('tbody tr'));
+      return {
+        meta: inspector.querySelector('.jslab-inspector-meta')?.textContent,
+        note: inspector.querySelector('.jslab-inspector-note')?.textContent,
+        columns: inspector.querySelectorAll('thead th').length,
+        rows: rows.map(row => Array.from(row.cells, cell => cell.textContent)),
+        last_path: rows.at(-1)?.lastElementChild?.dataset.path
+      };
+    });
+  };
+  try {
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main, setup, 'table-preview-ready');
+    const preview = await inspect(options, 'table-preview-rendered');
+    assert.equal(preview.rows.length, 2);
+    if(expected.columns) {
+      assert.equal(preview.columns, expected.columns);
+      assert.deepEqual(JSON.parse(preview.last_path), [1, 'shown']);
+      assert.ok(preview.note.includes(String(expected.columns + 1)));
+    } else {
+      assert.ok(preview.meta.split(' | ').some(part => part.endsWith('256 x 1')), preview.meta);
+    }
+    await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+      name: 'Inspector preview leaves hidden samples unread',
+      fun: function(assert) { assert.equal(globalThis.gui_preview_reads, 0); }
+    }, assert);
+    const filtered = await inspect({ ...options, filter: '9999' }, 'table-preview-filtered');
+    assert.equal(filtered.rows.length, 1);
+    assert.equal(filtered.rows[0][0], expected.filtered_row);
+    await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+      name: 'Inspector filtering reads the matching sample',
+      fun: function(assert, total) {
+        assert.ok(globalThis.gui_preview_reads > 0);
+        assert.equal(globalThis.gui_preview_value.getInspectorRows().length, total);
+      }
+    }, assert, expected.total);
+  } finally {
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main,
+      'delete globalThis.gui_preview_value; delete globalThis.gui_preview_reads;', 'table-preview-removed');
   }
-}, { tags: ['unit', 'table'] });
+}
 
-tests.add('table and timetable previews skip hidden columns until a filter needs them', function(assert) {
-  const { table, format, lang } = jsl.inter;
-  const columns = { shown: [1, 2], hidden: [3, 4] };
-  const tables = [table.table(columns, { RowNames: ['A', 'B'] }),
-    table.timetable([10, 20], columns, { RowNames: ['A', 'B'] })];
-  let model;
-  const runtime = { context: {}, formatLang: (_id, parts) => JSON.stringify(parts),
-    inter: { format, lang, env: { showInspector(value) { model = value; } } } };
-  const inspector = new PRDC_JSLAB_LIB_INSPECTOR(runtime);
-  for(const [index, value] of tables.entries()) {
-    let reads = 0;
-    Object.defineProperty(value._columns.hidden, '1', { get() { reads++; return 9999; } });
-    runtime.context.displayed = value;
-    const max_cols = 3 + index;
-    inspector.inspectVariable('displayed', { max_rows: 2, max_cols });
-    assert.equal(reads, 0);
-    assert.equal(model.content.columns.length, max_cols);
-    assert.deepEqual(model.content.rows[1].cells.at(-1).path, [1, 'shown']);
-    assert.ok(model.note_parts.includes(JSON.stringify({ shown: max_cols, total: max_cols + 1 })));
-    inspector.inspectVariable('displayed', { max_rows: 2, max_cols, filter: '9999' });
-    assert.equal(model.content.rows.length, 1);
-    assert.equal(model.content.rows[0].cells[0].preview_text, '1');
-    assert.ok(reads > 0);
-  }
-}, { tags: ['unit', 'table'] });
+if(globalThis.gui_test_app) {
+  tests.add('table and timetable previews build only visible rows and report the full height', async function(assert) {
+    for(const constructor of ['table', 'timetable']) {
+      const row_times = constructor === 'timetable' ? 'samples, ' : '';
+      await checkTablePreview(assert, `{
+        const samples = Array.from({ length: 256 }, (_, index) => index);
+        globalThis.gui_preview_reads = 0;
+        globalThis.gui_preview_value = ${constructor}(${row_times}{ reading: samples });
+        Object.defineProperty(gui_preview_value._columns.reading, '255', {
+          get() { globalThis.gui_preview_reads++; return 9999; }
+        });
+      }`, { max_rows: 2 }, { filtered_row: '255', total: 256 });
+    }
+  }, { tags: ['gui', 'table'], timeout_ms: 45000 });
+
+  tests.add('table and timetable previews skip hidden columns until a filter needs them', async function(assert) {
+    for(const [index, constructor] of ['table', 'timetable'].entries()) {
+      const row_times = constructor === 'timetable' ? '[10, 20], ' : '';
+      await checkTablePreview(assert, `{
+        globalThis.gui_preview_reads = 0;
+        globalThis.gui_preview_value = ${constructor}(${row_times}{ shown: [1, 2], hidden: [3, 4] },
+          { RowNames: ['A', 'B'] });
+        Object.defineProperty(gui_preview_value._columns.hidden, '1', {
+          get() { globalThis.gui_preview_reads++; return 9999; }
+        });
+      }`, { max_rows: 2, max_cols: 3 + index }, { columns: 3 + index, filtered_row: '1', total: 2 });
+    }
+  }, { tags: ['gui', 'table'], timeout_ms: 45000 });
+}
 
 tests.add('table CSV resolves columns once and preserves timetable metadata and escaping', function(assert) {
   const { table } = jsl.inter;
@@ -104,29 +121,31 @@ tests.add('table CSV resolves columns once and preserves timetable metadata and 
   value.getCell = (row, name) => row === 0 && name === '10' ? 'custom' : getCell(row, name);
   assert.equal(table.table2csv(value, { Delimiter: '|', WriteRowNames: true }),
     csv.replace('row 1|10|', 'row 1|custom|'));
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
-tests.add('writetable reports a failed host write without rejecting native success', function(assert) {
-  let write_result = false;
-  const env = { pathExtName: jsl.inter.env.pathExtName, writeFileSync: () => write_result };
-  const runtime = { app_path: jsl.app_path, registerClassDefinition() {},
-    currentString: jsl.currentString.bind(jsl), inter: { env, format: jsl.inter.format } };
-  const table = new PRDC_JSLAB_LIB_TABLE(runtime);
-  const value = PRDC_JSLAB_SANDBOX_TESTS_TABLE_TEST_HELPER.makeSampleTable();
-  assert.equal(table.writetable(value, 'ignored.csv'), false);
-  write_result = undefined;
-  assert.equal(table.writetable(value, 'ignored.csv'), true);
-}, { tags: ['unit', 'table'] });
+tests.add('writetable rejects invalid destinations and writes a valid CSV file', function(assert, directory) {
+  const { table } = jsl.inter;
+  const input = table.table({ id: [1, 2, 3], label: ['c', 'a', 'b'] });
+  assert.throws(() => table.writetable(input, ''), jsl.currentString(461));
+  const folder = pathJoin(directory, 'existing.csv');
+  assert.equal(mkdir(folder), true);
+  assert.throws(() => table.writetable(input, folder), /@writeFileSync:/);
+  assert.equal(existDirectory(folder), true);
+  assert.equal(existFile(folder), false);
+  const file = pathJoin(directory, 'table.csv');
+  assert.equal(table.writetable(input, file), true);
+  assert.deepEqual(table.readtable(file).toArray(), input.toArray());
+}, { tags: ['table', 'command-window'], workspace_directory: {} });
 
 tests.add('setVariable and hasVariable update table columns', function(assert) {
-  var T = PRDC_JSLAB_SANDBOX_TESTS_TABLE_TEST_HELPER.makeSampleTable();
+  var T = jsl.table.table({ id: [1, 2, 3], label: ['c', 'a', 'b'] });
   T.setVariable('score', [10, 20, 30]);
   assert.equal(T.hasVariable('score'), true);
   assert.deepEqual(T.getVariable('score'), [10, 20, 30]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window'] });
 
 tests.add('selectvars and removevars return projected tables', function(assert) {
-  var T = PRDC_JSLAB_SANDBOX_TESTS_TABLE_TEST_HELPER.makeSampleTable();
+  var T = jsl.table.table({ id: [1, 2, 3], label: ['c', 'a', 'b'] });
   var selected = T.selectvars(['label']);
   assert.deepEqual(selected.VariableNames, ['label']);
   assert.equal(selected.width(), 1);
@@ -134,10 +153,10 @@ tests.add('selectvars and removevars return projected tables', function(assert) 
   var removed = T.removevars(['label']);
   assert.deepEqual(removed.VariableNames, ['id']);
   assert.equal(removed.width(), 1);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window'] });
 
-tests.add('table projections with no columns preserve row count and names across subsets and saves', async function(assert) {
-  const table = PRDC_JSLAB_SANDBOX_TESTS_TABLE_TEST_HELPER.makeSampleTable();
+tests.add('table projections with no columns preserve row count and names across subsets and saves', async function(assert, directory) {
+  const table = jsl.table.table({ id: [1, 2, 3], label: ['c', 'a', 'b'] });
   const named = jsl.table.table({ reading: [12, 13, 14] }, { RowNames: ['a', 'b', 'c'] });
   const removed = table.removevars(table.VariableNames);
   const selected = named.selectvars([]);
@@ -147,20 +166,33 @@ tests.add('table projections with no columns preserve row count and names across
   assert.deepEqual(selected.size(), [3, 0]);
   assert.deepEqual(selected.subsetRows([2, 0]).RowNames, ['c', 'a']);
 
-  const serializer = jsl.inter.basic._workspace_serializer;
   const timetable = jsl.table.timetable([10, 20], { reading: [1, 2] }, { RowTimesName: 'SampleTime' });
-  for(const value of [removed, selected, timetable]) {
-    const payload = serializer.serializeObject(value);
-    const node = payload.nodes[payload.root.$ref];
-    assert.equal(Object.hasOwn(node.properties, 'jsl'), false);
-    assert.equal(Object.hasOwn(node.properties, '_jsl'), false);
-    Object.assign(node.properties, { jsl: null, _jsl: null });
-    const { value: restored } = await serializer.deserializeObject(payload);
-    assert.deepEqual(restored.toJSON(), value.toJSON());
-    assert.equal(restored.jsl, jsl);
-    assert.equal(restored._jsl, jsl);
+  const values = [removed, selected, timetable];
+  const file = pathJoin(directory, 'tables.json');
+  globalThis.gui_saved_tables = values;
+  try {
+    save(file, 'gui_saved_tables');
+    const payload = JSON.parse(readFile(file, 'utf8'));
+    const table_nodes = Object.values(payload.nodes).filter(node =>
+      ['PRDC_JSLAB_TABLE', 'PRDC_JSLAB_TIMETABLE'].includes(node.class_name));
+    assert.equal(table_nodes.length, values.length);
+    for(const node of table_nodes) {
+      assert.equal(Object.hasOwn(node.properties, 'jsl'), false);
+      assert.equal(Object.hasOwn(node.properties, '_jsl'), false);
+      Object.assign(node.properties, { jsl: null, _jsl: null });
+    }
+    assert.ok(writeFile(file, JSON.stringify(payload)) !== false);
+    const scope = {};
+    assert.ok(await load(scope, file));
+    for(const [index, value] of scope.gui_saved_tables.entries()) {
+      assert.deepEqual(value.toJSON(), values[index].toJSON());
+      assert.equal(value.jsl, jsl);
+      assert.equal(value._jsl, jsl);
+    }
+  } finally {
+    delete globalThis.gui_saved_tables;
   }
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window'], workspace_directory: {} });
 
 tests.add('array and record conversion keep rows when there are no variables', function(assert) {
   const { table } = jsl;
@@ -175,7 +207,7 @@ tests.add('array and record conversion keep rows when there are no variables', f
     assert.deepEqual(named.RowNames, ['first', 'second']);
     assert.deepEqual(named.toArray(), [[], []]);
   }
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('column transformations keep row counts and labels on a zero-column table', function(assert) {
   const named = jsl.table.table({ reading: [12, 13] }, { RowNames: ['first', 'second'] }).selectvars([]);
@@ -191,7 +223,7 @@ tests.add('column transformations keep row counts and labels on a zero-column ta
       assert.deepEqual(result.RowNames, input.RowNames);
     }
   }
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('timetables with row times and names can have no data variables', function(assert) {
   const value = jsl.table.timetable([10, 20], { RowTimesName: 'Sample', RowNames: ['a', 'b'] });
@@ -201,7 +233,7 @@ tests.add('timetables with row times and names can have no data variables', func
   assert.deepEqual(subset.RowTimes, [20]);
   assert.deepEqual(subset.RowNames, ['b']);
   assert.equal(subset.RowTimesName, 'Sample');
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('timetable cell writes distinguish numeric indices from numeric column names', function(assert) {
   const value = jsl.table.timetable([10, 20], [1, 2], [3, 4], { VariableNames: ['reading', '0'], RowTimesName: 'Sample' });
@@ -211,30 +243,30 @@ tests.add('timetable cell writes distinguish numeric indices from numeric column
   assert.equal(value.getCell(0, 0), 11);
   assert.deepEqual(value.getVariable('0'), [3, 12]);
   assert.deepEqual(value.RowTimes, [30, 20]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('renamevars renames columns', function(assert) {
-  var T = PRDC_JSLAB_SANDBOX_TESTS_TABLE_TEST_HELPER.makeSampleTable();
+  var T = jsl.table.table({ id: [1, 2, 3], label: ['c', 'a', 'b'] });
   var R = T.renamevars(['label'], ['name']);
   assert.equal(R.hasVariable('name'), true);
   assert.equal(R.hasVariable('label'), false);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window'] });
 
 tests.add('sortrows sorts by selected variable', function(assert) {
-  var T = PRDC_JSLAB_SANDBOX_TESTS_TABLE_TEST_HELPER.makeSampleTable();
+  var T = jsl.table.table({ id: [1, 2, 3], label: ['c', 'a', 'b'] });
   var S = T.sortrows('label', 'asc');
   assert.deepEqual(S.getVariable('label'), ['a', 'b', 'c']);
   assert.deepEqual(S.getVariable('id'), [2, 3, 1]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window'] });
 
 tests.add('sortrows preserves equal row order when sorting in descending order', function(assert) {
   const columns = { value: [2, null, 1, undefined, 2], id: [1, 2, 3, 4, 5] };
   const sorted = jsl.table.table(columns).sortrows('value', 'desc');
   assert.deepEqual(sorted.getVariable('id'), [1, 5, 3, 2, 4]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('filter and rows return subsets', function(assert) {
-  var T = PRDC_JSLAB_SANDBOX_TESTS_TABLE_TEST_HELPER.makeSampleTable();
+  var T = jsl.table.table({ id: [1, 2, 3], label: ['c', 'a', 'b'] });
   var F = T.filter(function(row) {
     return row.id >= 2;
   });
@@ -244,14 +276,14 @@ tests.add('filter and rows return subsets', function(assert) {
   var R = T.rows([0, 2]);
   assert.equal(R.height(), 2);
   assert.deepEqual(R.getVariable('id'), [1, 3]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window'] });
 
 tests.add('table2array and array2table are consistent', function(assert) {
-  var T = PRDC_JSLAB_SANDBOX_TESTS_TABLE_TEST_HELPER.makeSampleTable();
+  var T = jsl.table.table({ id: [1, 2, 3], label: ['c', 'a', 'b'] });
   var A = jsl.table.table2array(T);
   var T2 = jsl.table.array2table(A, { VariableNames: ['id', 'label'] });
   assert.deepEqual(T2.toArray(), T.toArray());
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window'] });
 
 tests.add('groupsummary aggregates grouped values', function(assert) {
   var T = jsl.table.table(
@@ -263,7 +295,7 @@ tests.add('groupsummary aggregates grouped values', function(assert) {
   assert.equal(G.height(), 2);
   assert.ok(G.getVariable('val_sum').includes(3));
   assert.ok(G.getVariable('val_sum').includes(30));
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('groupsummary keeps grouping variables when generated column names collide', function(assert) {
   const { table } = jsl;
@@ -276,7 +308,7 @@ tests.add('groupsummary keeps grouping variables when generated column names col
     GroupCount_2: [1, 2],
     value_mean_2: [1, 2.5]
   });
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('varfun scans a large column without copying it for built-in aggregates', function(assert) {
   const samples = new Float64Array(200000).fill(2);
@@ -296,7 +328,7 @@ tests.add('varfun scans a large column without copying it for built-in aggregate
   assert.deepEqual(result.getVariable('custom_samples'), [123]);
   assert.equal(T.getVariable('samples')[0], 2);
   assert.deepEqual(jsl.table.ismissing(new Float64Array([0, NaN, Infinity])), [false, true, false]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('fillmissing handles scalar arrays and table columns', function(assert) {
   var scalar = jsl.table.fillmissing([1, null, 3], 'constant', 0);
@@ -305,7 +337,7 @@ tests.add('fillmissing handles scalar arrays and table columns', function(assert
   var T = jsl.table.table([1, null, 3], { VariableNames: ['v'] });
   var F = T.fillmissing('constant', 0);
   assert.deepEqual(F.getVariable('v'), [1, 0, 3]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('retime infers the earliest bucket from a large unsorted timetable', function(assert) {
   const row_count = 150000;
@@ -315,7 +347,7 @@ tests.add('retime infers the earliest bucket from a large unsorted timetable', f
   const output = input.retime(100000, 'sum');
   assert.deepEqual(output.RowTimes.map(time => time.getTime()), [1, 100001]);
   assert.deepEqual(output.getVariable('sum_reading'), [100000, 50000]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('retime rejects invalid timestamps and zero-duration buckets before aggregating', function(assert) {
   const invalid = jsl.table.timetable([0, new Date(NaN)], { reading: [1, 2] });
@@ -328,7 +360,7 @@ tests.add('retime rejects invalid timestamps and zero-duration buckets before ag
   const output = mixed.retime('2 s', 'sum');
   assert.deepEqual(output.RowTimes.map(time => time.getTime()), [1000, 3000]);
   assert.deepEqual(output.getVariable('sum_reading'), [3, 3]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('join merges two tables on common key', function(assert) {
   var L = jsl.table.table([1, 2], ['a', 'b'], { VariableNames: ['id', 'left'] });
@@ -337,7 +369,7 @@ tests.add('join merges two tables on common key', function(assert) {
   assert.equal(J.height(), 2);
   assert.equal(J.hasVariable('left'), true);
   assert.equal(J.hasVariable('right'), true);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('outerjoin builds columns directly and preserves duplicate matches and unmatched row order', function(assert) {
   const { table } = jsl;
@@ -355,7 +387,7 @@ tests.add('outerjoin builds columns directly and preserves duplicate matches and
   assert.deepEqual(joined.getVariable('L'), [1, 1, 2, 2, 3, null]);
   assert.deepEqual(joined.getVariable('R'), [4, 5, 4, 5, null, 6]);
   assert.equal(height_reads, 2);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('joins respect custom cell access for both keys and output values', function(assert) {
   const { table } = jsl;
@@ -363,7 +395,7 @@ tests.add('joins respect custom cell access for both keys and output values', fu
   const right = table.table({ id: ['A'], R: [2] });
   right.getCell = (_row, name) => name === 'id' ? 'a' : 20;
   assert.deepEqual(table.innerjoin(left, right, { Keys: 'id' }).toArray(), [[ 'a', 1, 20 ]]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('table joins and summaries keep distinct missing and nonfinite keys separate', function(assert) {
   const keys = [null, undefined, NaN, Infinity, -Infinity, 1n, 1, '1'];
@@ -379,7 +411,7 @@ tests.add('table joins and summaries keep distinct missing and nonfinite keys se
   assert.equal(grouped.height(), keys.length);
   assert.deepEqual(grouped.getVariable('GroupCount'), keys.map(() => 1));
   assert.deepEqual(grouped.getVariable('value_sum'), values);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('joins keep conflicting column names and values distinct in matched and unmatched rows', function(assert) {
   const left = jsl.table.table({ id: [1, 2], value: ['left 1', 'left 2'], value_right: ['reserved 1', 'reserved 2'] });
@@ -395,7 +427,7 @@ tests.add('joins keep conflicting column names and values distinct in matched an
   const empty = left.innerjoin(right.rows([1]), options);
   assert.deepEqual(empty.VariableNames, outer.VariableNames);
   assert.equal(empty.height(), 0);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('table cell reads do not scan the variable names for existing columns', function(assert) {
   const names = Array.from({ length: 100 }, (_, index) => 'channel' + index);
@@ -411,7 +443,7 @@ tests.add('table cell reads do not scan the variable names for existing columns'
   assert.deepEqual(names.map(name => table.getCell(0, name)), names.map((_name, index) => index));
   assert.equal(scans, 0);
   assert.throws(() => table.getCell(0, 'absent'));
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('joins preserve values for numeric-looking column names', function(assert) {
   const left = jsl.table.table({ id: [1], label: ['left'] });
@@ -419,7 +451,7 @@ tests.add('joins preserve values for numeric-looking column names', function(ass
   const joined = left.join(right, { Keys: ['id'] });
   assert.deepEqual(joined.VariableNames, ['id', 'label', '2']);
   assert.deepEqual(joined.toArray(), [[1, 'left', 'right']]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('table construction and transformations keep numeric column names attached to their values', function(assert) {
   const options = { VariableNames: ['label', '2'] };
@@ -432,44 +464,37 @@ tests.add('table construction and transformations keep numeric column names atta
   assert.deepEqual(input.selectvars(['2', 'label']).toArray(), [[3, 'A'], [null, 'B']]);
   assert.deepEqual(input.fillmissing('constant', 0).toArray(), [['A', 3], ['B', 0]]);
   assert.deepEqual(jsl.table.table({ A: [1], B: [2] }, { VariableNames: ['B', 'A'] }).toArray(), [[1, 2]]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window', 'runtime-workspace-data'] });
 
-tests.add('one-column CSV round trips preserve rows with missing cells', function(assert) {
-  let csv;
-  const env = { checkFile: () => true, readFileSync: () => csv };
-  const runtime = { app_path: jsl.app_path, registerClassDefinition() {},
-    currentString: jsl.currentString.bind(jsl), inter: { env, format: jsl.inter.format } };
-  const table = new PRDC_JSLAB_LIB_TABLE(runtime);
+tests.add('one-column CSV round trips preserve rows with missing cells', function(assert, directory) {
+  const { table } = jsl.inter;
   const input = table.table({ reading: [null, 2, ' ', null] });
-
   for(const headers of [true, false]) {
-    csv = table.table2csv(input, { WriteVariableNames: headers });
-    const output = table.readtable('fixture.csv', { ReadVariableNames: headers });
+    const file = pathJoin(directory, headers ? 'named.csv' : 'unnamed.csv');
+    assert.equal(table.writetable(input, file, { WriteVariableNames: headers }), true);
+    const output = table.readtable(file, { ReadVariableNames: headers });
     assert.deepEqual(output.getVariable(output.VariableNames[0]), [null, 2, null, null]);
   }
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window'], workspace_directory: {} });
 
-tests.add('readtable and readtimetable preserve numeric CSV headers in file order', function(assert) {
-  const env = { checkFile: () => true, readFileSync: () => 'time,label,2\n1000,A,3\n2000,B,4\n' };
-  const runtime = { app_path: jsl.app_path, registerClassDefinition() {},
-    currentString: jsl.currentString.bind(jsl), inter: { env, format: jsl.inter.format } };
-  const table = new PRDC_JSLAB_LIB_TABLE(runtime);
-  const rows = table.readtable('fixture.csv');
+tests.add('readtable and readtimetable preserve numeric CSV headers in file order', function(assert, directory) {
+  const { table } = jsl.inter;
+  const file = pathJoin(directory, 'fixture.csv');
+  assert.ok(writeFile(file, 'time,label,2\n1000,A,3\n2000,B,4\n') !== false);
+  const rows = table.readtable(file);
   assert.deepEqual(rows.VariableNames, ['time', 'label', '2']);
   assert.deepEqual(rows.toArray(), [[1000, 'A', 3], [2000, 'B', 4]]);
-  const timed = table.readtimetable('fixture.csv');
+  const timed = table.readtimetable(file);
   assert.deepEqual(timed.RowTimes.map(time => time.getTime()), [1000, 2000]);
   assert.deepEqual(timed.VariableNames, ['label', '2']);
   assert.deepEqual(timed.toArray(), [['A', 3], ['B', 4]]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window'], workspace_directory: {} });
 
-tests.add('CSV headers and record fields keep their values when they match object properties', function(assert) {
-  const env = { checkFile: () => true,
-    readFileSync: () => 'time,__proto__,constructor,toString\n1000,A,B,C\n2000,D,E,F\n' };
-  const runtime = { app_path: jsl.app_path, registerClassDefinition() {},
-    currentString: jsl.currentString.bind(jsl), inter: { env, format: jsl.inter.format } };
-  const table = new PRDC_JSLAB_LIB_TABLE(runtime);
-  const rows = table.readtable('fixture.csv');
+tests.add('CSV headers and record fields keep their values when they match object properties', function(assert, directory) {
+  const { table } = jsl.inter;
+  const file = pathJoin(directory, 'fixture.csv');
+  assert.ok(writeFile(file, 'time,__proto__,constructor,toString\n1000,A,B,C\n2000,D,E,F\n') !== false);
+  const rows = table.readtable(file);
   assert.deepEqual(rows.VariableNames, ['time', '__proto__', 'constructor', 'toString']);
   assert.deepEqual(rows.getVariable('__proto__'), ['A', 'D']);
   assert.deepEqual(rows.rows(row => row.__proto__ === 'D').toArray(), [[2000, 'D', 'E', 'F']]);
@@ -479,12 +504,12 @@ tests.add('CSV headers and record fields keep their values when they match objec
   assert.deepEqual(rows.toColumns().__proto__, ['A', 'D']);
   assert.deepEqual(rows.selectvars('constructor').addvars({ ['__proto__']: [1, 2] }).toArray(),
     [['B', 1], ['E', 2]]);
-  const timed = table.readtimetable('fixture.csv');
+  const timed = table.readtimetable(file);
   assert.deepEqual(timed.toArray(), [['A', 'B', 'C'], ['D', 'E', 'F']]);
   assert.equal(timed.toObjectRows()[0].__proto__, 'A');
 
   const mixed = table.struct2table([{ constructor: 'B', toString: 'C' }, {}]);
   assert.deepEqual(mixed.toArray(), [['B', 'C'], [undefined, undefined]]);
-}, { tags: ['unit', 'table'] });
+}, { tags: ['table', 'command-window'], workspace_directory: {} });
 
 exports.MODULE_TESTS = tests;

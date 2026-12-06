@@ -10,9 +10,15 @@ const { promises: fs, constants } = require('fs');
 const os = require('os');
 const path = require('path');
 const { fileURLToPath, pathToFileURL } = require('url');
+const { setTimeout, clearTimeout } = require('node:timers');
 
 /** Resolves optional desktop Arduino tools and opens their stdio transport. */
 class PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_ADAPTER {
+
+  /**
+   * Configures tool discovery and process launch for the desktop adapter.
+   * @param {Object} [options] Environment, installation paths, and optional process launcher overrides.
+   */
   constructor(options = {}) {
     this.env = options.env || process.env;
     this.home = options.home || os.homedir();
@@ -23,7 +29,10 @@ class PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_ADAPTER {
     this.discovery = undefined;
   }
 
-  /** Shares concurrent discovery and allows a new project to retry missing tools. */
+  /**
+   * Shares concurrent discovery and allows a new project to retry missing tools.
+   * @returns {Promise<Object|undefined>} Discovered tools and CLI configuration, if available.
+   */
   resolve() {
     if(!this.discovery) {
       this.discovery = this._discover().catch(() => undefined).then(tools => {
@@ -34,7 +43,10 @@ class PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_ADAPTER {
     return this.discovery;
   }
 
-  /** Checks PATH and the resource directories of common Arduino IDE installations. */
+  /**
+   * Checks PATH and the resource directories of common Arduino IDE installations.
+   * @returns {Promise<Object|undefined>} Paths to all required tools and any available CLI configuration.
+   */
   async _discover() {
     const windows = this.platform === 'win32';
     const env = this.env;
@@ -71,7 +83,12 @@ class PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_ADAPTER {
     return { server: matches[0], cli: matches[1], clangd: matches[2], config };
   }
 
-  /** Returns the first existing absolute file with the requested access. */
+  /**
+   * Returns the first existing absolute file with the requested access.
+   * @param {string[]} candidates Candidate executable or configuration paths in search order.
+   * @param {number} [mode] Access flags for the filesystem check.
+   * @returns {Promise<string|undefined>} First usable absolute path.
+   */
   async _findFile(candidates, mode = constants.R_OK) {
     for(const file of new Set(candidates)) {
       if(!file || !path.isAbsolute(file)) continue;
@@ -83,7 +100,13 @@ class PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_ADAPTER {
     }
   }
 
-  /** Starts an optional server for one sketch. */
+  /**
+   * Starts an optional server for one sketch.
+   * @param {Object} project Sketch root, board identifier, and optional build settings.
+   * @param {Function} on_notification Receives server notifications.
+   * @param {Function} on_close Receives notification when the server exits.
+   * @returns {Promise<PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_CONNECTION|undefined>} Running connection when the tools are installed.
+   */
   async connect(project, on_notification, on_close) {
     const tools = await this.resolve();
     if(!tools) return undefined;
@@ -105,7 +128,12 @@ class PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_ADAPTER {
     });
   }
 
-  /** Adds project build flags to the server's Arduino CLI requests. */
+  /**
+   * Adds project build flags to the server's Arduino CLI requests.
+   * @param {Object} tools Discovered CLI executable and configuration paths.
+   * @param {Object} project Sketch root and optional build property.
+   * @returns {Promise<Object>} Launcher path, configuration, environment, and any required cleanup.
+   */
   async _prepareCLI(tools, project) {
     const custom_build = typeof project.build_property === 'string' && project.build_property.length > 0;
     if(!custom_build && tools.config) return { file: tools.cli, env: this.env, config: tools.config };
@@ -137,10 +165,25 @@ class PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_ADAPTER {
       JSLAB_ARDUINO_REAL_CLI: tools.cli, JSLAB_ARDUINO_BUILD_PROPERTY: project.build_property } };
   }
 
+  /**
+   * Converts a local filename to a language-server document URI.
+   * @param {string} file Local filename.
+   * @returns {string} File URI.
+   */
   toURI(file) { return pathToFileURL(file).href; }
+
+  /**
+   * Converts a language-server document URI to a local filename.
+   * @param {string} uri File URI from the language server.
+   * @returns {string} Local filename.
+   */
   fromURI(uri) { return fileURLToPath(uri); }
 
-  /** Reads a board attached by Arduino CLI when the sketch has no JSLAB board setting. */
+  /**
+   * Reads a board attached by Arduino CLI when the sketch has no JSLAB board setting.
+   * @param {string} root Root of the sketch project.
+   * @returns {Promise<string|undefined>} Fully qualified board name when configured.
+   */
   async readSketchBoard(root) {
     const { load, JSON_SCHEMA } = require('js-yaml');
     const sketch = load(await fs.readFile(path.join(root, 'sketch.yaml'), 'utf8'), { schema: JSON_SCHEMA });
@@ -150,6 +193,13 @@ class PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_ADAPTER {
 
 /** Handles length-prefixed LSP messages over one child process. */
 class PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_CONNECTION {
+
+  /**
+   * Attaches the language-server transport to the spawned process.
+   * @param {ChildProcess} child Arduino language server process.
+   * @param {Function} on_notification Receives notifications from the server.
+   * @param {Function} on_close Receives notification when the connection ends.
+   */
   constructor(child, on_notification, on_close) {
     this.child = child;
     this.on_notification = on_notification;
@@ -165,7 +215,13 @@ class PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_CONNECTION {
     child.once('close', () => this._finish());
   }
 
-  /** Sends a request and bounds the time an editor operation can wait. */
+  /**
+   * Sends a request and bounds the time an editor operation can wait.
+   * @param {string} method Language Server Protocol method.
+   * @param {Object} params Request payload.
+   * @param {number} [timeout] Maximum wait in milliseconds.
+   * @returns {Promise<*>} Server result, or undefined after an error or timeout.
+   */
   request(method, params, timeout = 5000) {
     if(this.closed || !this.child.stdin.writable) return Promise.resolve(undefined);
     const id = ++this.next_id;
@@ -179,17 +235,32 @@ class PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_CONNECTION {
     });
   }
 
-  /** Sends an LSP notification on the current connection. */
+  /**
+   * Sends an LSP notification on the current connection.
+   * @param {string} method Language Server Protocol method.
+   * @param {Object} params Notification payload.
+   * @returns {void}
+   */
   notify(method, params) {
     this._send({ method, params });
   }
 
+  /**
+   * Writes a framed JSON-RPC message to standard input.
+   * @param {Object} message JSON-RPC message.
+   * @returns {void} No result is returned.
+   */
   _send(message) {
     if(this.closed || !this.child.stdin.writable) return;
     const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...message }));
     this.child.stdin.write(Buffer.concat([Buffer.from('Content-Length: ' + body.length + '\r\n\r\n'), body]));
   }
 
+  /**
+   * Buffers standard output and extracts complete Content-Length frames.
+   * @param {Buffer} chunk Received standard-output bytes.
+   * @returns {void} No result is returned.
+   */
   _receive(chunk) {
     this.buffer = Buffer.concat([this.buffer, chunk]);
     while(!this.closed) {
@@ -219,6 +290,11 @@ class PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_CONNECTION {
     }
   }
 
+  /**
+   * Delivers server responses, notifications, and incoming requests.
+   * @param {Object} message Parsed JSON-RPC message.
+   * @returns {void} No result is returned.
+   */
   _dispatch(message) {
     if(message.method) {
       if(message.id === undefined) {
@@ -240,7 +316,10 @@ class PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_CONNECTION {
     }
   }
 
-  /** Requests graceful exit and terminates an unresponsive server. */
+  /**
+   * Requests graceful exit and terminates an unresponsive server.
+   * @returns {void} Shutdown completes asynchronously through the process exit handler.
+   */
   close() {
     if(this.closed || this.closing) return;
     this.closing = true;
@@ -253,12 +332,19 @@ class PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_CONNECTION {
     });
   }
 
-  /** Signals exit while the owning renderer is unloading. */
+  /**
+   * Signals exit while the owning renderer is unloading.
+   * @returns {void} No result is returned.
+   */
   unload() {
     this.notify('exit');
     this.child.stdin.end();
   }
 
+  /**
+   * Settles pending requests and releases the process connection.
+   * @returns {void} No result is returned.
+   */
   _finish() {
     if(this.closed) return;
     this.closed = true;

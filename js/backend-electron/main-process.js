@@ -9,7 +9,7 @@ const { PRDC_JSLAB_ELECTRON_FILES } = require('./files');
 const { PRDC_JSLAB_ELECTRON_WINDOW_MANAGER } = require('./window-manager');
 const { PRDC_JSLAB_ELECTRON_SANDBOX_HOST } = require('./sandbox-host');
 
-const { app, BrowserWindow, ipcMain, dialog, powerSaveBlocker, shell, Menu, MenuItem, desktopCapturer } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, powerSaveBlocker, shell, Menu, MenuItem, desktopCapturer, clipboard } = require('electron');
 
 const contextMenu = require('electron-context-menu');
 const fs = require('fs');
@@ -358,6 +358,78 @@ class PRDC_JSLAB_ELECTRON_MAIN_PROCESS {
       return false;
     });
 
+    ipcMain.handle('JSLAB_CLIPBOARD_WRITE', async (event, text) => {
+      const owner = event.sender;
+      if(owner !== obj._liveContents(obj.win_sandbox) || event.senderFrame !== owner.mainFrame || typeof text !== 'string') {
+        throw new Error(/* lang-fixed */ 'Invalid workspace clipboard request.');
+      }
+      try {
+        await clipboard.writeText(text);
+        return { success: true };
+      } catch(error) {
+        return { success: false, error: String(error?.message || error) };
+      }
+    });
+
+    ipcMain.on('JSLAB_WINDOW_CLIPBOARD', (event, action, text) => {
+      const owner = event.sender;
+      const valid_window = owner === obj._liveContents(obj.win_editor) ||
+        [...obj.terminal_windows.values()].some(record => owner === obj._liveContents(record.win));
+      if(obj.is_app_quitting || !valid_window || event.senderFrame !== owner.mainFrame ||
+          (action !== 'read' && !(action === 'write' && typeof text === 'string'))) {
+        event.returnValue = { error: /* lang-fixed */ 'Invalid window clipboard request.' };
+        return;
+      }
+      try {
+        event.returnValue = { value: action === 'read' ? clipboard.readText() : clipboard.writeText(text) };
+      } catch(error) {
+        event.returnValue = { error: String(error?.message || error) };
+      }
+    });
+
+    ipcMain.handle('JSLAB_BLUETOOTH', async (event, action, request) => {
+      const owner = event.sender;
+      if(owner !== obj._liveContents(obj.win_sandbox) || event.senderFrame !== owner.mainFrame) {
+        throw new Error(/* lang-fixed */ 'Bluetooth is only available to the desktop workspace.');
+      }
+      if(action === 'cancel') return obj.runtime.cancelBluetooth(owner, request?.key);
+      if(action !== 'request' || obj.is_app_quitting) throw new Error(/* lang-fixed */ 'Invalid Bluetooth request.');
+      return obj.runtime.requestBluetooth(owner, request);
+    });
+
+    const mail_requests = new Map();
+    ipcMain.handle('JSLAB_SMTP', async (event, action, id, request) => {
+      const owner = event.sender;
+      if(owner !== obj._liveContents(obj.win_sandbox) || event.senderFrame !== owner.mainFrame ||
+          typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id)) {
+        throw new Error(obj.currentString(798));
+      }
+      if(action === 'cancel') {
+        const pending = mail_requests.get(id);
+        if(pending?.owner === owner) pending.controller.abort();
+        return;
+      }
+      if(action !== 'send' || obj.is_app_quitting || mail_requests.has(id)) {
+        throw new Error(obj.currentString(798));
+      }
+      const controller = new AbortController();
+      const unwatch = obj._watchRendererRetirement(owner, () => controller.abort());
+      mail_requests.set(id, { owner, controller });
+      try {
+        const { PRDC_JSLAB_ELECTRON_MAIL } = require('./mail');
+        return await PRDC_JSLAB_ELECTRON_MAIL.send(request, obj.store, number => obj.currentString(number),
+          controller.signal);
+      } catch(error) {
+        if(controller.signal.aborted && (error?.name === 'AbortError' || error?.code === 'EABORT')) {
+          return { canceled: true };
+        }
+        throw error;
+      } finally {
+        mail_requests.delete(id);
+        unwatch();
+      }
+    });
+
     ipcMain.handle('JSLAB_ASSISTANT_SETTINGS_GET', function() {
       return obj.assistant.request('JSLAB_ASSISTANT_SETTINGS_GET');
     });
@@ -441,22 +513,23 @@ class PRDC_JSLAB_ELECTRON_MAIN_PROCESS {
           release();
           resolve(response);
         };
-        const retire = message => {
+        const retire = (message, callerClosed = false) => {
           if(!simulate_workspace_pending.has(id)) return;
-          finish({ success: false, error: obj.currentString(message) });
+          const cancelled = callerClosed && action === 'simulate-animation';
+          finish(cancelled ? { success: true, value: false } : { success: false, error: obj.currentString(message) });
           if(action === 'simulate-animation' && obj._liveContents(obj.win_sandbox) === contents) {
             try { contents.send('SandboxWindow', 'simulate-animation-cancel', { id }); } catch {}
           }
         };
-        const closed = () => retire(778);
         const timer = setTimeout(() => retire(779), timeout);
-        const release_owners = Array.from(owners, owner => obj._watchRendererRetirement(owner, closed));
+        const release_owners = Array.from(owners, owner => obj._watchRendererRetirement(owner, () => retire(778, owner === sender)));
         simulate_workspace_pending.set(id, { contents, finish });
         try {
           contents.send('SandboxWindow', action, { id, ...data });
         } catch(error) {
-          if(obj._liveContents(obj.win_sandbox) !== contents || obj._liveContents(obj.win_simulate) !== sender) {
-            closed();
+          const callerClosed = obj._liveContents(obj.win_simulate) !== sender;
+          if(callerClosed || obj._liveContents(obj.win_sandbox) !== contents) {
+            retire(778, callerClosed);
           } else {
             release();
             reject(error);
@@ -744,14 +817,16 @@ class PRDC_JSLAB_ELECTRON_MAIN_PROCESS {
         }
         case 'set-fullscreen':
           BrowserWindow.fromWebContents(e.sender).setFullScreen(data);
-          BrowserWindow.fromWebContents(e.sender).maximize();
           break;
         case 'maximize-win':
           BrowserWindow.fromWebContents(e.sender).maximize();
           break;
-        case 'restore-win':
-          BrowserWindow.fromWebContents(e.sender).restore();
+        case 'restore-win': {
+          const win = BrowserWindow.fromWebContents(e.sender);
+          if(win.isMinimized()) win.restore();
+          else win.unmaximize();
           break;
+        }
         case 'minimize-win':
           BrowserWindow.fromWebContents(e.sender).minimize();
           break;
@@ -868,14 +943,6 @@ class PRDC_JSLAB_ELECTRON_MAIN_PROCESS {
           break;
         case 'code-evaluated':
           if(e.sender !== obj._liveContents(obj.win_sandbox)) return;
-          Object.keys(obj.sandbox_sub_wins).forEach(function(wid) {
-            var win = obj.sandbox_sub_wins[wid];
-            if(win.forClose) {
-              setTimeout(function() {
-                obj.runtime._destroyClosedSandboxWindow(wid, win);
-              }, 500);
-            }
-          });
           if(data && data.top_level_script_finished) {
             obj.windows.requestScriptFinishedAttention();
           }
@@ -900,11 +967,14 @@ class PRDC_JSLAB_ELECTRON_MAIN_PROCESS {
         case 'code-evaluating':
         case 'code-evaluated':
         case 'show-ans':
+        case 'disp':
+        case 'disp-latex':
+        case 'disp-monospaced':
           if(!sandbox || e.sender !== sandbox) return;
           break;
       }
       if(sandbox && e.sender === sandbox && action === 'code-evaluated') {
-        obj.debugger.finish(data && data.execution_id);
+        if(obj.debugger.finish(data?.execution_id ?? null) === false) return;
       }
       if(sandbox && obj.automation && e.sender === sandbox) {
         if(action === 'code-evaluating') {
@@ -1064,14 +1134,12 @@ class PRDC_JSLAB_ELECTRON_MAIN_PROCESS {
       return obj.debugger_view_state || { ...obj.debugger.status(), frame_index: 0 };
     });
     ipcMain.on('DebuggerPane', (event, action, data) => {
-      if(event.sender !== obj._liveContents(obj.win_main)) {
+      if(event.sender !== obj._liveContents(obj.win_main) || data?.revision < obj.debugger_view_state?.revision) {
         return;
       }
       if(action === 'state') {
         obj.debugger_view_state = data;
-      }
-      if(obj.win_editor && !obj.win_editor.isDestroyed() && action === 'state') {
-        obj.win_editor.send('EditorWindow', 'debugger-view-state', data);
+        obj._liveContents(obj.win_editor)?.send('EditorWindow', 'debugger-view-state', data);
       }
     });
     ipcMain.handle('JSLAB_DEBUGGER', async (_event, method, args = {}) => {
@@ -1154,13 +1222,22 @@ class PRDC_JSLAB_ELECTRON_MAIN_PROCESS {
   async _readAssistantRendererContext(window_key) {
     const contents = this._liveContents(this[window_key]);
     if(!contents || this.is_app_quitting) return null;
-    const isCurrent = () => !this.is_app_quitting && this._liveContents(this[window_key]) === contents;
+    const retired = Promise.withResolvers();
+    let retired_document = false;
+    let unwatch;
+    const isCurrent = () => !retired_document && !this.is_app_quitting && this._liveContents(this[window_key]) === contents;
     try {
-      const context = await contents.executeJavaScript(window_key + '.getAssistantContext()');
+      unwatch = this._watchRendererRetirement(contents, () => {
+        retired_document = true;
+        retired.resolve(null);
+      }, true);
+      const context = await Promise.race([contents.executeJavaScript(window_key + '.getAssistantContext()'), retired.promise]);
       return isCurrent() ? context : null;
     } catch(error) {
-      if(isCurrent()) throw error;
+      if(isCurrent() && error?.message !== 'Render frame was disposed before the request completed') throw error;
       return null;
+    } finally {
+      unwatch?.();
     }
   }
 
@@ -1235,15 +1312,27 @@ class PRDC_JSLAB_ELECTRON_MAIN_PROCESS {
    * Observes loss of an IPC owner whether its native contents close or its renderer exits.
    * @param {Electron.WebContents} contents Native contents owning the request.
    * @param {Function} retire Callback settling the request.
-   * @returns {Function} Releases both retirement listeners.
+   * @param {boolean} [watch_navigation=false] Also retires the request on main-frame navigation to another document.
+   * @returns {Function} Releases the retirement listeners.
    */
-  _watchRendererRetirement(contents, retire) {
-    contents.once('destroyed', retire);
-    contents.once('render-process-gone', retire);
-    return () => {
+  _watchRendererRetirement(contents, retire, watch_navigation = false) {
+    const navigate = details => {
+      if(details.isMainFrame && !details.isSameDocument) retire();
+    };
+    const unwatch = () => {
       contents.removeListener('destroyed', retire);
       contents.removeListener('render-process-gone', retire);
+      if(watch_navigation) contents.removeListener('did-start-navigation', navigate);
     };
+    contents.once('destroyed', retire);
+    try {
+      contents.once('render-process-gone', retire);
+      if(watch_navigation) contents.on('did-start-navigation', navigate);
+    } catch(error) {
+      unwatch();
+      throw error;
+    }
+    return unwatch;
   }
 
   /**
@@ -1267,7 +1356,8 @@ class PRDC_JSLAB_ELECTRON_MAIN_PROCESS {
       });
       return !isCurrent() || approved;
     } catch(error) {
-      if(isCurrent()) throw error;
+      // A disposed frame can reject executeJavaScript before render-process-gone arrives.
+      if(isCurrent() && error?.message !== 'Render frame was disposed before the request completed') throw error;
       return true;
     } finally {
       unwatch?.();
@@ -1482,8 +1572,9 @@ class PRDC_JSLAB_ELECTRON_MAIN_PROCESS {
  * @param {*} type
  * @returns {*}
  */
-  _readAssistantHelp(query, type) {
-    return this.runAssistantAutomation('get_help', { name: query, type });
+  async _readAssistantHelp(query, type) {
+    const result = await this.runAssistantAutomation('get_help', { name: query, type });
+    return result.value;
   }
 
   /**
@@ -1511,21 +1602,28 @@ class PRDC_JSLAB_ELECTRON_MAIN_PROCESS {
     const assistant = this._liveContents(this.win_assistant);
     const editor = this._liveContents(this.win_editor);
     if(!assistant || !editor || this.is_app_quitting) return { applied: false };
-    const isCurrent = () => !this.is_app_quitting &&
+    let retired = false;
+    const retire = () => { retired = true; };
+    const unwatch = [];
+    const isCurrent = () => !retired && !this.is_app_quitting &&
       this._liveContents(this.win_assistant) === assistant && this._liveContents(this.win_editor) === editor;
     try {
+      unwatch.push(this._watchRendererRetirement(assistant, retire, true));
+      unwatch.push(this._watchRendererRetirement(editor, retire, true));
       const confirmation = await dialog.showMessageBox(this.win_assistant, {
         type: 'question', buttons: [this.currentString(661), this.currentString(52)],
         defaultId: 1, cancelId: 1, message: this.currentString(660)
       });
       if(confirmation.response !== 0 || !isCurrent()) return { applied: false };
       await editor.executeJavaScript('win_editor.replaceAssistantSelection(' + JSON.stringify(text) + ')');
+      if(isCurrent()) this.windows.showEditor();
+      return { applied: true };
     } catch(error) {
       if(isCurrent()) throw error;
       return { applied: false };
+    } finally {
+      for(const release of unwatch) release();
     }
-    if(isCurrent()) this.windows.showEditor();
-    return { applied: true };
   }
 
   /**

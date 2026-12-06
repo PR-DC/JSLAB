@@ -198,6 +198,7 @@ class PRDC_JSLAB_WIN_ASSISTANT {
     obj.busy = state;
     obj.input.disabled = state;
     obj.send_button.disabled = state;
+    obj.send_button.hidden = state;
     obj.stop_button.hidden = !state;
     if(!state) {
       obj.input.focus();
@@ -268,7 +269,7 @@ class PRDC_JSLAB_ASSISTANT {
   constructor(options) {
     this.storage = options.storage;
     this._api_key_name = 'openai-api-key';
-    this.fetch = options.fetch || globalThis.fetch;
+    this.fetch = options.fetch || globalThis.fetch.bind(globalThis);
     this._host = options.host;
     this._credential_status = options.credential_status || 663;
     this.call_tool = options.call_tool || this.callTool.bind(this);

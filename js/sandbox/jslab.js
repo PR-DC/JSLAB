@@ -35,6 +35,7 @@ class PRDC_JSLAB_LIB {
     this.previous_properties = [];
 
     this.no_stats = false;
+    this.saved_paths = [];
     this.last_script_path;
     this.last_script_lines;
     this.last_script_silent;
@@ -577,9 +578,9 @@ class PRDC_JSLAB_LIB {
     for(const property of this.getWorkspaceProperties()) {
       const original = this._initial_function_descriptors?.get(property);
       if(original) {
-        Object.defineProperty(this.context, property, original);
+        Reflect.defineProperty(this.context, property, original);
       } else {
-        delete this.context[property];
+        Reflect.deleteProperty(this.context, property);
       }
     }
     this.previous_properties = [];

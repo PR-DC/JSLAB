@@ -1,35 +1,37 @@
 /**
- * @file JSLAB editor renderer entry point tests
+ * @file Editor startup in the visible Electron and Web applications
  * @author Milos Petrasinovic <mpetrasinovic@pr-dc.com>
  * PR-DC, Republic of Serbia
  * info@pr-dc.com
  */
 
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { PRDC_JSLAB_RENDERER_ENTRY_TEST_FIXTURE } = require('../../dev/renderer-entry-test-fixture');
-var tests = new PRDC_JSLAB_TESTS();
-
-tests.add('init-editor creates language/editor window and runs onReady callback', function(assert) {
-  var run = PRDC_JSLAB_RENDERER_ENTRY_TEST_FIXTURE.run('editor', false);
-  assert.equal(run.records.language_ctor, 1);
-  assert.equal(run.records.win_ctor, 1);
-  assert.equal(run.records.on_ready, 1);
-  assert.equal(run.records.logger_file, 'test.log');
-  assert.equal(run.records.tester_runs, 0);
-}, { tags: ['unit', 'editor', 'init'] });
-
-tests.add('init-editor launches tester when TEST mode is enabled', async function(assert) {
-  var run = PRDC_JSLAB_RENDERER_ENTRY_TEST_FIXTURE.run('editor', true);
-  await PRDC_JSLAB_RENDERER_ENTRY_TEST_FIXTURE.waitTick();
-  assert.deepEqual(run.records.tester_ctor_args, ['editor', 'code']);
-  assert.equal(run.records.tester_runs, 2);
-  assert.equal(run.records.suite_reports.length, 2);
-  assert.equal(run.records.suite_reports[0].channel, 'JSLAB_TEST_RESULT');
-  assert.equal(run.records.suite_reports[1].channel, 'JSLAB_TEST_RESULT');
-  var reported = run.records.suite_reports.map(function(entry) {
-    return entry.payload.folder;
-  }).sort();
-  assert.deepEqual(reported, ['code', 'editor']);
-}, { tags: ['unit', 'editor', 'init'] });
-
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+const tests = new PRDC_JSLAB_TESTS();
 exports.MODULE_TESTS = tests;
+
+if(!globalThis.gui_test_app) return;
+
+tests.add('The Editor starts with translated controls and renders a real workspace script', async function(assert) {
+  const { main } = gui_test_app;
+  const source = 'disp("gui-editor-startup");';
+  const locale = await main.evaluate(() => language.lang);
+  await PRDC_JSLAB_GUI_TESTER.withEditorScript('gui-startup-editor', source, async (editor, filename, surface) => {
+    await editor.waitVisible(surface);
+    await editor.waitVisible('#save-menu');
+    const state = await editor.evaluate(filename => {
+      const label = document.querySelector('#save-menu str');
+      return { locale: language.lang,
+        label: (label.querySelector('lang.' + language.lang) || label).textContent.trim(),
+        expected: language.currentString(12), source: win_editor.script_manager.getScriptByPath(filename)[0].code_editor.getValue() };
+    }, filename);
+    assert.equal(state.locale, locale);
+    assert.equal(state.source, source);
+    assert.equal(state.label, state.expected);
+    assert.ok(state.label);
+    if(globalThis.gui_desktop) {
+      assert.ok(await editor.evaluate(() => !config.TEST &&
+        app_logger.file === require('electron').ipcRenderer.sendSync('sync-message', 'get-log-file')));
+    }
+  });
+}, { tags: ['gui', 'renderer-startup'], timeout_ms: 30000 });

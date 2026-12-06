@@ -229,6 +229,27 @@ class PRDC_TEST_ASSERT {
   }
 
   /**
+   * Waits for an observable condition in the test's runtime.
+   * @param {Function} predicate Condition to check.
+   * @param {string} description State expected by the test.
+   * @param {number} [timeout_ms=5000] Time allowed for the condition.
+   * @returns {Promise<*>} First truthy result from the condition.
+   */
+  static async waitFor(predicate, description, timeout_ms = 5000) {
+    const runtime = globalThis.jsl;
+    const NativePromise = runtime?._Promise || Promise;
+    const schedule = runtime?._setTimeout || setTimeout;
+    const deadline = Date.now() + timeout_ms;
+    do {
+      const result = await predicate();
+      if(result) return result;
+      if(Date.now() >= deadline) break;
+      await new NativePromise(resolve => schedule(resolve, 10));
+    } while(true);
+    this.fail('Timed out waiting for ' + description + '.');
+  }
+
+  /**
    * Skips the current test.
    * @param {string} [message]
    * @returns {void}
@@ -253,19 +274,17 @@ class PRDC_TEST_ASSERT {
   /**
    * Formats error for assertion messages.
    * @param {*} err
+   * @param {Set<Error>} [seen] Errors already encountered while formatting nested diagnostics.
    * @returns {string}
    */
-  static _formatError(err) {
-    if(!err) {
-      return 'Unknown error.';
-    }
-    if(err.stack) {
-      return err.stack;
-    }
-    if(err.message) {
-      return err.message;
-    }
-    return String(err);
+  static _formatError(err, seen = new Set()) {
+    if(!err) return 'Unknown error.';
+    if(seen.has(err)) return String(err);
+    seen.add(err);
+    const message = err.stack || err.message || String(err);
+    if(!Array.isArray(err.errors) || !err.errors.length) return message;
+    return [message, ...err.errors.map((error, index) =>
+      '  [' + (index + 1) + '] ' + this._formatError(error, seen).replaceAll('\n', '\n      '))].join('\n');
   }
 
   /**
@@ -450,6 +469,8 @@ class PRDC_JSLAB_TESTER {
       name_filter: '',
       module_filter: '',
       list_only: false,
+      fail_fast: false,
+      continue_from: '',
       default_timeout_ms: 5000,
       write_report: true,
       write_report_history: true,
@@ -489,6 +510,7 @@ class PRDC_JSLAB_TESTER {
 
     var tag_list = [];
     var skip_tag_list = [];
+    const name_filters = [];
     var has_test_app = process_arguments.some(function(arg_raw) {
       var arg = String(arg_raw || '').toLowerCase();
       return arg === '--test-app' || arg === '--auto-test-app';
@@ -511,12 +533,14 @@ class PRDC_JSLAB_TESTER {
       var arg = String(arg_raw || '');
       if(arg === '--test-list') {
         this.options.list_only = true;
+      } else if(arg.startsWith('--test-continue-from=')) {
+        this.options.continue_from = arg.slice('--test-continue-from='.length).trim();
       } else if(arg.startsWith('--test-tag=')) {
         tag_list.push(...arg.slice('--test-tag='.length).split(','));
       } else if(arg.startsWith('--test-skip-tag=')) {
         skip_tag_list.push(...arg.slice('--test-skip-tag='.length).split(','));
       } else if(arg.startsWith('--test-name=')) {
-        this.options.name_filter = arg.slice('--test-name='.length);
+        name_filters.push(arg.slice('--test-name='.length));
       } else if(arg.startsWith('--test-module=')) {
         this.options.module_filter = arg.slice('--test-module='.length);
       } else if(arg.startsWith('--test-timeout=')) {
@@ -547,6 +571,7 @@ class PRDC_JSLAB_TESTER {
       this.options.exclude_tags = (Array.isArray(this.options.exclude_tags) ? this.options.exclude_tags : [])
         .concat(skip_tag_list);
     }
+    if(name_filters.length) this.options.name_filter = name_filters.length === 1 ? name_filters[0] : name_filters;
   }
 
   /**
@@ -569,7 +594,9 @@ class PRDC_JSLAB_TESTER {
 
     this.options.include_tags = normalize_tag_list(this.options.include_tags);
     this.options.exclude_tags = normalize_tag_list(this.options.exclude_tags);
-    this.options.name_filter = String(this.options.name_filter || '').toLowerCase();
+    const normalize_name = value => String(value || '').toLowerCase();
+    this.options.name_filter = Array.isArray(this.options.name_filter) ?
+      this.options.name_filter.map(normalize_name).filter(Boolean) : normalize_name(this.options.name_filter);
     this.options.module_filter = String(this.options.module_filter || '').toLowerCase();
 
     var timeout = Number(this.options.default_timeout_ms);
@@ -758,8 +785,10 @@ class PRDC_JSLAB_TESTER {
     }
 
     if(this.options.name_filter.length) {
+      const names = [].concat(this.options.name_filter);
       tests = tests.filter((test) => {
-        return test.name.toLowerCase().includes(this.options.name_filter);
+        const name = test.name.toLowerCase();
+        return names.some(filter => name.includes(filter));
       });
     }
 
@@ -813,9 +842,10 @@ class PRDC_JSLAB_TESTER {
   /**
    * Runs a single test.
    * @param {PRDC_JSLAB_TEST} test
+   * @param {Object} [fixtures] Scoped tester fixtures available to the scenario.
    * @returns {Promise<Object>}
    */
-  async _runSingleTest(test) {
+  async _runSingleTest(test, fixtures) {
     if(test.skip) {
       return { status: 'skipped', reason: test.skip_reason || 'Skipped by flag.' };
     }
@@ -828,7 +858,7 @@ class PRDC_JSLAB_TESTER {
     try {
       var result = await this._awaitWithTimeout(
         this._Promise.resolve().then(() => {
-          return test.run(PRDC_TEST_ASSERT);
+          return test.run(PRDC_TEST_ASSERT, fixtures);
         }),
         timeout_ms
       );
@@ -951,6 +981,7 @@ class PRDC_JSLAB_TESTER {
           error: this._serializeError(entry.error)
         };
       });
+      summary.module_load_failures = module_load_errors.length;
 
       var report = {
         runner: 'PRDC_JSLAB_TESTER',
@@ -967,6 +998,8 @@ class PRDC_JSLAB_TESTER {
           name_filter: this.options.name_filter,
           module_filter: this.options.module_filter,
           list_only: this.options.list_only,
+          fail_fast: this.options.fail_fast,
+          continue_from: this.options.continue_from,
           default_timeout_ms: this.options.default_timeout_ms,
           write_report: this.options.write_report,
           write_report_history: this.options.write_report_history,
@@ -1019,6 +1052,27 @@ class PRDC_JSLAB_TESTER {
       }, listed_tests);
     }
 
+    if(this.options.fail_fast && this.module_load_errors.length) {
+      this.disp('Stopped after a test module failed to load.');
+      return finalize({ total: tests.length, passed: 0, failed: 0, skipped: 0, not_run: tests.length });
+    }
+
+    let first = 0;
+    const resume = this.options.continue_from;
+    if(resume) {
+      if(/^\d+$/.test(resume)) {
+        first = Number(resume) - 1;
+      } else {
+        first = tests.findIndex(test => test.name === resume);
+        if(first !== tests.findLastIndex(test => test.name === resume)) {
+          throw Error('More than one test is named "' + resume + '". Use its test number from --test-list.');
+        }
+      }
+      if(first < 0 || first >= tests.length) {
+        throw Error('Unknown continuation point "' + resume + '". Use --test-list with the same backend and filters.');
+      }
+    }
+
     if(tests.length === 0) {
       this.disp(this._txt(102, 'No tests found.'));
       return finalize({
@@ -1034,18 +1088,24 @@ class PRDC_JSLAB_TESTER {
     var passed = 0;
     var failed = 0;
     var skipped = 0;
+    let stopped_at;
 
-    for(var i = 0; i < tests.length; i++) {
+    if(first) this.disp('Continuing from test ' + (first + 1) + ' of ' + tests.length + '.');
+
+    for(var i = first; i < tests.length; i++) {
       var test = tests[i];
       var outcome = await this._runSingleTest(test);
       var prefix = ' [' + (i + 1) + '/' + tests.length + '] ' + this._txt(95, 'Test') + ' "' + test.name + '" - ';
       var outcome_entry = {
+        index: i + 1,
         name: test.name,
         module_path: test.module_path,
         tags: test.tags.slice(),
         status: outcome.status,
         duration_ms: isFinite(outcome.duration_ms) ? outcome.duration_ms : 0
       };
+      if(test.gui_requires.length) outcome_entry.gui_requires = test.gui_requires.slice();
+      if(test.gui_overrides.length) outcome_entry.gui_overrides = test.gui_overrides.slice();
 
       if(outcome.status === 'passed') {
         passed += 1;
@@ -1063,18 +1123,30 @@ class PRDC_JSLAB_TESTER {
         }
       }
       test_outcomes.push(outcome_entry);
+      if(outcome.status === 'failed' && this.options.fail_fast) {
+        stopped_at = { index: i + 1, name: test.name, module_path: test.module_path };
+        const checkpoint = (this.options.gui_backend ? this.options.gui_backend + ':' : '') + stopped_at.index;
+        this.disp('Stopped at test ' + stopped_at.index + '. Use --continue-from=' + checkpoint +
+          ' with the same filters to retry it.');
+        break;
+      }
     }
 
     this.disp(this._txt(99, 'Summary') + ':');
     this.disp(' ' + this._txt(100, 'Passed') + ': ' + passed);
     this.disp(' ' + this._txt(101, 'Failed') + ': ' + failed);
     this.disp(' Skipped: ' + skipped);
+    const not_run = tests.length - first - test_outcomes.length;
+    if(first) this.disp(' Before continuation point: ' + first);
+    if(not_run) this.disp(' Not run: ' + not_run);
 
     return finalize({
       total: tests.length,
       passed: passed,
       failed: failed,
-      skipped: skipped
+      skipped: skipped,
+      ...(first ? { before_continuation: first } : {}),
+      ...(stopped_at ? { stopped_at, not_run } : {})
     });
   }
 }
@@ -1148,67 +1220,6 @@ class PRDC_JSLAB_TESTS {
   }
 
   /**
-   * Prepares writable application data for isolated native unit tests.
-   * @param {string} [name='main'] Fixture namespace.
-   * @returns {void}
-   */
-  static ensureWritableAppData(name = 'main') {
-    let appdata = process.env.APPDATA || '';
-    try {
-      if(!appdata.length) {
-        throw Error('missing APPDATA');
-      }
-      fs.mkdirSync(path.join(appdata, 'electron-store-nodejs', 'Config'), { recursive: true });
-    } catch(error) {
-      appdata = path.join(process.cwd(), 'temp', 'test-appdata-' + name);
-      try {
-        fs.mkdirSync(appdata, { recursive: true });
-      } catch(error) {
-        appdata = path.join(require('os').tmpdir(), 'jslab-test-appdata-' + name);
-        fs.mkdirSync(appdata, { recursive: true });
-      }
-      process.env.APPDATA = appdata;
-    }
-  }
-
-  /**
-   * Checks exported constructor contracts using the caller's module loader.
-   * @param {Object} assert Assertion service.
-   * @param {Array<Array<string>>} entries Module and export pairs.
-   * @param {Function} load Caller-relative module loader.
-   * @returns {void}
-   */
-  static assertModuleExports(assert, entries, load) {
-    for(const [module_path, export_name] of entries) {
-      assert.equal(typeof load(module_path)[export_name], 'function', module_path + ' -> ' + export_name);
-    }
-  }
-
-  /**
-   * Creates a deterministic provider response fixture.
-   * @param {Array<Object>} responses Queued provider responses.
-   * @param {Array<Object>} requests Captured request bodies.
-   * @returns {Function} Fetch-compatible provider mock.
-   */
-  static responseFetch(responses, requests) {
-    return async function(_url, options) {
-      requests.push(JSON.parse(options.body));
-      return { ok: true, json: async () => responses.shift() };
-    };
-  }
-
-  /**
-   * Captures application test-suite reports through a transport fixture.
-   * @param {Object} records Fixture record arrays.
-   * @returns {Function} Suite report callback.
-   */
-  static suiteReporter(records) {
-    return function(folder, summary, error) {
-      records.suite_reports.push({ channel: 'JSLAB_TEST_RESULT', payload: { folder, summary, error } });
-    };
-  }
-
-  /**
    * Checks that catalog entries are nonempty in every supported language.
    * @param {Object} assert Assertion service.
    * @param {Object} strings Translation catalog.
@@ -1238,6 +1249,11 @@ class PRDC_JSLAB_TEST {
    * @param {Function} fun The function to execute as the test.
    * @param {Object} [options={}] Test options.
    * @param {Array<string|RegExp>} [options.expected_command_errors] Expected Command Window errors in a GUI scenario.
+   * @param {Array<string|RegExp>} [options.expected_runtime_errors] Expected native runtime log errors.
+   * @param {string[]} [options.gui_requires] Capabilities the GUI tester must provide.
+   * @param {string[]} [options.gui_overrides] Scoped fixtures installed by the GUI tester.
+   * @param {Object} [options.workspace_directory] Disposable workspace directory options for a Command Window test.
+   * @param {boolean} [options.detached] Run Command Window assertions after the submitting evaluation completes.
    */
   constructor(name, fun, options = {}) {
     this.name = String(name || 'unnamed test');
@@ -1246,6 +1262,11 @@ class PRDC_JSLAB_TEST {
     this.skip = !!options.skip;
     this.skip_reason = String(options.skip_reason || '');
     this.expected_command_errors = options.expected_command_errors || [];
+    this.expected_runtime_errors = options.expected_runtime_errors || [];
+    this.gui_requires = options.gui_requires || [];
+    this.gui_overrides = options.gui_overrides || [];
+    this.workspace_directory = options.workspace_directory;
+    this.detached = !!options.detached;
     this.timeout_ms = Number(options.timeout_ms);
     if(!isFinite(this.timeout_ms) || this.timeout_ms <= 0) {
       this.timeout_ms = undefined;
@@ -1267,13 +1288,14 @@ class PRDC_JSLAB_TEST {
   /**
    * Executes the test function and returns the result.
    * @param {Object} [assert_api] - Assertion helpers.
+   * @param {Object} [fixtures] Scoped tester fixtures available to the scenario.
    * @returns {*}
    */
-  run(assert_api) {
+  run(assert_api, fixtures) {
     if(typeof this.fun !== 'function') {
       return true;
     }
-    return this.fun(assert_api || PRDC_TEST_ASSERT);
+    return this.fun(assert_api || PRDC_TEST_ASSERT, fixtures);
   }
 }
 

@@ -6,50 +6,53 @@
  */
 
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { PRDC_JSLAB_LIB_NON_BLOCKING } = require('../non-blocking');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 var tests = new PRDC_JSLAB_TESTS();
 
 tests.add('Module worker configuration failure terminates the worker before returning', function(assert) {
-  const calls = [];
-  const worker = {
-    postMessage() { throw Error('Invalid module request.'); },
-    terminate() { calls.push('terminated'); }
-  };
-  const lib = new PRDC_JSLAB_LIB_NON_BLOCKING({ inter: {
-    env: { _createModuleWorker: () => worker },
-    execution: { trackWorker(target) { assert.equal(target, worker); calls.push('tracked'); } }
-  } });
-  assert.throws(() => lib.initWorker(() => {}), /Invalid module request/);
-  assert.deepEqual(calls, ['tracked', 'terminated']);
-}, { tags: ['unit', 'async', 'non-blocking'] });
+  const { execution, non_blocking } = jsl.inter;
+  const before = [...execution.workers];
+  assert.throws(() => non_blocking.initWorker(() => {}), error => error.name === 'DataCloneError');
+  assert.deepEqual([...execution.workers], before);
+}, { tags: ['command-window', 'async', 'non-blocking'] });
 
-tests.add('module worker startup cannot register with a workspace that replaced its caller', function(assert) {
-  const { PRDC_JSLAB_EXECUTION } = require('../jslab-execution');
-  let terminated = 0, configured = 0;
-  const worker = {
-    postMessage() { configured++; },
-    terminate() { terminated++; }
-  };
-  const jsl = { inter: { env: {} } };
-  const execution = jsl.inter.execution = new PRDC_JSLAB_EXECUTION(jsl);
-  jsl.inter.env._createModuleWorker = () => {
-    execution.cancel(null);
-    return worker;
-  };
-  const lib = new PRDC_JSLAB_LIB_NON_BLOCKING(jsl);
-  assert.throws(() => lib.initWorker('/worker.js'), /Module worker initialization cancelled/);
-  assert.equal(terminated, 1);
-  assert.equal(configured, 0);
-  assert.equal(execution.workers.size, 0);
-}, { tags: ['unit', 'async', 'non-blocking'] });
+tests.add('module worker startup cannot register with a workspace that replaced its caller', async function(assert, fixtures) {
+  await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+    name: 'retire a workspace during module worker creation',
+    workspace_fixture: fixtures['workspace-observation'],
+    fun: function(assert, observe) {
+      const { execution, non_blocking } = jsl.inter;
+      let worker, terminated = 0, configured = 0;
+      observe(jsl.context, 'Worker', proceed => {
+        execution.clearWorkspaceResources();
+        worker = proceed();
+        observe(worker, 'postMessage', post => {
+          configured++;
+          return post();
+        });
+        observe(worker, 'terminate', terminate => {
+          terminated++;
+          return terminate();
+        });
+        return worker;
+      });
+      try {
+        assert.throws(() => non_blocking.initWorker('/worker.js'), /Module worker initialization cancelled/);
+        assert.ok(worker);
+        assert.equal(terminated, 1);
+        assert.equal(configured, 0);
+        assert.equal(execution.workers.has(worker), false);
+      } finally {
+        if(worker && !terminated) worker.terminate();
+      }
+    }
+  }, assert);
+}, { tags: ['gui', 'async', 'non-blocking'], gui_overrides: ['workspace-observation'] });
 
 tests.add('nbwhile waits for a thenable before scheduling another iteration', async function(assert) {
-  const pending = [];
-  const lib = new PRDC_JSLAB_LIB_NON_BLOCKING({ inter: { setImmediate: callback => pending.push(callback) } });
   let calls = 0, reads = 0, finish;
-  lib.nbwhile(() => {
-    calls++;
-    if(calls > 1) return true;
+  nbwhile(() => {
+    if(++calls > 1) return true;
     return {
       get then() {
         if(++reads > 1) throw Error('then read twice');
@@ -57,88 +60,86 @@ tests.add('nbwhile waits for a thenable before scheduling another iteration', as
       }
     };
   });
-  const iteration = pending.shift()();
-  await Promise.resolve();
-  assert.equal(reads, 1);
-  assert.equal(calls, 1);
-  assert.equal(pending.length, 0);
-  finish(false);
-  await iteration;
-  assert.equal(pending.length, 1);
-  pending.shift()();
+  await assert.waitFor(() => finish, 'the loop to read its thenable');
+  try {
+    await new jsl._Promise(resolve => jsl._setTimeout(resolve, 20));
+    assert.equal(reads, 1);
+    assert.equal(calls, 1);
+  } finally {
+    finish(false);
+  }
+  await assert.waitFor(() => calls === 2, 'the second iteration after releasing the thenable');
+  await new jsl._Promise(resolve => jsl._setTimeout(resolve, 20));
   assert.equal(calls, 2);
-  assert.equal(pending.length, 0);
-}, { tags: ['unit', 'async', 'non-blocking'] });
+}, { tags: ['command-window', 'async', 'non-blocking'] });
 
 tests.add('nbwhile cannot schedule a new iteration after its workspace is cleared', async function(assert) {
-  const pending = [];
-  const execution = { generation: 0 };
-  const lib = new PRDC_JSLAB_LIB_NON_BLOCKING({ inter: { execution, setImmediate: callback => pending.push(callback) } });
-  lib.nbwhile(() => { execution.generation++; return false; });
-  pending.shift()();
-  assert.equal(pending.length, 0);
+  const { execution } = jsl.inter;
+  let sync_calls = 0;
+  let ready;
+  const cleared = new jsl._Promise(resolve => { ready = resolve; });
+  nbwhile(() => {
+    if(++sync_calls === 1) {
+      execution.clearWorkspaceResources();
+      ready();
+    }
+    return sync_calls > 1;
+  });
+  await cleared;
+  await new jsl._Promise(resolve => jsl._setTimeout(resolve, 20));
+  assert.equal(sync_calls, 1);
 
-  let finish;
-  lib.nbwhile(() => new Promise(resolve => { finish = resolve; }));
-  const iteration = pending.shift()();
-  execution.generation++;
+  let finish, async_calls = 0;
+  nbwhile(() => ++async_calls === 1 ? new jsl._Promise(resolve => { finish = resolve; }) : true);
+  await assert.waitFor(() => finish, 'the first asynchronous iteration');
+  execution.clearWorkspaceResources();
   finish(false);
-  await iteration;
-  assert.equal(pending.length, 0);
-}, { tags: ['unit', 'async', 'non-blocking'] });
+  await new jsl._Promise(resolve => jsl._setTimeout(resolve, 20));
+  assert.equal(async_calls, 1);
+}, { tags: ['command-window', 'async', 'non-blocking'] });
 
 tests.add('a delay retired during timer registration rejects without retaining a cleanup entry', async function(assert) {
-  const execution = { generation: 0 };
-  let cleared = 0, registrations = 0;
-  const lib = new PRDC_JSLAB_LIB_NON_BLOCKING({ _Promise: Promise, inter: {
-    Promise, execution,
-    setTimeout() { execution.generation++; return 5; },
-    clearTimeout(id) { assert.equal(id, 5); cleared++; }
-  }, addForCleanup() { registrations++; return () => {}; } });
-  const pending = lib.waitMSeconds(5).catch(error => error.name);
-  assert.equal(await Promise.race([pending, new Promise(resolve => setImmediate(() => resolve('pending')))]), 'AbortError');
-  assert.equal(cleared, 1);
-  assert.equal(registrations, 0);
-}, { tags: ['unit', 'async', 'non-blocking'] });
+  const { execution, non_blocking } = jsl.inter;
+  const delay = { valueOf() { execution.clearWorkspaceResources(); return 20; } };
+  await assert.rejects(non_blocking.waitMSeconds(delay), error => error.name === 'AbortError');
+  assert.equal(non_blocking._wait_batch, undefined);
+  assert.equal(jsl.started_timeouts.size, 0);
+}, { tags: ['command-window', 'async', 'non-blocking'] });
 
 tests.add('wait helpers reject delays that would overflow into an immediate timeout', async function(assert) {
-  const delays = [];
-  const lib = new PRDC_JSLAB_LIB_NON_BLOCKING({ _Promise: Promise, inter: {
-    Promise,
-    setTimeout(callback, delay) {
-      delays.push(delay);
-      queueMicrotask(callback);
-      return 1;
-    }
-  }, addForCleanup() { return () => {}; } });
+  const { non_blocking, execution } = jsl.inter;
+  const before = [...jsl.started_timeouts];
+  await assert.rejects(waitMSeconds(0x80000000), RangeError);
+  await assert.rejects(waitSeconds(Infinity), RangeError);
+  await assert.rejects(waitMinutes(36000), RangeError);
+  assert.deepEqual([...jsl.started_timeouts], before);
 
-  await assert.rejects(lib.waitMSeconds(0x80000000), RangeError);
-  await assert.rejects(lib.waitSeconds(Infinity), RangeError);
-  await assert.rejects(lib.waitMinutes(36000), RangeError);
-  assert.deepEqual(delays, []);
-  await lib.waitMSeconds(0x7fffffff);
-  assert.deepEqual(delays, [0x7fffffff]);
-}, { tags: ['unit', 'async', 'non-blocking'] });
+  const max = waitMSeconds(0x7fffffff);
+  assert.equal(non_blocking._wait_batch.pending.size, 1);
+  assert.equal(jsl.started_timeouts.size, before.length + 1);
+  execution.clearWorkspaceResources();
+  await assert.rejects(max, error => error.name === 'AbortError');
+  assert.equal(non_blocking._wait_batch, undefined);
+}, { tags: ['command-window', 'async', 'non-blocking'] });
 
-tests.add('resetTimeout does not install a replacement after clearing the old timer retires its workspace', function(assert) {
-  const execution = { generation: 0 };
-  let scheduled = 0;
-  const lib = new PRDC_JSLAB_LIB_NON_BLOCKING({ inter: { execution,
-    clearTimeout() { execution.generation++; },
-    setTimeout() { scheduled++; return 8; }
-  } });
-  assert.equal(lib.resetTimeout(1, () => {}, 10), undefined);
-  assert.equal(scheduled, 0);
-}, { tags: ['unit', 'async', 'non-blocking'] });
+tests.add('resetTimeout does not install a replacement after clearing the old timer retires its workspace', async function(assert) {
+  const { execution } = jsl.inter;
+  let calls = 0;
+  const old = setTimeout(() => { calls++; }, 10);
+  const timer = { valueOf() { execution.clearWorkspaceResources(); return old; } };
+  assert.equal(resetTimeout(timer, () => { calls++; }, 10), undefined);
+  await new jsl._Promise(resolve => jsl._setTimeout(resolve, 25));
+  assert.equal(calls, 0);
+}, { tags: ['command-window', 'async', 'non-blocking'] });
 
 tests.add('waitMSeconds resolves asynchronously', async function(assert) {
   var t0 = Date.now();
   await jsl.inter.non_blocking.waitMSeconds(15);
   var elapsed = Date.now() - t0;
   assert.ok(elapsed >= 10);
-}, { tags: ['unit', 'async', 'non-blocking'], timeout_ms: 5000 });
+}, { tags: ['command-window', 'async', 'non-blocking'], timeout_ms: 5000 });
 
-tests.add('JSLAB immediate scheduling runs asynchronous loop iterations in order', async function(assert) {
+tests.add('non-blocking scheduling preserves order and retires callbacks on workspace clear', async function(assert) {
   const NativePromise = jsl._Promise;
   const steps = [];
   let finish, timer;
@@ -160,62 +161,70 @@ tests.add('JSLAB immediate scheduling runs asynchronous loop iterations in order
   } finally {
     jsl._clearTimeout(timer);
   }
-}, { tags: ['unit', 'async', 'non-blocking'], timeout_ms: 5000 });
+
+  const events = [];
+  const interval = setInterval(() => events.push('retired interval'), 5);
+  assert.equal(clearIntervalIf(interval), false);
+  assert.equal(jsl.started_intervals.has(interval), false);
+  clearImmediate(nbrun(() => events.push('cancelled')));
+  await new NativePromise(resolve => nbrun(() => {
+    events.push('first');
+    nbnext(() => { events.push('next'); resolve(); });
+  }));
+  nbrun(() => events.push('retired first'));
+  nbnext(() => events.push('retired next'));
+  const scheduled = jsl.started_immediates.size;
+  jsl.clear();
+  assert.equal(scheduled, 2);
+  assert.equal(jsl.started_immediates.size, 0);
+  await new NativePromise(resolve => nbnext(() => { events.push('new next'); resolve(); }));
+  assert.equal(jsl.started_immediates.size, 0);
+  assert.deepEqual(events, ['first', 'next', 'new next']);
+}, { tags: ['command-window', 'async', 'non-blocking', 'non-blocking-scheduling-migration'], timeout_ms: 10000 });
 
 tests.add('waitSeconds delegates to millisecond wait', async function(assert) {
   var t0 = Date.now();
   await jsl.inter.non_blocking.waitSeconds(0.02);
   var elapsed = Date.now() - t0;
   assert.ok(elapsed >= 10);
-}, { tags: ['unit', 'async', 'non-blocking'], timeout_ms: 5000 });
+}, { tags: ['command-window', 'async', 'non-blocking'], timeout_ms: 5000 });
 
 tests.add('wait cleanup rejects for new observers and silences a deferred await from before cleanup', async function(assert) {
-  let scheduled, cleanup;
-  let cleared = 0, released = 0;
-  const native = jsl._Promise;
-  const lib = new PRDC_JSLAB_LIB_NON_BLOCKING({
-    _Promise: native,
-    inter: {
-      Promise: jsl.inter.Promise,
-      setTimeout(callback) { scheduled = callback; return 1; },
-      clearTimeout(id) { assert.equal(id, 1); cleared++; }
-    },
-    addForCleanup(_delay, callback) {
-      cleanup = callback;
-      return () => released++;
-    }
-  });
-  const waiting = lib.waitMinutes(1);
+  const { execution, non_blocking } = jsl.inter;
+  const previous = new Set(jsl.cleanup_registry);
+  const waiting = waitMinutes(1);
+  const pending = [waiting, ...Array.from({ length: 63 }, () => waitSeconds(60))];
+  assert.equal(jsl.cleanup_registry.length, previous.size + 1);
+  assert.equal(non_blocking._wait_batch.pending.size, pending.length);
   let continued = false;
   void (async () => {
     try { await waiting; } catch(error) {}
     continued = true;
   })();
+  await jsl._Promise.resolve();
+  const cleanup = jsl.cleanup_registry.find(entry => !previous.has(entry))?.fun;
+  assert.equal(typeof cleanup, 'function');
+  jsl.clear();
   cleanup();
-  cleanup();
-  scheduled();
   assert.equal(Object.hasOwn(waiting, 'then'), false);
-  assert.equal(await waiting.catch(error => error.name), 'AbortError');
-  await new native(resolve => jsl._setTimeout(resolve, 0));
+  const cancelled = await jsl._Promise.allSettled(pending);
+  assert.ok(cancelled.every(result => result.status === 'rejected' && result.reason.name === 'AbortError'));
+  await new jsl._Promise(resolve => jsl._setTimeout(resolve, 0));
   assert.equal(continued, false);
-  assert.equal(cleared, 1);
-  assert.equal(released, 1);
+  assert.equal(non_blocking._wait_batch, undefined);
 
-  const retired_cleanup = cleanup;
-  const completed = lib.waitMSeconds(5);
-  retired_cleanup();
-  scheduled();
+  const completed = waitMSeconds(5);
   cleanup();
-  assert.equal(Object.hasOwn(completed, 'then'), false);
   assert.equal(await completed, undefined);
-  assert.equal(released, 2);
-  assert.equal(cleared, 1);
+  assert.equal(Object.hasOwn(completed, 'then'), false);
+  await jsl._Promise.all(Array.from({ length: 64 }, () => waitMSeconds(2)));
+  assert.equal(jsl.started_timeouts.size, 0);
 
-  const frozen = Object.freeze(lib.waitMSeconds(5));
-  cleanup();
+  const frozen = Object.freeze(waitMSeconds(100));
+  execution.clearWorkspaceResources();
   assert.equal(await frozen.catch(error => error.name), 'AbortError');
-  assert.equal(cleared, 2);
-}, { tags: ['unit', 'async', 'non-blocking'], timeout_ms: 5000 });
+  assert.equal(non_blocking._wait_batch, undefined);
+}, { tags: ['command-window', 'async', 'non-blocking', 'workspace-clear-migration'] });
 
 tests.add('clearTimeoutIf cancels timeout when provided', async function(assert) {
   var triggered = false;
@@ -228,7 +237,7 @@ tests.add('clearTimeoutIf cancels timeout when provided', async function(assert)
     setTimeout(resolve, 40);
   });
   assert.equal(triggered, false);
-}, { tags: ['unit', 'async', 'non-blocking'], timeout_ms: 5000 });
+}, { tags: ['command-window', 'async', 'non-blocking'], timeout_ms: 5000 });
 
 tests.add('resetTimeout re-schedules callback', async function(assert) {
   var counter = 0;
@@ -243,6 +252,6 @@ tests.add('resetTimeout re-schedules callback', async function(assert) {
     setTimeout(resolve, 40);
   });
   assert.equal(counter, 1);
-}, { tags: ['unit', 'async', 'non-blocking'], timeout_ms: 5000 });
+}, { tags: ['command-window', 'async', 'non-blocking'], timeout_ms: 5000 });
 
 exports.MODULE_TESTS = tests;

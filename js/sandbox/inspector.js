@@ -369,7 +369,7 @@ class PRDC_JSLAB_LIB_INSPECTOR {
     const accessor = Symbol();
     var getTypeName = value => value === accessor ? '' :
       PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorTypeName(this.jsl, value);
-    var previewValue = value => value === accessor ? this.jsl.inter.lang.string(593) :
+    var previewValue = value => value === accessor ? this.jsl.currentString(593) :
       PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorPreviewValue(this.jsl, value, max_chars);
     var searchValue = (value) => PRDC_JSLAB_SANDBOX_INSPECTOR_HELPER.inspectorSearchValue(this.jsl, value);
     const preview_only = !filter_text_lc && !filter_expr && !sort_by;

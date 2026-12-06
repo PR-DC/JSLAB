@@ -5,113 +5,73 @@
  * info@pr-dc.com
  */
 
-/**
- * Fixtures for shared renderer translation tests.
- */
-class PRDC_JSLAB_LANGUAGE_TEST_HELPER {
+const { PRDC_JSLAB_TESTS } = require('../tester');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+const strings = require('../../../config/lang.json');
+const tests = new PRDC_JSLAB_TESTS();
 
-  /**
-   * Creates language harness.
-   * @returns {Object}
-   */
-  static createLanguageHarness() {
-    var logs = [];
-    var lang = Object.create(PRDC_JSLAB_LANGUAGE.prototype);
-    lang.s = {
-      1: { en: 'Hello {name}', sr: 'Zdravo {name}' },
-      2: { en: 'Only EN' }
-    };
-    lang.lang = 'en';
-    lang.langs = ['en', 'sr'];
-    lang._html_strings = true;
-    lang._log = function(kind, message) {
-      logs.push({ kind: kind, message: message });
-    };
-    return { lang: lang, logs: logs };
+/** Selects a language using the visible Settings dialog and restores the preference. */
+async function withLanguageSelection(action) {
+  const { main } = gui_test_app;
+  const settings = '#settings-container';
+  const original = await main.evaluate(() => language.lang);
+  const select = async code => {
+    await main.click('#settings-menu');
+    try {
+      await main.selectOption(settings + ' .set-language', code);
+      await main.waitFor(code => language.lang === code, 'host language to switch', 5000, code);
+      return await main.evaluate(settings => ({
+        settings: document.querySelector(settings + ' .page-header str').innerText.trim(),
+        close: document.querySelector('#settings-close').title
+      }), settings);
+    } finally {
+      await main.press('Escape');
+      await main.waitVisible(settings, false);
+    }
+  };
+  try {
+    await action(main, select);
+  } finally {
+    await select(original);
   }
 }
 
-
-const { PRDC_JSLAB_TESTS } = require('../tester');
-var tests = new PRDC_JSLAB_TESTS();
-
-
-const { PRDC_JSLAB_LANGUAGE } = require('../language');
-
-
-tests.add('currentString and formatLang return expected localized values', function(assert) {
-  var prev_config = global.config;
-  try {
-    global.config = { langs: ['en', 'sr'] };
-    var harness = PRDC_JSLAB_LANGUAGE_TEST_HELPER.createLanguageHarness();
-    var lang = harness.lang;
-
-    assert.equal(lang.currentString(1), 'Hello {name}');
-    assert.equal(lang.formatLang(1, { name: 'JSLAB' }), 'Hello JSLAB');
-    assert.equal(lang.formatLang(1), 'Hello {name}');
-  } finally {
-    global.config = prev_config;
-  }
-}, { tags: ['unit', 'shared', 'language'] });
-
-tests.add('currentString logs and returns empty text for missing ids/languages', function(assert) {
-  var prev_config = global.config;
-  try {
-    global.config = { langs: ['en', 'sr'] };
-    var harness = PRDC_JSLAB_LANGUAGE_TEST_HELPER.createLanguageHarness();
-    var lang = harness.lang;
-
-    assert.equal(lang.currentString(999), '');
-    assert.ok(harness.logs.some(function(entry) {
-      return entry.message.includes("unknown string id '999'");
-    }));
-
-    lang.lang = 'sr';
-    assert.equal(lang.currentString(2), '');
-    assert.ok(harness.logs.some(function(entry) {
-      return entry.message.includes("missing language 'sr' for string id '2'");
-    }));
-  } finally {
-    global.config = prev_config;
-  }
-}, { tags: ['unit', 'shared', 'language'] });
-
-tests.add('string emits per-language tags and empty fallback for missing language text', function(assert) {
-  var prev_config = global.config;
-  try {
-    global.config = { langs: ['en', 'sr'] };
-    var harness = PRDC_JSLAB_LANGUAGE_TEST_HELPER.createLanguageHarness();
-    var lang = harness.lang;
-    var out = lang.string(2);
-
-    assert.ok(out.includes('<lang class="en">Only EN</lang>'));
-    assert.ok(out.includes('<lang class="sr"></lang>'));
-    assert.ok(harness.logs.some(function(entry) {
-      return entry.message.includes("missing language 'sr' for string id '2'");
-    }));
-  } finally {
-    global.config = prev_config;
-  }
-}, { tags: ['unit', 'shared', 'language'] });
-
-tests.add('process-host language selection persists and formats messages without a renderer document', function(assert) {
-  const values = new Map();
-  const language = new PRDC_JSLAB_LANGUAGE({ get: key => values.get(key), set: (key, value) => values.set(key, value) },
-    { example: { en: 'Hello {name}', rs: 'Zdravo {name}' } }, { langs: ['en', 'rs'] });
-  language.set('rs');
-  assert.equal(values.get('lang_index'), 1);
-  assert.equal(language.formatLang('example', { name: 'JSLAB' }), 'Zdravo JSLAB');
-}, { tags: ['unit', 'language'] });
-
-
-tests.add('window language preferences follow host changes without writing host settings', function(assert) {
-  let selected = { lang_index: 0 };
-  const language = PRDC_JSLAB_LANGUAGE.fromPreference(() => selected, { example: { en: 'Hello', rs: 'Zdravo' } });
-  assert.equal(language.currentString('example'), 'Hello');
-  selected = { lang_index: 1 };
-  language.set('rs');
-  assert.equal(language.currentString('example'), 'Zdravo');
-  assert.equal(selected.lang_index, 1);
-}, { tags: ['unit', 'language'] });
+tests.add('the Editor follows host language preferences across sequential changes', async function(assert) {
+  await PRDC_JSLAB_GUI_TESTER.withEditorScript('gui-language-preference', 'let sample = 42;', async editor => {
+    await withLanguageSelection(async (main, select) => {
+      await select('rsc');
+      for(const [code, index] of [['en', 0], ['rs', 1], ['rsc', 2]]) {
+        const labels = await select(code);
+        await editor.waitFor(code => language.lang === code, 'the Editor language to switch', 5000, code);
+        assert.deepEqual(labels, { settings: strings[9][code], close: strings[24][code] });
+        assert.equal(await main.evaluate(() => language.store.get('lang_index')), index);
+        assert.equal(await editor.evaluate(() => language.lang_index), index);
+        if(code === 'en') {
+          await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+            name: 'format a real workspace message in the selected language',
+            fun: async function(assert) {
+              const { lang } = jsl.inter;
+              await assert.waitFor(() => lang.lang === 'en', 'the Command Window language');
+              assert.equal(lang.currentString(431), 'variable "{name}" not found in workspace.');
+              assert.equal(lang.formatLang(431, { name: 'reading' }), 'variable "reading" not found in workspace.');
+              assert.equal(lang.formatLang(431), lang.currentString(431));
+            }
+          }, assert);
+        } else if(code === 'rs') {
+          assert.equal(await main.evaluate(() => language.formatLang(431, { name: 'reading' })),
+            'promenljiva "reading" nije pronadjena u radnom prostoru.');
+        }
+      }
+      if(!globalThis.gui_desktop) {
+        try {
+          await editor.evaluate(() => language.set('en'));
+          assert.equal(await main.evaluate(() => language.store.get('lang_index')), 2);
+        } finally {
+          await editor.evaluate(() => language.set('rsc'));
+        }
+      }
+    });
+  });
+}, { tags: ['gui', 'shared', 'language', 'language-ui-migration'], timeout_ms: 45000 });
 
 exports.MODULE_TESTS = tests;

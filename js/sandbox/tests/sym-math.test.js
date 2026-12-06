@@ -5,339 +5,281 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for sym math test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER {
-
-  /**
-   * Creates sym harness.
-   * @returns {Object}
-   */
-  static createSymHarness() {
-    var pyodide_run_calls = [];
-    var load_calls = [];
-    var errors = [];
-
-    var pyodide = {
-      loadPackage: async function(packages) {
-        load_calls.push(packages);
-      },
-      runPython: function(code) {
-        pyodide_run_calls.push(code);
-        return 'PY:' + code;
-      }
-    };
-
-    var jsl = {
-      app_path: 'C:/Electron/JSLAB',
-      inter: {
-        env: {
-          error: function(message) {
-            errors.push(message);
-          },
-          disp: function() {},
-          _loadGiac: async function() {
-            load_calls.push('giac');
-            return { cwrap: () => () => '' };
-          }
-        },
-        loadPyodide: async function(options) {
-          pyodide.indexURL = options.indexURL;
-          return pyodide;
-        },
-        lang: {
-          string: function(id) {
-            return 'LANG_' + id;
-          }
-        },
-        config: {
-          DEBUG_SYM_PYTHON_EVAL_CODE: false
-        },
-        format: {
-          safeStringify: function(value) {
-            return JSON.stringify(value);
-          }
-        }
-      },
-      _console: {
-        log: function() {}
-      }
-    };
-
-    var sym = new PRDC_JSLAB_SYMBOLIC_MATH(jsl);
-    return { sym, jsl, errors, pyodide, pyodide_run_calls, load_calls };
-  }
-}
-
-
-const { PRDC_JSLAB_SYMBOLIC_MATH } = require('../sym-math');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { setImmediate: afterTurn } = require('node:timers/promises');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 var tests = new PRDC_JSLAB_TESTS();
 
 
-tests.add('load initializes pyodide once and imports sympy/numpy', async function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-  assert.deepEqual(harness.load_calls, []);
-  await Promise.all([harness.sym.load(), harness.sym.load()]);
-  await harness.sym.load();
-
-  assert.equal(harness.sym.loaded, true);
-  assert.ok(harness.pyodide.indexURL.endsWith('/lib/sympy-0.26.2/'));
-  assert.equal(harness.load_calls.length, 1);
-  assert.deepEqual(harness.load_calls[0], ['sympy', 'numpy']);
-  assert.ok(harness.pyodide_run_calls.some(function(code) {
-    return code.includes('from sympy import *');
-  }));
-}, { tags: ['unit', 'sym'] });
-
-tests.add('Giac selection initializes only Giac on concurrent first use', async function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-  harness.jsl.inter.config.SYMBOLIC_MATH_BACKEND = 'giac';
-  var sym = new PRDC_JSLAB_SYMBOLIC_MATH(harness.jsl);
-  assert.equal(sym.loaded, false);
-  assert.deepEqual(harness.load_calls, []);
-  await Promise.all([sym.load(), sym.load()]);
-  assert.equal(sym.loaded, true);
-  assert.deepEqual(harness.load_calls, ['giac']);
-  assert.equal(harness.pyodide.indexURL, undefined);
-}, { tags: ['unit', 'sym'] });
-
-for(const backend of ['sympy', 'giac']) {
-  tests.add(backend + ' rejects symbolic handles from before clear even when their names are reused', async function(assert) {
-    const { jsl, pyodide_run_calls } = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-    jsl.inter.config.SYMBOLIC_MATH_BACKEND = backend;
-    const giac_calls = [];
-    jsl.inter.env._loadGiac = async () => ({ cwrap: () => code => { giac_calls.push(code); return '1'; } });
-    const sym = new PRDC_JSLAB_SYMBOLIC_MATH(jsl);
-    await sym.load();
-    const before = sym.plus(1, 2);
-    sym.clear();
-    const current = sym.plus(4, 5);
-    assert.equal(before.name, current.name);
-    const calls = backend === 'sympy' ? pyodide_run_calls : giac_calls;
-    const count = calls.length;
-    assert.throws(() => sym.plus(before, 10), /LANG_792/);
-    assert.equal(calls.length, count);
-    assert.equal(sym.getSymbolName(current), current.name);
-    assert.equal(sym.getSymbolName(current.name), current.name);
-  }, { tags: ['unit', 'sym'] });
-
-  tests.add(backend + ' retires interrupted loads and reuses a single engine initialization', async function(assert) {
-    const { jsl, pyodide, pyodide_run_calls } = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-    jsl.inter.config.SYMBOLIC_MATH_BACKEND = backend;
-    let workspace = new AbortController();
-    jsl.inter.execution = { signal: () => workspace.signal };
-    const sym = new PRDC_JSLAB_SYMBOLIC_MATH(jsl);
-    let finish, loads = 0, activations = 0;
-    const loading = new Promise(resolve => { finish = resolve; });
-    const initialize = () => { loads++; return loading; };
-    jsl.inter.loadPyodide = initialize;
-    jsl.inter.env._loadGiac = initialize;
-    const first = sym.load();
-    await afterTurn();
-    workspace.abort();
-    assert.equal(await Promise.race([first.then(() => true), afterTurn(false)]), true);
-    workspace = new AbortController();
-    const second = sym.load();
-    sym.clear();
-    assert.equal(await Promise.race([second.then(() => true), afterTurn(false)]), true);
-    finish(backend === 'sympy' ? pyodide : { cwrap: () => () => { activations++; return ''; } });
-    await afterTurn();
-    assert.equal(sym.loaded, false);
-    assert.deepEqual(pyodide_run_calls, []);
-    assert.equal(activations, 0);
-    await Promise.all([sym.load(), sym.load()]);
-    assert.equal(sym.loaded, true);
-    assert.equal(loads, 1);
-    assert.equal(backend === 'sympy' ? pyodide_run_calls.length : activations, backend === 'sympy' ? 2 : 1);
-  }, { tags: ['unit', 'sym'] });
-
-  tests.add(backend + ' can retry after a shared initialization fails', async function(assert) {
-    const { jsl, pyodide } = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-    jsl.inter.config.SYMBOLIC_MATH_BACKEND = backend;
-    let workspace = new AbortController();
-    jsl.inter.execution = { signal: () => workspace.signal };
-    const sym = new PRDC_JSLAB_SYMBOLIC_MATH(jsl);
-    let fail, attempts = 0;
-    const initialize = () => {
-      if(++attempts === 1) return new Promise((_resolve, reject) => { fail = reject; });
-      return backend === 'sympy' ? pyodide : { cwrap: () => () => '' };
-    };
-    jsl.inter.loadPyodide = initialize;
-    jsl.inter.env._loadGiac = initialize;
-    const retired = sym.load();
-    await afterTurn();
-    workspace.abort();
-    await retired;
-
-    workspace = new AbortController();
-    const failed = Promise.all([
-      assert.rejects(sym.load(), /Symbolic engine failed/),
-      assert.rejects(sym.load(), /Symbolic engine failed/)
-    ]);
-    fail(Error('Symbolic engine failed'));
-    await failed;
-    assert.equal(sym.loaded, false);
-    assert.equal(attempts, 1);
-    await Promise.all([sym.load(), sym.load()]);
-    assert.equal(sym.loaded, true);
-    assert.equal(attempts, 2);
-  }, { tags: ['unit', 'sym'] });
+/**
+ * Runs a scenario against one bundled engine in the visible workspace. The
+ * selected engine uses the real workspace services and its own configuration.
+ * @param {string} name Scenario title.
+ * @param {string} backend Symbolic engine name.
+ * @param {Function} scenario Workspace assertions.
+ * @param {boolean} [observation=false] Whether to observe native engine operations.
+ */
+function symbolicTest(name, backend, scenario, observation = false) {
+  const timeout_ms = 90000;
+  tests.add(name, async function(assert, fixtures) {
+    const workspace_fixture = fixtures['workspace-observation'];
+    const args = [backend, scenario.toString()];
+    if(!workspace_fixture) args.unshift(null);
+    await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({ name, timeout_ms, workspace_fixture, fun: async function(assert, observe, backend, source) {
+      const { env, config } = jsl.inter;
+      const Factory = env._getSubmoduleConstructor({ file: 'sym-math', class_name: 'PRDC_JSLAB_SYMBOLIC_MATH' });
+      const inter = Object.create(jsl.inter, { config: { value: { ...config, SYMBOLIC_MATH_BACKEND: backend } } });
+      const workspace = Object.create(jsl, { inter: { value: inter } });
+      const engine = new Factory(workspace);
+      try {
+        const scenario = new Function('return (' + source + ')')();
+        await scenario(assert, engine, observe);
+      } finally {
+        engine.clear();
+      }
+    } }, assert, ...args);
+  }, { tags: observation ? ['gui', 'symbolic', 'symbolic-recovery'] : ['gui', 'symbolic'],
+    gui_overrides: observation ? ['workspace-observation'] : [], timeout_ms: timeout_ms + 5000 });
 }
 
-tests.add('SymPy groups expression operands before writing Python operations', async function(assert) {
-  const { sym, pyodide_run_calls } = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-  await sym.load();
-  for(const [method, args, expression] of [
-    ['mul', ['x + 1', 'x - 1'], '(x + 1) * (x - 1)'],
-    ['div', ['x + 1', 'x - 1'], '(x + 1) / (x - 1)'],
-    ['plus', [1, 'x - 1'], '(1) + (x - 1)'],
-    ['minus', [1, 'x - 1'], '(1) - (x - 1)'],
-    ['pow', [-2, '1 + 1'], '(-2) ** (1 + 1)'],
-    ['transp', ['A + B'], '(A + B).T'],
-    ['inv', ['A + B'], '(A + B).inv()'],
-    ['det', ['A + B'], '(A + B).det()']
+tests.add('Workspace clear retires a shadowed symbolic binding while its real factory script loads', async function(assert, fixtures) {
+  await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+    name: 'load a bundled symbolic factory across a real Command Window clear',
+    workspace_fixture: fixtures['workspace-observation'], timeout_ms: 20000,
+    fun: async function(assert, observe) {
+      const { pathToFileURL } = require('node:url');
+      const { PRDC_APP_CONFIG } = require(pathJoin(jsl.app_path, 'config', 'config.js'));
+      const { env, sym: engine } = jsl.inter;
+      const Loader = env._getSubmoduleConstructor({ file: 'sym-math', class_name: 'PRDC_JSLAB_SYMBOLIC_MATH' });
+      const url = pathToFileURL(pathJoin(jsl.app_path, 'lib', PRDC_APP_CONFIG.GIAC_BUNDLE, 'giac.js'));
+      url.searchParams.set('jslab-gui-workspace-clear', String(Date.now()));
+      const name = 'createJslabGiac';
+      const originalFactory = Object.getOwnPropertyDescriptor(globalThis, name);
+      const originalBinding = globalThis.sym;
+      const lifetime = engine._runtime.lifetime.signal;
+      let deliver, insertions = 0;
+      observe(document.head, 'appendChild', (append, node) => {
+        if(node.src !== url.href) return append();
+        insertions++;
+        deliver = append;
+        return node;
+      });
+      const pending = Loader._loadSymbolicFactory(url, name);
+      void pending.catch(() => {});
+      try {
+        await assert.waitFor(() => deliver, 'the live bundled script is waiting to enter the sandbox document');
+        globalThis.sym = 17;
+        assert.equal(globalThis.sym, 17);
+        jsl.clear();
+        assert.equal(lifetime.aborted, true);
+        assert.equal(Loader._loadSymbolicFactory(url, name), pending);
+        deliver();
+        deliver = undefined;
+        assert.equal(typeof await pending, 'function');
+        assert.deepEqual(Object.getOwnPropertyDescriptor(globalThis, name), originalFactory);
+        assert.equal(jsl.getWorkspaceProperties().includes(name), false);
+        assert.equal(insertions, 1);
+      } finally {
+        globalThis.sym = originalBinding;
+        deliver?.();
+        await jsl._Promise.allSettled([pending]);
+      }
+    }
+  }, assert);
+}, { tags: ['gui', 'symbolic'], gui_requires: ['native-symbolic-document'],
+  gui_overrides: ['workspace-observation'], timeout_ms: 30000 });
+
+
+symbolicTest('SymPy initializes once, evaluates expressions and retires old symbols on reset', 'sympy', async function(assert, engine) {
+  assert.equal(engine.loaded, false);
+  assert.throws(() => engine.eval('1 + 1'), /@sym:/);
+  const first = engine.load();
+  const request = engine._runtime.pending;
+  const second = engine.load();
+  assert.ok(request);
+  assert.equal(engine._runtime.pending, request);
+  await Promise.all([first, second]);
+  const initialized = engine._runtime.engine;
+  await engine.load();
+  assert.equal(engine.loaded, true);
+  assert.equal(engine._runtime.engine, initialized);
+  assert.equal(engine.eval('int(Matrix([[1, 2], [3, 4]]).det())'), -2);
+  assert.equal(engine.eval('int(np.sum(np.array([1, 2, 3])))'), 6);
+  assert.equal(engine.eval('int(sum(range(5)))'), 10);
+  const initial = engine.plus(1, 2);
+  const next = engine.plus(2, 3);
+  assert.notEqual(initial.name, next.name);
+  assert.equal(next.toNumeric(), 5);
+  assert.equal(initial.toNumeric(), 3);
+  const x = engine.sym('fixture_x');
+  const [y, z] = engine.syms(['fixture_y', 'fixture_z']);
+  assert.deepEqual([x.name, y.name, z.name], ['fixture_x', 'fixture_y', 'fixture_z']);
+  assert.equal(engine.getSymbolName(x), 'fixture_x');
+  assert.equal(engine.getSymbolName('fixture_y'), 'fixture_y');
+  assert.equal(x.toJSON(), 'fixture_x');
+  assert.ok(x.toString().includes('Symbolic'));
+  assert.equal(engine.eval("all(isinstance(symbol, Symbol) for symbol in [fixture_x, fixture_y, fixture_z])"), true);
+  const matrix = engine.mat([[1, 2], [3, 4]]);
+  assert.deepEqual(matrix.toNumeric(), [[1, 2], [3, 4]]);
+  assert.deepEqual(matrix.toSafeJSON(), [[1, 2], [3, 4]]);
+  engine.eval('x = 3\nA = Matrix([[1, 0], [0, 1]])\nB = Matrix([[0, 1], [0, 0]])');
+  for(const [method, args, expected] of [
+    ['mul', ['x + 1', 'x - 1'], 8],
+    ['div', ['x + 1', 'x - 1'], 2],
+    ['plus', [1, 'x - 1'], 3],
+    ['minus', [1, 'x - 1'], -1],
+    ['pow', [-2, '1 + 1'], 4],
+    ['transp', ['A + B'], [[1, 0], [1, 1]]],
+    ['inv', ['A + B'], [[1, -1], [0, 1]]],
+    ['det', ['A + B'], 1]
   ]) {
-    sym[method](...args);
-    const assignment = pyodide_run_calls.at(-1).trim().split('\n')[0];
-    assert.equal(assignment.replace(/^jslabVar\d+ = /, ''), expression);
+    assert.deepEqual(engine[method](...args).toNumeric(), expected, method);
   }
-}, { tags: ['unit', 'symbolic'] });
+  engine.eval('fixture_reset_marker = 42');
+  engine.clear();
+  assert.equal(engine.eval("'fixture_reset_marker' in globals()"), false);
+  assert.equal(engine.eval('int(np.sum(np.array([3, 4])))'), 7);
+  const current = engine.plus(4, 5);
+  assert.equal(initial.name, current.name);
+  assert.throws(() => engine.plus(initial, 10), error => error.message === engine.jsl.inter.lang.string(792));
+  assert.equal(engine.getSymbolName(current), current.name);
+  assert.equal(engine.getSymbolName(current.name), current.name);
+  assert.equal(current.toNumeric(), 9);
+});
 
-tests.add('symbol naming helpers generate sequential internal names', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-  assert.equal(harness.sym._nextVar(), 'jslabVar1');
-  assert.equal(harness.sym._nextVar(), 'jslabVar2');
-}, { tags: ['unit', 'sym'] });
+symbolicTest('Giac initializes once and retires old symbols on reset', 'giac', async function(assert, engine) {
+  assert.equal(engine.loaded, false);
+  const first = engine.load();
+  const request = engine._runtime.pending;
+  const second = engine.load();
+  assert.ok(request);
+  assert.equal(engine._runtime.pending, request);
+  await Promise.all([first, second]);
+  const initialized = engine._runtime.engine;
+  assert.equal(engine.loaded, true);
+  assert.equal(typeof initialized.cwrap, 'function');
+  assert.equal(engine.pyodide, undefined);
+  assert.equal(engine.eval('1 + 1'), '2');
+  await engine.load();
+  assert.equal(engine._runtime.engine, initialized);
+  const before = engine.plus(1, 2);
+  engine.clear();
+  const current = engine.plus(4, 5);
+  assert.equal(before.name, current.name);
+  assert.throws(() => engine.plus(before, 10), error => error.message === engine.jsl.inter.lang.string(792));
+  assert.equal(engine.getSymbolName(current), current.name);
+  assert.equal(engine.getSymbolName(current.name), current.name);
+  assert.equal(current.toNumeric(), 9);
+});
 
-tests.add('new symbols expose name and JSON helpers without being retained by the backend', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-  var symbol = harness.sym._newSymbol('x', 'x');
+for(const backend of ['sympy', 'giac']) {
+  symbolicTest(backend + ' retires interrupted loads and reuses a single engine initialization', backend,
+    async function(assert, engine) {
+      const first = engine.load();
+      assert.ok(engine._runtime.pending);
+      engine.jsl.inter.execution.clearWorkspaceResources();
+      await first;
+      assert.equal(engine.loaded, false);
 
-  assert.equal(Object.hasOwn(harness.sym, '_symbols'), false);
-  assert.equal(harness.sym.getSymbolName(symbol), 'x');
-  assert.equal(harness.sym.getSymbolName('y'), 'y');
-  assert.equal(symbol.toJSON(), 'x');
-  assert.ok(symbol.toString().includes('Symbolic'));
-}, { tags: ['unit', 'sym'] });
+      const second = engine.load();
+      assert.ok(engine._runtime.pending);
+      engine.clear();
+      await second;
+      assert.equal(engine.loaded, false);
+      await assert.waitFor(() => engine._runtime.engine, 'the original symbolic engine to initialize', 60000);
+      const initialized = engine._runtime.engine;
+      assert.equal(engine.loaded, false);
+      await Promise.all([engine.load(), engine.load()]);
+      assert.equal(engine.loaded, true);
+      assert.equal(engine._runtime.engine, initialized);
+      assert.equal(Number(engine.eval('1 + 1')), 2);
+    });
 
-tests.add('symbol setValue parses matrix text to nested numeric arrays', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-  var symbol = harness.sym._newSymbol('M', 'M');
-  symbol.setValue('Matrix([[1, 2], [3, 4]])');
-
-  assert.deepEqual(symbol.toNumeric(), [[1, 2], [3, 4]]);
-  assert.deepEqual(symbol.toSafeJSON(), [[1, 2], [3, 4]]);
-}, { tags: ['unit', 'sym'] });
-
-tests.add('checkLoaded reports error when symbolic backend is not loaded', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-  harness.sym.checkLoaded();
-  assert.ok(harness.errors.length > 0);
-}, { tags: ['unit', 'sym'] });
-
-tests.add('eval delegates to pyodide.runPython when loaded', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-  harness.sym.loaded = true;
-  harness.sym.pyodide = {
-    runPython: function(code) {
-      return 'RESULT:' + code;
+  symbolicTest(backend + ' can retry after a shared initialization fails', backend, async function(assert, engine, observe) {
+    let release, attempts = 0, completions = 0;
+    const delivery = new jsl._Promise(resolve => { release = resolve; });
+    observe(engine._runtime, 'initialize', async proceed => {
+      const attempt = ++attempts;
+      const result = await proceed();
+      completions++;
+      if(attempt === 1) {
+        await delivery;
+        throw Error('JSLAB test symbolic engine delivery failed');
+      }
+      return result;
+    });
+    const retired = engine.load();
+    try {
+      await assert.waitFor(() => completions === 1, 'the real symbolic engine to finish while delivery is held', 60000);
+      engine.jsl.inter.execution.clearWorkspaceResources();
+      await retired;
+      assert.equal(engine.loaded, false);
+      const first = assert.rejects(engine.load(), /JSLAB test symbolic engine delivery failed/);
+      const second = assert.rejects(engine.load(), /JSLAB test symbolic engine delivery failed/);
+      assert.equal(attempts, 1);
+      release();
+      await Promise.all([first, second]);
+      assert.equal(engine.loaded, false);
+      assert.equal(engine._runtime.engine, undefined);
+      await Promise.all([engine.load(), engine.load()]);
+      assert.equal(attempts, 2);
+      assert.equal(completions, 2);
+      assert.equal(engine.loaded, true);
+      assert.equal(Number(engine.eval('1 + 1')), 2);
+    } finally {
+      release();
+      await retired;
     }
-  };
+  }, true);
+}
 
-  var out = harness.sym.eval('1 + 1');
-  assert.equal(out, 'RESULT:1 + 1');
-}, { tags: ['unit', 'sym'] });
+symbolicTest('a failed SymPy reset is retried before the next symbolic calculation', 'sympy', async function(assert, engine, observe) {
+  await engine.load();
+  const pyodide = engine._runtime.engine;
+  let imports = 0;
+  const previous = engine.plus(1, 2);
+  engine.eval('fixture_reset_value = 19');
+  observe(pyodide, 'runPython', (proceed, code) => {
+    if(code.startsWith('from sympy import') && ++imports === 1) throw Error('JSLAB test SymPy reimport failed');
+    return proceed();
+  });
 
-tests.add('sym and syms create symbol wrappers', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-  harness.sym.loaded = true;
-  var eval_calls = [];
-  harness.sym.eval = function(code) {
-    eval_calls.push(code);
-    return 'ok';
-  };
+  assert.throws(() => engine.clear(), /JSLAB test SymPy reimport failed/);
+  assert.equal(engine.loaded, false);
+  assert.throws(() => engine.eval('1 + 1'), /@sym:/);
+  await engine.load();
+  assert.equal(engine.loaded, true);
+  assert.equal(engine._runtime.engine, pyodide);
+  assert.equal(imports, 2);
+  assert.equal(engine.eval("'fixture_reset_value' in globals()"), false);
+  assert.equal(engine.eval('int(np.sum(np.array([3, 4])))'), 7);
+  assert.equal(engine.plus(3, 4).name, previous.name);
+  assert.throws(() => engine.getSymbolName(previous), error => error.message === engine.jsl.inter.lang.string(792));
+}, true);
 
-  var sx = harness.sym.sym('x');
-  var sxy = harness.sym.syms(['y', 'z']);
+symbolicTest('a failed Giac reset blocks calculations until the cached engine can restart', 'giac', async function(assert, engine, observe) {
+  await engine.load();
+  const module = engine._runtime.engine;
+  const stale = engine.plus(1, 2);
+  let restarts = 0;
+  const deliver = (code, result) => code === 'restart' && ++restarts < 3 ?
+    'GIAC_ERROR: JSLAB test Giac restart response failed' : result;
+  observe(engine, '_evaluate', (proceed, code) => deliver(code, proceed()));
+  observe(module, 'cwrap', (proceed, name) => {
+    const evaluate = proceed();
+    return name === 'caseval' ? code => deliver(code, evaluate(code)) : evaluate;
+  });
 
-  assert.equal(sx.name, 'x');
-  assert.deepEqual(sxy.map(function(item) {
-    return item.name;
-  }), ['y', 'z']);
-  assert.ok(eval_calls[0].includes("x = Symbol('x')"));
-  assert.ok(eval_calls[1].includes("y, z = symbols('y z')"));
-}, { tags: ['unit', 'sym'] });
-
-tests.add('clear resets symbol state and reinitializes python globals when loaded', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-  harness.sym.loaded = true;
-  harness.sym._var_counter = 3;
-  harness.sym.pyodide = {
-    runPython: function(code) {
-      harness.pyodide_run_calls.push(code);
-    }
-  };
-
-  harness.sym.clear();
-  assert.equal(harness.sym._var_counter, 0);
-  assert.ok(harness.pyodide_run_calls.some(function(code) {
-    return code.includes('globals().clear()');
-  }));
-}, { tags: ['unit', 'sym'] });
-
-tests.add('a failed SymPy reset is retried before the next symbolic calculation', async function(assert) {
-  const { sym, jsl, pyodide, load_calls } = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-  jsl.inter.env.error = message => { throw Error(message); };
-  await sym.load();
-  sym._nextVar();
-  const run = pyodide.runPython;
-  pyodide.runPython = code => {
-    if(code.startsWith('from sympy import')) throw Error('SymPy reimport failed');
-    return run(code);
-  };
-  try {
-    assert.throws(() => sym.clear(), /SymPy reimport failed/);
-    assert.equal(sym.loaded, false);
-    assert.throws(() => sym.eval('1 + 1'), /LANG_175/);
-  } finally {
-    pyodide.runPython = run;
-  }
-  await sym.load();
-  assert.equal(sym.loaded, true);
-  assert.equal(sym._nextVar(), 'jslabVar1');
-  assert.equal(sym.eval('1 + 1'), 'PY:1 + 1');
-  assert.equal(load_calls.length, 1);
-}, { tags: ['unit', 'sym'] });
-
-tests.add('a failed Giac reset blocks calculations until the cached engine can restart', async function(assert) {
-  const { jsl } = PRDC_JSLAB_SANDBOX_TESTS_SYM_MATH_TEST_HELPER.createSymHarness();
-  jsl.inter.config.SYMBOLIC_MATH_BACKEND = 'giac';
-  let loads = 0, restarts = 0;
-  jsl.inter.env._loadGiac = async () => {
-    loads++;
-    return { cwrap: () => code => {
-      if(code === 'restart' && ++restarts < 3) return 'GIAC_ERROR: Restart failed';
-      return code === '1 + 1' ? '2' : '';
-    } };
-  };
-  const sym = new PRDC_JSLAB_SYMBOLIC_MATH(jsl);
-  await sym.load();
-  const stale = sym.plus(1, 2);
-  assert.throws(() => sym.clear(), /Restart failed/);
-  assert.equal(sym.loaded, false);
-  assert.throws(() => sym.eval('1 + 1'), /LANG_175/);
-  await assert.rejects(sym.load(), /Restart failed/);
-  assert.equal(sym.loaded, false);
-
-  await sym.load();
-  assert.equal(sym.eval('1 + 1'), '2');
-  assert.equal(sym.plus(2, 3).name, stale.name);
-  assert.throws(() => sym.getSymbolName(stale), /LANG_792/);
-  assert.equal(loads, 1);
+  assert.throws(() => engine.clear(), /JSLAB test Giac restart response failed/);
+  assert.equal(engine.loaded, false);
+  assert.throws(() => engine.eval('1 + 1'), /@sym:/);
+  await assert.rejects(engine.load(), /JSLAB test Giac restart response failed/);
+  assert.equal(engine.loaded, false);
+  await engine.load();
+  assert.equal(engine._runtime.engine, module);
+  assert.equal(engine.eval('1 + 1'), '2');
+  assert.equal(engine.plus(2, 3).name, stale.name);
+  assert.throws(() => engine.getSymbolName(stale), error => error.message === engine.jsl.inter.lang.string(792));
   assert.equal(restarts, 3);
-}, { tags: ['unit', 'sym'] });
+}, true);
 
 exports.MODULE_TESTS = tests;

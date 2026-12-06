@@ -10,6 +10,10 @@
  */
 class PRDC_APP_CONFIG {
 
+  static GIAC_BUNDLE = 'giac-1.23.69823';
+  static SLICOT_BUNDLE = 'slicot-5.9.1';
+  static TEXLIVE_BUNDLE = 'texlive-2026-1.4.1';
+
   /**
    * Create JSLAB configuration object.
    */
@@ -71,6 +75,7 @@ class PRDC_APP_CONFIG {
         {name: 'networking', file: 'networking', class_name: 'PRDC_JSLAB_LIB_NETWORKING'},
         {name: 'format', file: 'format', class_name: 'PRDC_JSLAB_LIB_FORMAT'},
         {name: 'table', file: 'table', class_name: 'PRDC_JSLAB_LIB_TABLE'},
+        {name: 'database', file: 'database', class_name: 'PRDC_JSLAB_LIB_DATABASE'},
         {name: 'render', file: 'render', class_name: 'PRDC_JSLAB_LIB_RENDER'},
         {name: 'geometry', file: 'geometry', class_name: 'PRDC_JSLAB_LIB_GEOMETRY'},
         {name: 'control', file: 'control', class_name: 'PRDC_JSLAB_LIB_CONTROL'},
@@ -94,6 +99,7 @@ class PRDC_APP_CONFIG {
       {name: 'Symbolic', file: 'sym-math-sympy', class_name: 'PRDC_JSLAB_SYMBOLIC_MATH_SYMBOL'},
       {name: 'Table', file: 'table', class_name: 'PRDC_JSLAB_TABLE'},
       {name: 'Timetable', file: 'table', class_name: 'PRDC_JSLAB_TIMETABLE'},
+      {name: 'SQLite', file: 'database', class_name: 'PRDC_JSLAB_SQLITE'},
       {name: 'Window', file: 'windows', class_name: 'PRDC_JSLAB_WINDOW'},
       {name: 'Figure', file: 'figures', class_name: 'PRDC_JSLAB_FIGURE'},
       {name: 'Plot', file: 'figures', class_name: 'PRDC_JSLAB_PLOT'},

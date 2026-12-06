@@ -5,134 +5,98 @@
  * info@pr-dc.com
  */
 
-const fs = require('fs');
-const os = require('os');
-const node_path = require('path');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { PRDC_JSLAB_LIB_PATH } = require('../path');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 
-var tests = new PRDC_JSLAB_TESTS();
+const tests = new PRDC_JSLAB_TESTS();
+exports.MODULE_TESTS = tests;
 
-tests.add('pathSep matches environment separator', function(assert) {
-  assert.equal(jsl.path.pathSep(), jsl.inter.env.pathSep());
-}, { tags: ['unit', 'path'] });
+tests.add('Workspace paths use the host separator when joining, normalizing and comparing paths', function(assert) {
+  const separator = pathSep();
+  assert.equal(separator, jsl.inter.env.pathSep());
+  assert.equal(pathJoin('a', 'b', 'c'), ['a', 'b', 'c'].join(separator));
+  assert.ok(pathNormalize(['a', 'b', '..', 'c'].join(separator)).endsWith(['a', 'c'].join(separator)));
+  const workspace = pathResolve('.');
+  const file = pathJoin(workspace, 'jslab-test', 'file.txt');
+  assert.equal(isAbsolutePath(file), true);
+  assert.equal(isAbsolutePath('file.txt'), false);
+  assert.equal(isAbsolutePath(), true);
+  assert.equal(comparePaths([workspace, 'jslab-test', '..', 'jslab-test', 'file.txt'].join(separator), file), true);
+}, { tags: ['unit', 'path', 'command-window'] });
 
-tests.add('isAbsolutePath checks the supplied path or the current workspace directory', function(assert) {
-  const path = jsl.inter.path;
-  assert.equal(path.isAbsolutePath(node_path.resolve('file.txt')), true);
-  assert.equal(path.isAbsolutePath('file.txt'), false);
-  assert.equal(path.isAbsolutePath(), true);
-}, { tags: ['unit', 'path'] });
-
-tests.add('pathJoin combines segments', function(assert) {
-  var joined = jsl.path.pathJoin('a', 'b', 'c');
-  assert.ok(joined.includes('a'));
-  assert.ok(joined.includes('b'));
-  assert.ok(joined.includes('c'));
-}, { tags: ['unit', 'path'] });
-
-tests.add('getDirName extracts directory name', function(assert) {
-  assert.equal(jsl.path.getDirName('C:\\\\folder\\\\child\\\\'), 'child');
-  assert.equal(jsl.path.getDirName('/tmp/demo/file.txt'), 'file.txt');
-}, { tags: ['unit', 'path'] });
-
-tests.add('getDirName handles long path text without backtracking through earlier segments', function(assert) {
-  const paths = new PRDC_JSLAB_LIB_PATH({});
+tests.add('Workspace paths extract final components, including mixed separators and long paths', function(assert) {
+  assert.equal(getDirName('C:\\\\folder\\\\child\\\\'), 'child');
+  assert.equal(getDirName('/tmp/demo/file.txt'), 'file.txt');
+  assert.equal(getDirName('parent\\child/\\'), 'child');
+  assert.equal(getDirName('/\\'), '');
+  assert.equal(getDirName(''), '');
+  assert.equal(pathExtName('file.tar.gz'), '.gz');
+  assert.equal(pathFileExt('file.tar.gz'), '.gz');
   const long_path = 'folder'.repeat(10000) + '/leaf';
   const started = performance.now();
-  assert.equal(paths.getDirName(long_path), 'leaf');
+  assert.equal(getDirName(long_path), 'leaf');
   assert.ok(performance.now() - started < 2000, 'A long preceding segment delayed path lookup');
-  assert.equal(paths.getDirName('parent\\child/\\'), 'child');
-  assert.equal(paths.getDirName('/\\'), '');
-  assert.equal(paths.getDirName(''), '');
-}, { tags: ['unit', 'path'] });
+}, { tags: ['unit', 'path', 'command-window'] });
 
-tests.add('path extension helpers return extension', function(assert) {
-  assert.equal(jsl.path.pathExtName('file.tar.gz'), '.gz');
-  assert.equal(jsl.path.pathFileExt('file.tar.gz'), '.gz');
-}, { tags: ['unit', 'path'] });
+if(!globalThis.gui_test_app) return;
 
-tests.add('pathNormalize removes redundant segments', function(assert) {
-  var normalized = jsl.path.pathNormalize('a' + jsl.path.pathSep() + 'b' + jsl.path.pathSep() + '..' + jsl.path.pathSep() + 'c');
-  assert.ok(normalized.endsWith('a' + jsl.path.pathSep() + 'c'));
-}, { tags: ['unit', 'path'] });
-
-tests.add('comparePaths compares normalized absolute paths', function(assert) {
-  var temp = os.tmpdir();
-  var p1 = node_path.join(temp, 'jslab-test', '..', 'jslab-test', 'file.txt');
-  var p2 = node_path.join(temp, 'jslab-test', 'file.txt');
-  assert.equal(jsl.path.comparePaths(p1, p2), true);
-}, { tags: ['unit', 'path'] });
-
-tests.add('public path helpers resolve relative files against the workspace directory', function(assert) {
-  const previous = jsl.current_path;
-  const process_dir = jsl.inter.env.pathResolve('.');
-  const workspace = node_path.join(process_dir, 'workspace-fixture');
-  const file = node_path.join(workspace, 'flight.csv');
-  const commands = jsl.context;
+tests.add('public path helpers resolve relative files against the workspace directory', function(assert, workspace) {
+  const previous = pathResolve('.');
+  const file = pathJoin(workspace, 'flight.csv');
   try {
-    jsl.current_path = workspace;
-    assert.equal(commands.pathResolve('flight.csv'), file);
-    assert.equal(commands.pathResolve('.'), workspace);
-    assert.equal(commands.pathResolve(file), file);
-    assert.equal(commands.pathRelative('.', file), 'flight.csv');
-    assert.equal(commands.getDir(file), workspace);
-    assert.equal(commands.pathBaseName(file), 'flight.csv');
-    assert.equal(commands.pathFileName(file), 'flight');
+    cd(workspace);
+    assert.ok(writeFile('flight.csv', 'altitude\n340') !== false);
+    assert.equal(pathResolve('flight.csv'), file);
+    assert.equal(pathResolve('.'), workspace);
+    assert.equal(pathResolve(file), file);
+    assert.equal(pathRelative('.', file), 'flight.csv');
+    assert.equal(comparePaths('flight.csv', file), true);
+    assert.equal(comparePaths('flight.csv', pathJoin(workspace, '..', 'flight.csv')), false);
+    assert.equal(getDir(file), workspace);
+    assert.equal(pathBaseName(file), 'flight.csv');
+    assert.equal(pathFileName(file), 'flight');
+    assert.equal(readFile(file, 'utf8'), 'altitude\n340');
   } finally {
-    jsl.current_path = previous;
+    cd(previous);
   }
-}, { tags: ['unit', 'path'] });
+}, { tags: ['command-window', 'path'], workspace_directory: {} });
 
-tests.add('comparePaths resolves relative paths from the workspace directory', function(assert) {
-  const previous = jsl.current_path;
-  const process_dir = jsl.inter.env.pathResolve('.');
-  const workspace = node_path.join(process_dir, 'workspace-fixture');
-  const filename = 'flight.csv';
-  try {
-    jsl.current_path = workspace;
-    assert.equal(jsl.inter.path.comparePaths(filename, node_path.join(workspace, filename)), true);
-    assert.equal(jsl.inter.path.comparePaths(filename, node_path.join(process_dir, filename)), false);
-  } finally {
-    jsl.current_path = previous;
+tests.add('Workspace paths select available names for existing directories and files', function(assert, directory) {
+  const existing = pathJoin(directory, 'folder');
+  assert.equal(mkdir(existing), true);
+  assert.equal(mkdir(existing + '1'), true);
+  const availableDirectory = getUniquePath(existing);
+  assert.equal(availableDirectory, existing + '2');
+  assert.equal(existDirectory(availableDirectory), false);
+
+  const base = pathJoin(directory, 'report');
+  for(const filename of [base + '.txt', base + '1.txt']) {
+    assert.ok(writeFile(filename, 'x') !== false);
   }
-}, { tags: ['unit', 'path'] });
+  const availableFile = getUniqueFilename(base, 'txt');
+  assert.equal(availableFile, base + '2.txt');
+  assert.equal(existFile(availableFile), false);
+}, { tags: ['command-window', 'path'], workspace_directory: {} });
 
-tests.add('getUniquePath appends index when path exists', function(assert) {
-  var base_dir = fs.mkdtempSync(node_path.join(os.tmpdir(), 'jslab-path-test-'));
-  var base_path = node_path.join(base_dir, 'folder');
-  fs.mkdirSync(base_path);
-  var out = jsl.path.getUniquePath(base_path);
-  assert.ok(out !== base_path);
-  assert.equal(out.startsWith(base_path), true);
-  fs.rmSync(base_dir, { recursive: true, force: true });
-}, { tags: ['unit', 'path'] });
-
-tests.add('getUniqueFilename appends index when filename exists', function(assert) {
-  var base_dir = fs.mkdtempSync(node_path.join(os.tmpdir(), 'jslab-file-test-'));
-  var file_without_ext = node_path.join(base_dir, 'report');
-  var ext = 'txt';
-  fs.writeFileSync(file_without_ext + '.' + ext, 'x');
-  var out = jsl.path.getUniqueFilename(file_without_ext, ext);
-  assert.ok(out !== file_without_ext + '.' + ext);
-  assert.ok(out.endsWith('.' + ext));
-  fs.rmSync(base_dir, { recursive: true, force: true });
-}, { tags: ['unit', 'path'] });
-
-tests.add('unique path suggestions skip existing directory links in the workspace', function(assert) {
-  const workspace = fs.mkdtempSync(node_path.join(os.tmpdir(), 'jslab-path-link-'));
-  const target = node_path.join(workspace, 'target');
-  const link = node_path.join(workspace, 'report.txt');
-  const previous = jsl.current_path;
-  try {
-    fs.mkdirSync(target);
-    fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
-    jsl.current_path = workspace;
-    assert.equal(jsl.inter.path.getUniqueFilename('report', 'txt'), 'report1.txt');
-  } finally {
-    jsl.current_path = previous;
-    fs.rmSync(workspace, { recursive: true, force: true });
-  }
-}, { tags: ['unit', 'path'] });
-
-exports.MODULE_TESTS = tests;
+tests.add('Workspace paths recognize a native directory link and reject recursive copies through it', async function(assert, fixtures) {
+  await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+    name: 'detect and resolve a native directory link',
+    fun: function(assert, workspace) {
+      const previous = pathResolve('.');
+      try {
+        cd(workspace);
+        assert.equal(getUniqueFilename('report', 'txt'), 'report1.txt');
+        const destination = pathJoin('report.txt', 'nested', 'copy');
+        assert.throws(() => copyDir('target', destination), /Cannot copy a directory into one of its subdirectories/);
+        assert.deepEqual(readDir('target'), []);
+      } finally {
+        cd(previous);
+      }
+    }
+  }, assert, fixtures['native-directory-link']);
+}, {
+  tags: ['gui', 'path'],
+  gui_requires: ['native-directory-link'],
+  gui_overrides: ['native-directory-link'],
+  timeout_ms: 30000
+});

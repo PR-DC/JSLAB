@@ -156,7 +156,7 @@
   padding: 10px;
   border-radius: 0 0 5px 5px;
   box-shadow: 0 0 10px #00000026;
-  z-index: 3!important;
+  z-index: 5!important;
 }
 
 .CodeMirror-search-find, .CodeMirror-search-replace {

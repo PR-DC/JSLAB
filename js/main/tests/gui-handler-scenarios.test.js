@@ -4,206 +4,169 @@
  * PR-DC, Republic of Serbia
  * info@pr-dc.com
  */
-const path = require('path');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { guiTest, sent } = require('../../dev/component-test-utils');
-const { root } = require('../../dev/gui-test-fixture');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 var tests = new PRDC_JSLAB_TESTS();
-// These scenarios require their isolated GUI runner; ordinary module tests stay headless.
-if(!globalThis.__JSLAB_GUI_COMPONENT__) {
-  exports.MODULE_TESTS = tests;
-  return;
-}
-
-guiTest(tests, 'figure', 'figure hover timers retire when the figure closes', [], async function(assert, f) {
-  await require('../../windows/tests/gui-auxiliary-windows.test').figure(f);
-  var menu = f.query('#figure-menu-container');
-  menu.dispatchEvent(new f.window.MouseEvent('mouseenter'));
-  assert.equal(menu.classList.contains('hovered'), true);
-  menu.dispatchEvent(new f.window.MouseEvent('mouseleave'));
-  await f.waitFor(() => !menu.classList.contains('hovered'), 'figure hover timeout');
-  // Hover callbacks are ignored once the figure has been removed from the registry.
-  delete f.figure_runtime.inter.figures.open_figures[1];
-  menu.dispatchEvent(new f.window.MouseEvent('mouseenter'));
-  assert.equal(menu.classList.contains('hovered'), false);
-});
-
-guiTest(tests, 'main', 'Command Window clears the argument hint when source changes or focus leaves', [], async function(assert, f, c) {
-  const input = c.command_window.code_input;
-  const wrapper = input.getWrapperElement();
-  const CodeMirror = f.window.CodeMirror;
-  const options = { requestCompletions: async () => ({ items: [], argument_hint: 'plot(x, y)' }) };
-  input.setValue('plot(');
-  input.setCursor(0, 5);
-  input.focus();
-  await CodeMirror.hint.javascript(input, options);
-  assert.equal(wrapper.querySelector('.jslab-argument-hint')?.textContent, 'plot(x, y)');
-  input.replaceRange('x', input.getCursor());
-  await f.waitFor(() => !wrapper.querySelector('.jslab-argument-hint'), 'source edit dismisses the argument hint');
-  await CodeMirror.hint.javascript(input, options);
-  assert.ok(wrapper.querySelector('.jslab-argument-hint'));
-  CodeMirror.signal(input, 'blur', input);
-  assert.equal(wrapper.querySelector('.jslab-argument-hint'), null);
-});
-
-for(const type of ['main', 'editor']) {
-  guiTest(tests, type, type + ' runtime error handlers report errors without crashing the window', [], function(assert, f, c) {
-    var rejection = new f.window.Event('unhandledrejection', { cancelable: true });
-    Object.defineProperty(rejection, 'reason', { value: new Error('GUI rejection sentinel') });
-    f.window.dispatchEvent(rejection);
-    f.window.dispatchEvent(new f.window.ErrorEvent('error', { error: new Error('GUI error sentinel'), cancelable: true }));
-    if(type === 'editor') {
-      assert.ok(f.calls.filter(call => call[1] === 'internal-error').length >= 2);
-    } else {
-      assert.ok(f.query('#command-window-messages').textContent.includes('GUI error sentinel'));
-    }
-    f.errors.length = 0;
-  });
-}
-
-guiTest(tests, 'main', 'main IPC status/workspace updates and generated editor links are handled', [], function(assert, f, c) {
-  f.emit('MainWindow', 'set-workspace', [['ipc_variable', 'number', '3']]);
-  assert.ok(f.query('#workspace').textContent.includes('ipc_variable'));
-  var link = f.document.createElement('span');
-  link.className = 'open-editor';
-  link.setAttribute('file_path', 'fixture.jsl');
-  link.setAttribute('line_number', '2');
-  f.query('#command-window-messages').appendChild(link);
-  link.click();
-  assert.equal(sent(assert, f, 'EditorWindow', 'open-script')[0], 'fixture.jsl');
-});
-
-guiTest(tests, 'main', 'optional developer-tools menu binds its expected action', [], function(assert, f, c) {
-  var menu = f.document.createElement('button');
-  menu.id = 'devtools-menu';
-  f.document.body.appendChild(menu);
-  var { PRDC_JSLAB_MAIN_WINDOW_UI } = f.load(path.join(root, 'js/main/window-ui.js'));
-  new PRDC_JSLAB_MAIN_WINDOW_UI(c);
-  menu.click();
-  sent(assert, f, 'MainProcess', 'show-dev-tools');
-});
-
-for(const type of ['main', 'editor']) {
-  guiTest(tests, type, type + ' CodeMirror input/drop/scroll events retain usable input', [], function(assert, f, c) {
-    var cm = type === 'main' ? c.command_window.code_input : c.script_manager.scripts[0].code_editor;
-    var original_autocomplete = f.window.CodeMirror.commands.autocomplete;
-    var autocomplete_calls = 0;
-    f.window.CodeMirror.commands.autocomplete = function() {
-      autocomplete_calls++;
-    };
-    cm.setValue('terminal()');
-    cm.setCursor(0, 10);
-    f.window.CodeMirror.signal(cm, 'inputRead', cm, { origin: '+input', text: [';'] });
-    f.window.CodeMirror.signal(cm, 'inputRead', cm, { origin: '+input', text: [')'] });
-    assert.equal(autocomplete_calls, 0);
-    cm.setValue('value');
-    cm.setCursor(0, 5);
-    f.window.CodeMirror.signal(cm, 'inputRead', cm, { origin: '+input', text: ['e'] });
-    assert.equal(autocomplete_calls, 1);
-    f.window.CodeMirror.commands.autocomplete = original_autocomplete;
-    if(type === 'editor') {
-      var drop = new f.window.Event('drop', { cancelable: true });
-      f.window.CodeMirror.signal(cm, 'drop', cm, drop);
-      assert.equal(drop.defaultPrevented, true);
-      f.mouse(cm.getWrapperElement(), 'contextmenu', 10, 10);
-      assert.equal(f.visible('#editor-context-menu'), true);
-      f.window.CodeMirror.signal(cm, 'scroll', cm);
-      assert.equal(f.visible('#editor-context-menu'), false);
-      cm.getWrapperElement().dispatchEvent(new f.window.Event('scroll', { bubbles: true }));
-      var document_drop = new f.window.Event('drop', { cancelable: true });
-      Object.defineProperty(document_drop, 'dataTransfer', { value: { files: [{ path: 'missing-drop.jsl' }] } });
-      f.document.dispatchEvent(document_drop);
-      assert.equal(document_drop.defaultPrevented, true);
-    }
-    assert.equal(cm.getValue(), 'value');
-  });
-}
-
-guiTest(tests, 'editor', 'document find supports live keyup and Enter replacement/history navigation', [], function(assert, f, c) {
-  var cm = c.script_manager.scripts[0].code_editor;
-  cm.setValue('needle needle');
-  f.click('#search-dialog-menu');
-  f.input('.CodeMirror-search-find', 'needle');
-  f.query('.CodeMirror-search-find').dispatchEvent(new f.window.KeyboardEvent('keyup', { key: 'e', bubbles: true }));
-  assert.equal(cm.getSelection(), 'needle');
-  f.key('.CodeMirror-search-find', 'Enter');
-  f.key('.CodeMirror-search-find', 'ArrowUp', { altKey: true });
-  assert.equal(f.query('.CodeMirror-search-find').value, 'needle');
-  f.input('.CodeMirror-search-replace', 'replacement');
-  f.key('.CodeMirror-search-replace', 'Enter');
-  assert.ok(cm.getValue().includes('replacement'));
-});
-
-guiTest(tests, 'main', 'documentation hover buttons and hover lifecycle show documentation', [], async function(assert, f, c) {
-  var hover = c.command_window.code_doc_hover;
-  hover._showTooltip('test', [{ name: 'test', doc_query: 'test', description: 'Tooltip' }], 10, 10);
-  var tooltip = f.query('.jslab-doc-hover-tooltip');
-  tooltip.dispatchEvent(new f.window.MouseEvent('mouseenter'));
-  tooltip.querySelector('button').click();
-  tooltip.dispatchEvent(new f.window.MouseEvent('mouseleave'));
-  await f.waitFor(() => !tooltip.isConnected, 'tooltip hides after mouse leave');
-  assert.equal(tooltip.isConnected, false);
-});
-
-guiTest(tests, 'main', 'inspector editable cell double-click opens a value prompt', [], function(assert, f, c) {
-  var cell = f.document.createElement('td');
-  cell.className = 'jslab-inspector-cell-editable';
-  cell.setAttribute('data-variable', 'fixture');
-  cell.setAttribute('data-path', '[0]');
-  cell.setAttribute('data-default', '1');
-  f.query('#command-window-messages').appendChild(cell);
-  f.mouse(cell, 'dblclick', 10, 10);
-  assert.equal(f.visible('#inspector-input-container'), true);
-  f.click('#inspector-input-cancel');
-});
-
-guiTest(tests, 'blank', 'serial chooser port, baudrate and selection controls resolve the selected values', [], async function(assert, f) {
-  f.window.setTitle = function() {};
-  f.window.setSize = function() {};
-  f.window.wid = 1;
-  var jsl = { inter: { lang: f.window.language, non_blocking: { waitMSeconds: async () => {} } } };
-  const { PRDC_JSLAB_LIB_WINDOWS } = require('../../sandbox/windows');
-  const windows = jsl.inter.windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  windows.openWindowBlank = async () => {
-    windows.open_windows[1] = { addUI() {}, _updateLanguage() {}, close: () => windows._closedWindow(1) };
-    return f.window;
-  };
-  var { PRDC_JSLAB_LIB_SERIAL_DEVICE } = f.load(path.join(root, 'js/sandbox/serial-device.js'));
-  var device = new PRDC_JSLAB_LIB_SERIAL_DEVICE(jsl);
-  device.listSerialPorts = async () => [{ path: 'TEST_PORT', friendlyName: 'Test port' }];
-  var promise = device.chooseSerialPort();
-  await f.tick();
-  f.click('li');
-  assert.equal(await promise, 'TEST_PORT');
-  assert.equal(windows.open_windows[1], undefined);
-  promise = device.chooseSerialOptions();
-  await f.tick();
-  f.input('#port', 'TEST_PORT', 'change');
-  f.input('#baudrate', '115200');
-  f.click('#choose');
-  assert.deepEqual(Array.from(await promise), ['TEST_PORT', 115200]);
-  assert.equal(windows.open_windows[1], undefined);
-});
-
-guiTest(tests, 'blank', 'module worker messages dispatch after the worker is configured', [], function(assert, f) {
-  const { PRDC_JSLAB_EXECUTION } = f.load(path.join(root, 'js/sandbox/jslab-execution.js'));
-  const context = {};
-  const events = new f.window.EventTarget();
-  const modules = [];
-  PRDC_JSLAB_EXECUTION.initializeModuleWorker(context, file => {
-    modules.push(file);
-    return { PRDC_WORKER: Array };
-  }, events);
-  const command = { method: 'push', value: 42 };
-  events.dispatchEvent(new f.window.MessageEvent('message', { data: command }));
-  assert.equal(context.worker_module, undefined);
-  events.dispatchEvent(new f.window.MessageEvent('message', {
-    data: { type: 'configureWorker', module_path: 'fixture.js' }
-  }));
-  events.dispatchEvent(new f.window.MessageEvent('message', { data: command }));
-  assert.deepEqual(modules, ['fixture.js']);
-  assert.equal(context.worker_module.length, 1);
-  assert.equal(context.worker_module[0], command);
-});
-
 exports.MODULE_TESTS = tests;
+
+if(globalThis.gui_test_app) {
+  tests.add('Command Window completes real symbols and dismisses the signature when input changes or loses focus', async function(assert) {
+    const { main } = gui_test_app;
+    const input = '#command-window-input-container .CodeMirror';
+    const hint = '.jslab-argument-hint';
+    try {
+      await main.click(input);
+      await main.press('Escape');
+      await main.type('Math.sqrt(4);');
+      await main.waitVisible('.CodeMirror-hints', false);
+      await main.press('Escape');
+      for(const [source, completion] of [['presentation', 'makeOnlinePresentation'], ['Math.unc', 'trunc']]) {
+        await main.type(source);
+        await main.waitFor(completion => [...document.querySelectorAll('.CodeMirror-hint')]
+          .some(item => item.textContent === completion), 'autocomplete includes ' + completion, 5000, completion);
+        await main.press('Escape');
+        // Escape dismisses the completion popup and can then clear the underlying prompt.
+        await main.press('Escape');
+      }
+      const signature = async () => {
+        await main.type('makeOnlinePresentation(');
+        await main.press(' ', 2);
+        await main.waitVisible(hint);
+        assert.ok(await main.evaluate(hint => document.querySelector(hint).textContent.includes('makeOnlinePresentation'), hint));
+      };
+      await signature();
+      await main.press('Backspace');
+      await main.waitVisible(hint, false);
+      await main.press('Escape');
+      await signature();
+      await main.click('#right-panel .panel-title');
+      await main.waitVisible(hint, false);
+    } finally {
+      await main.click(input);
+      await main.press('Escape');
+    }
+  }, { tags: ['gui', 'main-handler-migration', 'editor-input-migration'], timeout_ms: 30000 });
+
+  tests.add('A source link printed in the Command Window opens the correct line in the Editor', async function(assert) {
+    const { main, editor, scriptPath } = gui_test_app;
+    const command = PRDC_JSLAB_GUI_TESTER;
+    const filename = scriptPath('gui-terminal-source-link.jsl');
+    const source = 'const a = 1;\n  const b = 2;\na + b;\n';
+    const quotedPath = JSON.stringify(filename);
+    await command.runCommand(main, 'writeFile(' + quotedPath + ', ' + JSON.stringify(source) + ');', 'terminal-source-created');
+    try {
+      const location = filename + ':2:3: rendered diagnostic';
+      await command.runCommand(main, 'disp(replaceEditorLinks(' + JSON.stringify(location) + '));', 'terminal-source-link-ready');
+      const link = await main.waitFor(filename => {
+        const link = [...document.querySelectorAll('#command-window-messages span.open-editor')]
+          .find(link => link.getAttribute('file_path') === filename);
+        if(link) return '#command-window-messages span.open-editor[file_path=' + CSS.escape(filename) + ']';
+      }, 'the real formatted source link appears', 5000, filename);
+      await main.click(link);
+      await editor.waitFor(filename => {
+        const manager = globalThis.win_editor?.script_manager;
+        const [script] = manager?.getScriptByPath(filename) || [];
+        const cursor = script?.code_editor.getCursor();
+        return script && manager.active_tab === script.tab && cursor.line === 1 && cursor.ch === 2;
+      }, 'the source link navigates to line two, column three of the real file', 10000, filename);
+      assert.equal(await editor.evaluate(filename => win_editor.script_manager.getScriptByPath(filename)[0].code_editor.getValue(),
+        filename), source);
+      await editor.evaluate(() => {
+        win_editor.editor.disp('GUI Editor message routing', false);
+        win_editor.editor.dispInternal('GUI internal message routing', false);
+        win_editor.editor.errorInternal('GUI internal error routing');
+      });
+      const messages = await main.waitFor(() => {
+        const rows = [...document.querySelectorAll('#command-window-messages .system-in')]
+          .filter(row => /GUI (Editor message|internal message|internal error) routing/.test(row.textContent));
+        if(rows.length === 3) return rows.map(row => {
+          const timestamp = row.querySelector('.timestamp')?.textContent || '';
+          return { text: row.textContent.slice(timestamp.length).trim(), level: row.querySelector('.error, .log')?.className || '' };
+        });
+      }, 'the Command Window renders all three Editor messages');
+      assert.deepEqual(messages, [
+        { text: 'Editor: GUI Editor message routing', level: 'log' },
+        { text: 'GUI internal message routing', level: '' },
+        { text: 'GUI internal error routing', level: 'error' }
+      ]);
+    } finally {
+      const tab = await editor.evaluate(filename => {
+        if(globalThis.win_editor?.script_manager.getScriptByPath(filename)[0]) return '.tab[title=' + CSS.escape(filename) + ']';
+      }, filename).catch(() => undefined);
+      if(tab) {
+        await editor.click(tab + ' .tab-close');
+        await editor.waitVisible(tab, false);
+      }
+      await command.runCommand(main, 'deleteFile(' + quotedPath + ');', 'terminal-source-removed');
+    }
+  }, { tags: ['gui', 'editor-input-migration', 'editor-message-routing'], timeout_ms: 35000,
+    expected_command_errors: ['GUI internal error routing'] });
+
+  tests.add('Main and Editor report real uncaught errors and rejected promises and remain usable', async function(assert) {
+    const { main, editor } = gui_test_app;
+    await main.click('#editor-menu');
+    await editor.waitVisible('.tab[active]');
+    for(const [surface, name] of [[main, 'Main'], [editor, 'Editor']]) {
+      await surface.evaluate(name => {
+        setTimeout(() => { throw new Error(name + ' GUI error probe'); }, 0);
+      }, name);
+      await main.waitFor(name => document.querySelector('#command-window-messages').textContent.includes(name + ' GUI error probe'),
+        name + ' uncaught error appears in the Command Window', 5000, name);
+      await surface.evaluate(name => {
+        setTimeout(() => { void Promise.reject(new Error(name + ' GUI rejection probe')); }, 0);
+      }, name);
+      await main.waitFor(name => document.querySelector('#command-window-messages').textContent.includes(name + ' GUI rejection probe'),
+        name + ' rejected promise appears in the Command Window', 5000, name);
+    }
+    await editor.waitVisible('.tab[active]');
+    const output = await PRDC_JSLAB_GUI_TESTER.captureCommandOutput(async () => {
+      await PRDC_JSLAB_GUI_TESTER.runCommand(main, 'disp(641 + 17);', 'gui-renderers-still-work');
+    });
+    assert.ok(output.includes('658'));
+  }, { tags: ['gui', 'main-handler-errors'], timeout_ms: 25000, expected_command_errors: [
+    /^Error: Main GUI error probe\n/,
+    /^Error: Main GUI rejection probe\n/,
+    /^Error: Editor GUI error probe\n/,
+    /^Error: Editor GUI rejection probe\n/
+  ] });
+
+  tests.add('A module worker handles messages queued during startup and releases its registration on termination', async function(assert) {
+    await PRDC_JSLAB_GUI_TESTER.withWorkspaceDirectory({
+      name: 'run a worker module through the Command Window',
+      fun: async function(assert, directory) {
+        const filename = pathJoin(directory, 'handler-worker.js');
+        writeFile(filename, 'class PRDC_WORKER {\n' +
+          '  ping(message) { postMessage({ answer: message.value * 2 }); }\n' +
+          '  finish() { postMessage(42); close(); close(); }\n' +
+          '}\nexports.PRDC_WORKER = PRDC_WORKER;');
+        const worker = initWorker(filename);
+        const replies = [];
+        let failure;
+        worker.onmessage = event => replies.push(event.data);
+        worker.onerror = event => { failure = event.message; };
+        try {
+          worker.postMessage({ method: 'ping', value: 9 });
+          worker.postMessage({ method: 'ping', value: 21 });
+          await assert.waitFor(() => replies.length === 2 || failure, 'the worker processes its queued messages');
+          assert.equal(failure, undefined);
+          assert.deepEqual(replies, [{ answer: 18 }, { answer: 42 }]);
+        } finally {
+          await worker.terminate();
+        }
+        assert.equal(jsl.inter.execution.workers.has(worker), false);
+
+        const selfClosing = initWorker(filename);
+        let value;
+        selfClosing.onmessage = event => { value = event.data; };
+        try {
+          selfClosing.postMessage({ method: 'finish' });
+          await assert.waitFor(() => value === 42 && !jsl.inter.execution.workers.has(selfClosing),
+            'the worker delivers its final message and unregisters when it closes itself');
+        } finally {
+          await selfClosing.terminate();
+        }
+      },
+      workspace_directory: {}
+    }, assert);
+  }, { tags: ['gui', 'main-handler-workers'], timeout_ms: 35000 });
+}

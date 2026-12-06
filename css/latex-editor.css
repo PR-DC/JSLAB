@@ -844,7 +844,7 @@ button.latex-tree-file:hover,
   line-height: 14px;
 }
 
-#latex-settings {
+.latex-options-dialog {
   inset: 0;
   box-sizing: border-box;
   width: 100%;
@@ -857,12 +857,12 @@ button.latex-tree-file:hover,
   pointer-events: none;
 }
 
-#latex-settings::backdrop {
+.latex-options-dialog::backdrop {
   background: rgba(255, 255, 255, 0.7);
   backdrop-filter: blur(5px);
 }
 
-#latex-settings .options-cont {
+.latex-options-dialog .options-cont {
   box-sizing: border-box;
   width: min(500px, 100%);
   pointer-events: auto;

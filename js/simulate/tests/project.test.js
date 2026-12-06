@@ -5,207 +5,223 @@
  * info@pr-dc.com
  */
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-require('./compiler-fixture');
-const { PRDC_JSLAB_SIMULATE_PROJECT } = require('../project');
-const { PRDC_OMJSL_CLIENT } = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
+const tests = new PRDC_JSLAB_TESTS();
+exports.MODULE_TESTS = tests;
+
+if(globalThis.gui_test_app) {
+  const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+  const { withSimulateProject } = require('../../../tester/fixtures/simulate');
+
+  tests.add('Simulate renders every block and routed connection of the bundled 6-DOF diagram', async function(assert) {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const project = JSON.parse(fs.readFileSync(path.join(app_path, 'examples/resources/simulate-6dof.jslmo'), 'utf8'));
+    const name = project.source.match(/\bmodel\s+(\w+)/)[1];
+    await withSimulateProject(assert, name, project.source, open => open(async editor => {
+      await editor.waitFor(() => document.querySelectorAll('.simulate-component').length === 50 &&
+        document.querySelectorAll('.simulate-connection').length > 0, 'the bundled diagram renders on the visible canvas');
+      const diagram = await editor.evaluate(() => {
+        const { components, connections } = win_simulate.model;
+        return {
+          blocks: [...document.querySelectorAll('.simulate-component')].map(node => node.dataset.component),
+          wires: document.querySelectorAll('.simulate-connection').length,
+          components: components.filter(item => !item.parameter).map(({ name, type, placement, modifiers }) =>
+            ({ name, type, placement, sphere: modifiers.find(item => item.name === 'sphereDiameter')?.value })),
+          connections: connections.map(({ from, to, points }) => ({ from, to, points }))
+        };
+      });
+      const { components, connections, blocks, wires } = diagram;
+      assert.deepEqual(blocks.slice().sort(), components.map(item => item.name).sort());
+      assert.equal(wires, connections.length);
+      assert.equal(components.length, 50);
+      assert.ok(components.every(item => item.placement && item.placement.visible !== false));
+      assert.equal(new Set(components.map(item => item.placement.x + ':' + item.placement.y)).size, 50);
+      assert.ok(connections.every(({ points }) => points?.length >= 2 && points.every((point, index) =>
+        !index || point[0] === points[index - 1][0] || point[1] === points[index - 1][1])));
+      assert.ok(components.every(item => !item.type.includes('Visualizers.')));
+      const rods = components.filter(item => /^(motorHousing|platformEdge)\d$/.test(item.name));
+      assert.equal(rods.length, 12);
+      assert.ok(rods.every(item => item.type === 'Modelica.Mechanics.MultiBody.Parts.FixedTranslation'));
+      const connected = (start, end) => connections.some(({ from, to }) => from === start && to === end);
+      for(let index = 1; index <= 6; index++) {
+        const joint = components.find(item => item.name === 'leg' + index);
+        const rod = components.find(item => item.name === 'lowerRod' + index);
+        assert.equal(joint.sphere, 'D_A');
+        const clearance = joint.placement.y + joint.placement.extent[1] - rod.placement.y - rod.placement.extent[3];
+        assert.ok(clearance >= 16, 'the rendered joint and rod leave space for both labels');
+        assert.ok(connected('base' + index + '.frame_b', joint.name + '.frame_b'), 'the base connects to ' + joint.name);
+        assert.ok(connected(joint.name + '.frame_a', 'platformPoint' + index + '.frame_a'),
+          joint.name + ' connects to its platform point');
+      }
+      for(const [start, end] of [[1, 2], [2, 3], [3, 4], [4, 5], [6, 1]]) {
+        assert.ok(connected('platformEdge' + start + '.frame_b', 'platformEdge' + end + '.frame_a'));
+      }
+      assert.ok(connected('platformPoint6.frame_a', 'platformEdge6.frame_a'));
+    }), project.simulation, { visualization: project.visualization });
+  }, { tags: ['gui', 'simulate', 'simulate-project-layout'], timeout_ms: 60000 });
+
+  tests.add('Simulate edits shared declarations and preserves adjacent connections and workspace bindings', async function(assert) {
+    const name = 'SharedDeclarations';
+    const source = [
+      'model ' + name,
+      '  parameter Real sourceGain=2, targetGain "Target";',
+      '  parameter Real shadowGain=sourceGain;',
+      '  parameter Real legacyAngle=0;',
+      '  Modelica.Blocks.Math.Gain a(k=1), b[2], c, d;',
+      '  Modelica.Blocks.Math.Gain keep(k=sourceGain);',
+      '  Modelica.Blocks.Math.Gain anchor(k=9);',
+      'equation',
+      '  connect(a.y,b[1].u); connect(c.y,keep.u);',
+      'end ' + name + ';'
+    ].join('\n');
+    const visualization = { keep: { color: [0, 128, 255], thickness: 0.04 } };
+    const tester = PRDC_JSLAB_GUI_TESTER;
+    const { main } = gui_test_app;
+    const target = '#simulate-parameters .simulate-parameter:nth-child(3) [data-field="value"]';
+    const tree = name => '.simulate-tree-item[data-component="' + name + '"]';
+    const applyProperty = async editor => {
+      await editor.doubleClick(tree('b'));
+      await editor.waitVisible('[data-property="k"] input');
+      await editor.fill('[data-property="k"] input', 'sourceGain');
+      await editor.click('#simulate-component-apply');
+      await editor.waitVisible('#simulate-component-dialog', false);
+    };
+    await tester.runCommand(main, 'globalThis.sourceGain = 5;', 'gui-shared-declaration-workspace-ready');
+    try {
+      await withSimulateProject(assert, name, source, async (open, file) => {
+        await open(async editor => {
+          await editor.click('#simulate-parameters-menu');
+          await editor.waitVisible(target);
+          await editor.fill(target, 'sourceGain');
+          await editor.click('#simulate-parameters-apply');
+          await editor.waitVisible('#simulate-parameters-dialog', false);
+          await applyProperty(editor);
+          const parsed = await editor.evaluate(async () => {
+            const savedSource = win_simulate.editor.getValue();
+            const compiled = await win_simulate.resolvedCompilerSource();
+            return { savedSource, compiled, result: await win_simulate.platform.host.invoke('JSLAB_SIMULATE_PARSE', compiled) };
+          });
+          assert.equal(parsed.result.success, true, parsed.compiled);
+          const { parameters, components } = parsed.result.model;
+          assert.deepEqual(parameters.slice(0, 3).map(({ name, value }) => [name, value]),
+            [['sourceGain', '2'], ['targetGain', '5'], ['shadowGain', '5']]);
+          assert.equal(parameters[3].name, 'legacyAngle');
+          assert.approx(Number(parameters[3].value), Math.PI / 12, 1e-10);
+          assert.equal(parameters[1].description, 'Target', parsed.savedSource + '\n\n' + parsed.compiled);
+          assert.deepEqual(components.filter(item => item.modifiers.length)
+            .map(item => [item.name, item.modifiers[0].value]), [['a', '1'], ['b', '5'], ['keep', '5'], ['anchor', '9']]);
+
+          await editor.click(tree('a'));
+          await editor.press('Delete');
+          await editor.waitVisible(tree('a'), false);
+          await editor.waitFor(() => win_simulate.model.connections.length === 1, 'only the adjacent connection survives');
+          assert.deepEqual(await editor.evaluate(() => win_simulate.model.connections.map(({ from, to }) => [from, to])),
+            [['c.y', 'keep.u']]);
+          await editor.click(tree('c'));
+          await editor.shiftClick(tree('d'));
+          await editor.press('Delete');
+          await editor.waitVisible(tree('c'), false);
+          await editor.waitVisible(tree('d'), false);
+          await editor.waitFor(() => win_simulate.model.connections.length === 0, 'the second selected block loses its own connection');
+          await editor.waitVisible(tree('b'));
+          await editor.waitVisible(tree('keep'));
+          await editor.click('#simulate-save');
+          await editor.waitFor(() => !win_simulate.hasUnsavedProjectChanges(), 'the shared declarations and bindings save');
+        });
+        await tester.runWorkspaceTest({
+          name: 'verify both saved bindings, edited source and visualization settings',
+          fun: function(assert, file, visualization) {
+            const saved = JSON.parse(readFile(file, 'utf8'));
+            assert.deepEqual(Object.fromEntries(saved.parameter_bindings),
+              { targetGain: 'sourceGain', shadowGain: 'sourceGain', legacyAngle: '((15) * pi / 180)' });
+            assert.deepEqual(Object.fromEntries(saved.component_bindings), { 'b\u0000k': 'sourceGain', 'keep\u0000k': 'sourceGain' });
+            assert.deepEqual(saved.visualization, visualization);
+            assert.ok(/Modelica\.Blocks\.Math\.Gain\s+b\[2\](?:\s*\([^;]*\))?\s*;/.test(saved.source), saved.source);
+            assert.ok(!saved.source.includes('connect('), saved.source);
+          }
+        }, assert, file, visualization);
+        await open(async editor => {
+          await editor.waitVisible(tree('b'));
+          await editor.waitVisible(tree('keep'));
+          assert.deepEqual(await editor.evaluate(() => ({
+            target: win_simulate.parameter_bindings.get('targetGain'),
+            gain: win_simulate.component_bindings.get('b\u0000k'),
+            shadow: win_simulate.parameter_bindings.get('shadowGain'),
+            keep: win_simulate.component_bindings.get('keep\u0000k')
+          })), { target: 'sourceGain', gain: 'sourceGain', shadow: 'sourceGain', keep: 'sourceGain' });
+        });
+      }, {}, { visualization, component_bindings: [['keep\u0000k', 'sourceGain']],
+        parameter_bindings: [['shadowGain', 'sourceGain'], ['legacyAngle', 'deg2rad(15)']] });
+    } finally {
+      await tester.runCommand(main, 'delete globalThis.sourceGain;', 'gui-shared-declaration-workspace-cleaned');
+    }
+  }, { tags: ['gui', 'simulate', 'simulate-shared-declarations'], timeout_ms: 90000 });
+
+  tests.add('Simulate saves a string binding without changing indexed connectors or array dimensions', async function(assert) {
+    const source = [
+      'model IndexedConnections',
+      '  parameter Real[2] data[3] = ones(3, 2);',
+      '  parameter String label = "value; {x}" "description\\"";',
+      '  Block[2] a[3];',
+      '  Block b;',
+      'equation',
+      '  connect(a.ports[1], b.ports[2]);',
+      'end IndexedConnections;'
+    ].join('\r\n');
+    const replacement = '"literal from_deg(30); {x}"';
+    const rows = '#simulate-parameters .simulate-parameter:not(.simulate-parameter-head)';
+    const label = rows + ':nth-child(3) [data-field="value"]';
+    await withSimulateProject(assert, 'IndexedConnections', source, async (open, file) => {
+      await open(async editor => {
+        const parsed = await editor.evaluate(() => {
+          const source = win_simulate.editor.getValue();
+          const { parameters, components, connections } = win_simulate.model;
+          const [data, label] = parameters;
+          return {
+            parameterDimensions: data.dimensions,
+            componentDimensions: components.find(component => component.name === 'a').dimensions,
+            endpoints: [connections[0].from, connections[0].to],
+            start: data.source_start,
+            declaration: source.slice(data.source_start, data.source_end) === data.declaration,
+            stringDefault: source.slice(label.value_start, label.value_end),
+            description: label.description,
+            descriptionToken: source.slice(label.description_range.start, label.description_range.end)
+          };
+        });
+        assert.deepEqual(parsed, {
+          parameterDimensions: ['3', '2'], componentDimensions: ['3', '2'], endpoints: ['a.ports[1]', 'b.ports[2]'],
+          start: source.indexOf('  parameter'), declaration: true, stringDefault: '"value; {x}"',
+          description: 'description"', descriptionToken: '"description\\""'
+        });
+        await editor.click('#simulate-parameters-menu');
+        await editor.waitVisible(label);
+        await editor.fill(label, replacement);
+        await editor.click('#simulate-parameters-apply');
+        await editor.waitVisible('#simulate-parameters-dialog', false);
+        await editor.click('#simulate-save');
+        await editor.waitFor(() => !win_simulate.hasUnsavedProjectChanges(), 'the indexed model saves its edited binding');
+      });
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'verify only the string binding changes in the saved Modelica project',
+        fun: function(assert, file, source, replacement) {
+          const project = JSON.parse(readFile(file, 'utf8'));
+          assert.equal(project.source, source);
+          assert.deepEqual(project.parameter_bindings, [['label', replacement]]);
+        }
+      }, assert, file, source, replacement);
+      await open(async editor => {
+        await editor.click('#simulate-parameters-menu');
+        await editor.waitFor((label, replacement) => document.querySelector(label)?.value === replacement,
+          'the reopened parameters show the unchanged string binding', 5000, label, replacement);
+      });
+    });
+  }, { tags: ['gui', 'simulate', 'simulate-project-parser'], timeout_ms: 80000 });
+  return;
+}
+
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-var tests = new PRDC_JSLAB_TESTS();
-
-tests.add('Bundled class browsing and all standard block graphics do not start the compiler', async function(assert) {
-  var client = new PRDC_OMJSL_CLIENT('unused');
-  client._start = function() {
-    throw new Error('Unexpected solver startup.');
-  };
-  var packages = await client.libraryClasses('Modelica');
-  assert.ok(packages.some(function(item) {
-    return item.type == 'Modelica.Blocks';
-  }));
-  var graphics = await client.componentGraphics('Modelica.Blocks.Math.Gain');
-  assert.ok(graphics.icons.length);
-  var bitmap = await client.componentGraphics('Modelica.Mechanics.Rotational.Examples.Utilities.SpringDamper');
-  assert.ok(Object.keys(bitmap.assets).length > 0);
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('Simulate projects preserve portable external libraries and reject unsafe file paths', function(assert) {
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var library = { id: 'test_library', entry: 'package.mo', roots: ['External'], files: [
-    { path: 'package.mo', data: Buffer.from('package External end External;').toString('base64') },
-    { path: 'Resources/data.txt', data: Buffer.from('sample').toString('base64') }
-  ] };
-  var source = backend.serializeProject({ source: 'model Plant end Plant;', libraries: [library] });
-  var restored = backend.parseProject(source);
-  assert.equal(restored.success, true);
-  assert.deepEqual(restored.libraries, [library]);
-  library.files[1].path = '../escape.txt';
-  assert.throws(function() {
-    backend.serializeProject({ libraries: [library] });
-  });
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('Modelica parser extracts parameters, placements and connections', function(assert) {
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var source = [
-    'model Plant',
-    '  parameter Real gain(min = 0) = 2 "Gain";',
-    '  Modelica.Blocks.Sources.Constant source(k = gain) annotation(',
-    '    Placement(transformation(origin = {-40, 10}, extent = {{-10, -10}, {10, 10}})));',
-    '  Modelica.Blocks.Math.Gain gainBlock(k = gain) annotation(',
-    '    Placement(transformation(origin = {20, 10}, extent = {{-10, -10}, {10, 10}})));',
-    'equation',
-    '  connect(source.y, gainBlock.u) annotation(',
-    '    Line(points = {{-30, 10}, {10, 10}}));',
-    'end Plant;'
-  ].join('\n');
-  var result = backend.parse(source);
-  assert.equal(result.success, true);
-  assert.equal(result.model.name, 'Plant');
-  assert.equal(result.model.parameters[0].value, '2');
-  assert.equal(result.model.parameters[0].declaration,
-    '  parameter Real gain(min = 0) = 2 "Gain";');
-  assert.equal(result.model.parameters[0].source_start, source.indexOf('  parameter'));
-  assert.equal(result.model.components.filter(component => component.placement).length, 2);
-  assert.deepEqual(result.model.connections[0].points, [[-30, 10], [10, 10]]);
-  assert.equal(result.model.components.find(component => component.placement).placement.rotation, 0);
-  assert.deepEqual(result.model.connections[0].color, [0, 0, 0]);
-  var source_component = result.model.components.find(component => component.name == 'source');
-  assert.equal(source_component.modifiers[0].name, 'k');
-  assert.equal(source_component.modifiers[0].value, 'gain');
-  assert.equal(source_component.modifiers[0].assignment, true);
-  assert.equal(source_component.declaration.slice(source_component.modifiers[0].value_start,
-    source_component.modifiers[0].value_end), 'gain');
-}, { tags: ['unit', 'backend', 'modelica'] });
-
-tests.add('Modelica parser preserves nested component modifiers for property editing', function(assert) {
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var source = 'model Plant\n  Joint joint(phi(start = 0), n = {0, 1, 0});\nend Plant;';
-  var result = backend.parse(source);
-  assert.equal(result.success, true);
-  var component = result.model.components[0];
-  assert.equal(component.modifiers.length, 2);
-  assert.equal(component.modifiers[0].name, 'phi');
-  assert.equal(component.modifiers[0].value, '(start = 0)');
-  assert.equal(component.modifiers[0].assignment, false);
-  assert.equal(component.modifiers[1].name, 'n');
-  assert.equal(component.modifiers[1].value, '{0, 1, 0}');
-}, { tags: ['unit', 'backend', 'modelica'] });
-
-tests.add('Array dimensions and indexed connector endpoints survive model import', function(assert) {
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var source = 'model ArrayPlant\n parameter Real[2] data[3]=ones(3,2);\n Block a;\n Block b;\nequation\n connect(a.ports[1],b.ports[2]);\nend ArrayPlant;';
-  var parsed = backend.parse(source);
-  assert.equal(parsed.success, true);
-  assert.deepEqual(parsed.model.parameters[0].dimensions, ['3', '2']);
-  assert.deepEqual(parsed.model.components[0].dimensions, ['3', '2']);
-  assert.equal(parsed.model.connections[0].from, 'a.ports[1]');
-  assert.equal(parsed.model.connections[0].to, 'b.ports[2]');
-  assert.equal(backend.modelicaValueToJSLAB('"literal {x}; from_deg(30)"'), '"literal {x}; from_deg(30)"');
-  var project = backend.serializeProject({ source: source, parameter_bindings: [
-    ['label', '"literal from_deg(30); {x}"']
-  ] });
-  assert.equal(backend.parseProject(project).parameter_bindings[0][1], '"literal from_deg(30); {x}"');
-}, { tags: ['unit', 'backend', 'modelica'] });
-
-tests.add('Explicit workspace bindings survive project save even when a Modelica reference has the same name', function(assert) {
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var source = 'model Bindings\n parameter Real sourceGain=2;\n parameter Real targetGain=sourceGain;\n Block item(k=sourceGain);\nend Bindings;';
-  var project = backend.parseProject(backend.serializeProject({ source: source,
-    parameter_bindings: [['targetGain', 'sourceGain']], component_bindings: [['item\u0000k', 'sourceGain']] }));
-  assert.equal(project.success, true);
-  assert.deepEqual(project.parameter_bindings, [['targetGain', 'sourceGain']]);
-  assert.deepEqual(project.component_bindings, [['item\u0000k', 'sourceGain']]);
-}, { tags: ['unit', 'backend', 'modelica'] });
-
-tests.add('Modelica parser reports exact source offsets with CRLF newlines', function(assert) {
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var source = [
-    'model Plant',
-    '  parameter Real mass(unit = "kg", min = 0) = 150;',
-    '  Real value;',
-    'end Plant;'
-  ].join('\r\n');
-  var result = backend.parse(source);
-  assert.equal(result.success, true);
-  var parameter = result.model.parameters[0];
-  assert.equal(parameter.value, '150');
-  assert.equal(parameter.source_start, source.indexOf('  parameter'));
-  assert.equal(source.slice(parameter.source_start, parameter.source_end), parameter.declaration);
-  assert.equal(source.slice(parameter.value_start, parameter.value_end), '150');
-}, { tags: ['unit', 'backend', 'modelica', 'crlf'] });
-
-tests.add('String defaults and descriptions remain distinct and retain their source ranges', function(assert) {
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var source = 'model Strings\n parameter String label="value; {x}" "description\\\"";\nend Strings;';
-  var parsed = backend.parse(source);
-  assert.equal(parsed.success, true);
-  var parameter = parsed.model.parameters[0];
-  assert.equal(parameter.value, '"value; {x}"');
-  assert.equal(parameter.description, 'description"');
-  assert.equal(source.slice(parameter.value_start, parameter.value_end), parameter.value);
-  assert.equal(source.slice(parameter.description_range.start, parameter.description_range.end), '"description\\\""');
-}, { tags: ['unit', 'backend', 'modelica'] });
-
-tests.add('Modelica imports preserve the complete source and translate editable values to JSLAB', function(assert) {
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var source = [
-    'model Imported',
-    '  parameter Real gain = 2;',
-    '  TestBlock item(k = {1, 2}, reference = gain, phi(start = from_deg(30)));',
-    'end Imported;'
-  ].join('\n');
-  var imported = backend.importModelica(source);
-  assert.equal(imported.success, true);
-  assert.equal(imported.source, source);
-  assert.deepEqual(imported.component_bindings, []);
-  assert.deepEqual(imported.parameter_bindings, []);
-  assert.equal(backend.modelicaValueToJSLAB('from_deg(30)'), '((30) * pi / 180)');
-  var serialized = backend.serializeProject(imported);
-  var project = backend.parseProject(serialized);
-  assert.equal(project.success, true);
-  assert.equal(project.source, source);
-  assert.deepEqual(project.component_bindings, []);
-  assert.deepEqual(project.parameter_bindings, []);
-  var legacy = JSON.parse(serialized);
-  legacy.component_bindings = [
-    ['item\u0000phi.start', 'deg2rad(15)'], ['item\u0000reference', 'gain']
-  ];
-  var migrated = backend.parseProject(JSON.stringify(legacy)).component_bindings;
-  assert.equal(migrated.length, 2);
-  assert.equal(migrated[0][1],
-    '((15) * pi / 180)');
-  assert.equal(migrated[1][1], 'gain');
-}, { tags: ['unit', 'backend', 'modelica', 'jslmo'] });
-
-tests.add('Simulate projects preserve JSLAB visualization metadata', function(assert) {
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var serialized = backend.serializeProject({
-    source: 'model Plant\n  Real x;\nend Plant;',
-    visualization: { platform: { color: [0, 128, 255], thickness: 0.04 } }
-  });
-  var project = backend.parseProject(serialized);
-  assert.deepEqual(project.visualization,
-    { platform: { color: [0, 128, 255], thickness: 0.04 } });
-}, { tags: ['unit', 'backend', 'modelica', 'jslmo'] });
-
-tests.add('Modelica parser reports syntax errors', function(assert) {
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var parsed = backend.parse('model Broken');
-  assert.equal(parsed.success, false);
-}, { tags: ['unit', 'backend', 'modelica'] });
-
-tests.add('Component settings normalize modifier prefixes and preserve combined initial values and bindings', function(assert) {
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var result = backend.parse('model Plant\n Block b[size({1,2},1)](each phi(start=0,fixed=true)=2, final k=3);\nend Plant;');
-  assert.equal(result.success, true);
-  var component = result.model.components[0];
-  assert.equal(component.modifiers[0].name, 'phi');
-  assert.equal(component.modifiers[0].value, '2');
-  assert.equal(component.modifiers[0].each, true);
-  assert.equal(component.modifiers[1].name, 'k');
-  assert.equal(component.modifiers[1].final, true);
-  assert.equal(component.declaration.slice(component.modifier_start, component.modifier_end), 'each phi(start=0,fixed=true)=2, final k=3');
-}, { tags: ['unit', 'backend', 'modelica'] });
 
 tests.add('Embedded OpenModelica runtime contains only the pinned simulation files', function(assert) {
   var root = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getBundleRoot();
@@ -254,155 +270,3 @@ tests.add('Embedded OpenModelica runtime contains only the pinned simulation fil
     return /OMEdit|OMNotebook|OMPlot|OMShell|symbols|\.d\.ts$|fmu-(aot|loaders)/i.test(filename);
   }), false);
 }, { tags: ['unit', 'backend', 'modelica', 'wasm'] });
-
-tests.add('Common block property metadata stays lazy and does not start the solver', async function(assert) {
-  var client = new PRDC_OMJSL_CLIENT(global.app_path);
-  var schema = await client.componentSchema({ type: 'Modelica.Mechanics.MultiBody.Joints.Revolute' });
-  assert.equal(client.worker, null);
-  assert.equal(schema.properties.some(function(property) {
-    return property.name == 'n';
-  }), true);
-  assert.equal(schema.properties.some(function(property) {
-    return property.name == 'animation';
-  }), true);
-}, { tags: ['unit', 'backend', 'modelica', 'lazy'] });
-
-tests.add('Hidden native visual components retain their settings and connections without a visible placement', function(assert) {
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var parsed = backend.parse('model Plant\n' +
-    ' Block shown annotation(Placement(transformation(origin={10,20},extent={{-5,-5},{5,5}})));\n' +
-    ' Block hidden(k=3) annotation(Placement(visible=false,transformation(origin={0,0},extent={{-5,-5},{5,5}})));\n' +
-    'equation connect(shown.port,hidden.port);\nend Plant;');
-  assert.equal(parsed.success, true);
-  assert.equal(parsed.model.components.find(item => item.name == 'shown').placement.visible, true);
-  var hidden = parsed.model.components.find(item => item.name == 'hidden');
-  assert.equal(hidden.placement.visible, false);
-  assert.equal(hidden.modifiers.find(item => item.name == 'k').value, '3');
-  assert.equal(parsed.model.connections.length, 1);
-}, { tags: ['unit', 'simulate', 'annotations'] });
-
-tests.add('Placement parsing uses annotation fields and preserves exact drag coordinates', function(assert) {
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var source = 'model ModelName\n Part a(origin={8,9}) annotation(Placement(transformation(extent={{-20,-5},{20,5}}), visible=false));\n Part b(origin={4,6});\nend ModelName;';
-  var parsed = backend.parse(source);
-  assert.equal(parsed.success, true);
-  var a = parsed.model.components[0];
-  assert.equal(a.placement.x, 0);
-  assert.equal(a.placement.y, 0);
-  assert.equal(a.placement.visible, false);
-  assert.equal(parsed.model.components[1].placement, null);
-  a.placement.x = 25;
-  a.placement.y = -12;
-  var { PRDC_JSLAB_SIMULATE_INTERACTION } = require('../interaction');
-  var { PRDC_JSLAB_SIMULATE_PROPERTIES } = require('../properties');
-  PRDC_JSLAB_SIMULATE_INTERACTION.prototype.updatePlacementSource.call({
-    editor: { getValue: () => source, setValue: value => { source = value; } },
-    applySourcePatches: PRDC_JSLAB_SIMULATE_PROPERTIES.prototype.applySourcePatches
-  }, a);
-  assert.ok(source.includes('a(origin={8,9})'));
-  var updated = backend.parse(source);
-  assert.equal(updated.success, true);
-  assert.equal(updated.model.components[0].placement.x, 25);
-  assert.equal(updated.model.components[0].placement.y, -12);
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('Deleting shared declaration members preserves siblings and adjacent same-line connections', function(assert) {
-  var { PRDC_JSLAB_SIMULATE_INTERACTION } = require('../interaction');
-  var { PRDC_JSLAB_SIMULATE_PROPERTIES } = require('../properties');
-  var { PRDC_JSLAB_SIMULATE_WIRES } = require('../wires');
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  for(const names of [['a'], ['b'], ['c'], ['a', 'c'], ['a', 'b'], ['b', 'c'], ['a', 'b', 'c']]) {
-    var source = 'model ModelName\n Gain a[2](k=1), b, c; Gain keep;\nequation\n connect(a[1].y,b.u); connect(c.y,keep.u);\nend ModelName;';
-    var parsed = backend.parse(source);
-    assert.equal(parsed.success, true);
-    var controller = { model: parsed.model, selected_components: new Set(names), busy: false,
-      component_bindings: new Map(),
-      editor: { getValue: () => source, setValue: value => { source = value; } },
-      connectionSourceRange: () => ({ start: 3, end: 3 }),
-      applySourcePatches: PRDC_JSLAB_SIMULATE_PROPERTIES.prototype.applySourcePatches };
-    PRDC_JSLAB_SIMULATE_INTERACTION.prototype.deleteDiagramSelection.call(controller);
-    var updated = backend.parse(source);
-    assert.equal(updated.success, true, source);
-    assert.deepEqual(updated.model.components.map(item => item.name),
-      ['a', 'b', 'c', 'keep'].filter(name => !names.includes(name)));
-    assert.equal(updated.model.connections.length, Number(!names.includes('a') && !names.includes('b')) + Number(!names.includes('c')));
-  }
-  var source = 'model ModelName Real a,b,c; equation connect(a,b); connect(b,c); end ModelName;';
-  var parsed = backend.parse(source);
-  PRDC_JSLAB_SIMULATE_WIRES.prototype.removeConnectionSource.call({
-    editor: { getValue: () => source, setValue: value => { source = value; } },
-    connectionSourceRange: () => ({ start: 0, end: 0 }), connectionKey: () => 'a:b',
-    applySourcePatches: PRDC_JSLAB_SIMULATE_PROPERTIES.prototype.applySourcePatches
-  }, parsed.model.connections[0]);
-  assert.equal(backend.parse(source).model.connections.length, 1);
-  assert.ok(source.includes('connect(b,c);'));
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('Property insertion targets the selected shared declaration member', function(assert) {
-  var { componentModifierPatches } = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
-  var { PRDC_JSLAB_SIMULATE_PROPERTIES } = require('../properties');
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var source = 'model ModelName\n Gain a(k=1), b[2]; Gain keep(k=9);\nend ModelName;';
-  var b = backend.parse(source).model.components.find(item => item.name == 'b');
-  source = PRDC_JSLAB_SIMULATE_PROPERTIES.prototype.applySourcePatches(source,
-    componentModifierPatches(b, [{ name: 'k', value: '4' }]));
-  var updated = backend.parse(source);
-  assert.equal(updated.success, true, source);
-  assert.equal(updated.model.components[0].modifiers[0].value, '1');
-  assert.equal(updated.model.components[1].modifiers[0].value, '4');
-  assert.equal(updated.model.components[2].modifiers[0].value, '9');
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('Binding an unassigned shared parameter inserts its value beside the selected member', function(assert) {
-  var { parameterValuePatches } = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
-  var { PRDC_JSLAB_SIMULATE_PROPERTIES } = require('../properties');
-  var backend = new PRDC_JSLAB_SIMULATE_PROJECT();
-  var source = 'model ModelName\n parameter Real a, b "B"; Real keep;\nend ModelName;';
-  var b = backend.parse(source).model.parameters[1];
-  source = PRDC_JSLAB_SIMULATE_PROPERTIES.prototype.applySourcePatches(source, parameterValuePatches(b, '5'));
-  var parsed = backend.parse(source);
-  assert.equal(parsed.success, true, source);
-  assert.equal(parsed.model.parameters[0].value, '');
-  assert.equal(parsed.model.parameters[1].value, '5');
-  assert.equal(parsed.model.parameters[1].description, 'B');
-  assert.equal(parsed.model.components[2].name, 'keep');
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('The shipped 6-DOF model places every non-parameter component visibly at a distinct diagram position', function(assert) {
-  var project = JSON.parse(fs.readFileSync(path.join(__dirname, '../../../examples/resources/simulate-6dof.jslmo'), 'utf8'));
-  var parsed = new PRDC_JSLAB_SIMULATE_PROJECT().parse(project.source);
-  assert.equal(parsed.success, true);
-  var components = parsed.model.components.filter(item => !item.parameter);
-  assert.equal(components.length, 50);
-  assert.ok(parsed.model.connections.every(connection => connection.points && connection.points.length >= 2));
-  assert.ok(parsed.model.connections.every(connection => connection.points.every((point, index, points) =>
-    !index || point[0] == points[index - 1][0] || point[1] == points[index - 1][1])));
-  assert.equal(components.filter(item => /Visualizers\./.test(item.type)).length, 0);
-  var rods = components.filter(item => /^(motorHousing|platformEdge)\d$/.test(item.name));
-  assert.equal(rods.length, 12);
-  assert.ok(rods.every(item => item.type == 'Modelica.Mechanics.MultiBody.Parts.FixedTranslation'));
-  var joints = components.filter(item => /^leg\d$/.test(item.name));
-  for(var index = 1; index <= 6; index++) {
-    var joint = components.find(item => item.name == 'leg' + index);
-    var rod = components.find(item => item.name == 'lowerRod' + index);
-    var clearance = (joint.placement.y + joint.placement.extent[1]) -
-      (rod.placement.y + rod.placement.extent[3]);
-    assert.ok(clearance >= 16, 'Lower rod must leave room for the joint and both labels.');
-    if(index < 6) {
-      var next = components.find(item => item.name == 'leg' + (index + 1));
-      assert.ok(joint.placement.y - next.placement.y >= 60);
-    }
-  }
-  assert.ok(joints.every(item => item.modifiers.some(modifier => modifier.name == 'sphereDiameter' && modifier.value == 'D_A')));
-  for(var index = 1; index <= 6; index++) {
-    assert.ok(parsed.model.connections.some(item => item.from == 'base' + index + '.frame_b' && item.to == 'motorHousing' + index + '.frame_a'));
-  }
-  assert.ok(parsed.model.connections.some(item => item.from == 'platformPoint6.frame_a' && item.to == 'platformEdge6.frame_a'));
-  for(const [from, to] of [[6, 1], [1, 2], [2, 3], [3, 4], [4, 5]]) {
-    assert.ok(parsed.model.connections.some(item => item.from == 'platformEdge' + from + '.frame_b' && item.to == 'platformEdge' + to + '.frame_a'));
-  }
-  assert.ok(components.every(item => item.placement && item.placement.visible !== false));
-  assert.equal(new Set(components.map(item => item.placement.x + ':' + item.placement.y)).size, 50);
-}, { tags: ['unit', 'simulate'] });
-
-exports.MODULE_TESTS = tests;

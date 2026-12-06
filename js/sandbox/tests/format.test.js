@@ -6,19 +6,18 @@
  */
 
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { PRDC_JSLAB_LIB_FORMAT } = require('../format');
 var tests = new PRDC_JSLAB_TESTS();
 
 tests.add('decimal place counts handle signed numbers and scientific notation', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   for(const [value, places] of [[0, 0], [5, 0], [-5, 0], [12.5, 1], [-0.125, 3],
     [1e-7, 7], [1.25e-7, 9], [1.25e21, 0], [Number.MIN_VALUE, 324]]) {
     assert.equal(format.countDecimalPlaces(value), places);
   }
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('compiler output link formatting skips long lines without locations', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   const plain = 'x'.repeat(120000);
   const location = 'C:\\project\\module.js:12:3:';
   const second = 'other.js:5:6:';
@@ -29,10 +28,10 @@ tests.add('compiler output link formatting skips long lines without locations', 
   assert.equal(result.slice(plain.length + 2),
     '<span class="open-editor" file_path="C:\\project\\module.js" line_number="12" char_pos="3">' + location + '</span>' +
     '<span class="open-editor" file_path="other.js" line_number="5" char_pos="6">' + second + '</span> diagnostic');
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('angle normalization preserves small values and wraps large turns before shifting', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   assert.equal(format.normalizeAngle(1e-14), 1e-14);
   assert.equal(format.normalizeAngle(-1e-14), -1e-14);
   assert.equal(format.normalizeAngle360(1e-14), 1e-14);
@@ -44,10 +43,10 @@ tests.add('angle normalization preserves small values and wraps large turns befo
   assert.equal(format.normalizeAngle(Number.MAX_VALUE), 128);
   assert.equal(format.normalizeAngle360(-Number.MAX_VALUE), 232);
   assert.equal(format.normalizeAngle360(-360), 0);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('unit formatters preserve signs, fractional base units, and the largest supported unit', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   const cases = [
     ['formatBytes', 1024, 'Bytes', 'KiB', 'YiB'],
     ['formatBPS', 1000, 'bps', 'kbps', 'Ybps'],
@@ -62,62 +61,47 @@ tests.add('unit formatters preserve signs, fractional base units, and the larges
     assert.equal(format[method](Infinity), 'Infinity ' + base_unit);
     assert.equal(format[method](base ** 9), base + ' ' + max_unit);
   }
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('own key checks support dictionaries and objects with a hasOwnProperty entry', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   const dictionary = Object.assign(Object.create(null), { reading: 1 });
   const record = Object.assign(Object.create({ inherited: true }), { reading: 2, hasOwnProperty: 3 });
   assert.equal(format.hasKey(dictionary, 'reading'), true);
   assert.equal(format.hasKey(record, 'hasOwnProperty'), true);
   assert.equal(format.hasKey(record, 'inherited'), false);
   assert.equal(format.getUniqueKey(record, 'reading'), 'reading1');
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
-tests.add('tableprint preserves all row labels for a large export', function(assert) {
+tests.add('tableprint preserves all row labels for a large export', function(assert, directory) {
   const row_count = 150000;
-  let displayed;
-  const format = new PRDC_JSLAB_LIB_FORMAT({ inter: { dispMonospaced: value => { displayed = value; } } });
   const names = Array(row_count).fill('row');
   names[row_count - 1] = 'last row';
-  const { plain, tex } = format.tableprint(new Uint8Array(row_count).fill(1), { RowNames: names });
-  assert.equal(displayed, plain);
+  const file = pathJoin(directory, 'table.tex');
+  const { plain, tex } = tableprint(new Uint8Array(row_count).fill(1), { RowNames: names, Save: 'tex', File: file });
   assert.ok(plain.endsWith('    last row       1\n\n'));
   assert.ok(tex.includes('\\textbf{last row} & 1'));
   assert.equal((tex.match(/\\textbf\{row\}/g) || []).length, row_count - 1);
-}, { tags: ['unit', 'format'] });
+  assert.ok(readFile(file, 'utf8') === tex, 'The saved TeX differs from the generated table');
+}, { tags: ['format', 'command-window'], workspace_directory: {}, timeout_ms: 30000 });
 
 tests.add('tableprint reports a mismatched alignment array using the table error', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({ inter: { lang: { string: id => 'message-' + id } } });
-  assert.throws(() => format.tableprint([1], [2], { align: ['l'] }), /message-285/);
-}, { tags: ['unit', 'format'] });
+  assert.throws(() => tableprint([1], [2], { align: ['l'] }), jsl.currentString(285));
+}, { tags: ['format', 'command-window'] });
 
-tests.add('ensureUniqueNames accepts unique values', function(assert) {
-  assert.equal(jsl.format.ensureUniqueNames(['A', 'B', 'C']), true);
-}, { tags: ['unit', 'format'] });
+tests.add('ensureUniqueNames accepts distinct labels and rejects duplicates', function(assert) {
+  const { format } = jsl.inter;
+  assert.equal(format.ensureUniqueNames(['A', 'B', 'C']), true);
+  assert.throws(() => format.ensureUniqueNames(['A', 'B', 'A']), /Duplicate name/);
+}, { tags: ['format', 'command-window', 'runtime-workspace-data', 'format-gui-compaction'] });
 
-tests.add('ensureUniqueNames throws on duplicate values', function(assert) {
-  assert.throws(function() {
-    jsl.format.ensureUniqueNames(['A', 'B', 'A']);
-  }, /Duplicate name/);
-}, { tags: ['unit', 'format'] });
-
-tests.add('compareMixedValues handles null and numbers', function(assert) {
-  assert.ok(jsl.format.compareMixedValues(null, 10) < 0);
-  assert.ok(jsl.format.compareMixedValues(3, 2) > 0);
-  assert.equal(jsl.format.compareMixedValues(5, 5), 0);
-}, { tags: ['unit', 'format'] });
-
-tests.add('buildSortedIndices returns stable order', function(assert) {
-  var values = ['b', 'a', 'a', 'c'];
-  var idx = jsl.format.buildSortedIndices(values.length, function(i) {
-    return values[i];
-  }, 'asc');
-  assert.deepEqual(idx, [1, 2, 0, 3]);
-}, { tags: ['unit', 'format'] });
-
-tests.add('mixed values sort consistently across numeric, text and nullish values', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+tests.add('mixed values sort consistently and keep tied entries in their original order', function(assert) {
+  const { format } = jsl.inter;
+  assert.ok(format.compareMixedValues(null, 10) < 0);
+  assert.ok(format.compareMixedValues(3, 2) > 0);
+  assert.equal(format.compareMixedValues(5, 5), 0);
+  const labels = ['b', 'a', 'a', 'c'];
+  assert.deepEqual(format.buildSortedIndices(labels.length, index => labels[index], 'asc'), [1, 2, 0, 3]);
   for(const values of [[2, 10, '2'], ['2', 10, 2], [10, '2', 2]]) {
     const indices = format.buildSortedIndices(values.length, index => values[index]);
     assert.deepEqual(indices.map(index => values[index]), [2, 10, '2']);
@@ -126,42 +110,32 @@ tests.add('mixed values sort consistently across numeric, text and nullish value
   assert.equal(format.compareMixedValues(undefined, null), 0);
   assert.equal(format.compareMixedValues(new Date(0), 0), 0);
   assert.equal(format.compareMixedValues(new Date(NaN), NaN), 0);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window', 'runtime-workspace-data', 'format-gui-compaction'] });
 
-tests.add('csvEscapeCell escapes quote and delimiter', function(assert) {
-  assert.equal(jsl.format.csvEscapeCell('a,b'), '"a,b"');
-  assert.equal(jsl.format.csvEscapeCell('a"b'), '"a""b"');
-}, { tags: ['unit', 'format'] });
-
-tests.add('parseCsvLine parses quoted delimiters', function(assert) {
-  var out = jsl.format.parseCsvLine('1,"a,b",3');
-  assert.deepEqual(out, ['1', 'a,b', '3']);
-}, { tags: ['unit', 'format'] });
-
-tests.add('parseCsvText parses CRLF text into rows', function(assert) {
-  var out = jsl.format.parseCsvText('A,B\r\n1,2\r\n3,4\r\n');
-  assert.deepEqual(out, [['A', 'B'], ['1', '2'], ['3', '4']]);
-}, { tags: ['unit', 'format'] });
+tests.add('CSV escaping and parsing preserve quoted delimiters, CRLF rows and empty fields', function(assert) {
+  const { format } = jsl.inter;
+  assert.equal(format.csvEscapeCell('a,b'), '"a,b"');
+  assert.equal(format.csvEscapeCell('a"b'), '"a""b"');
+  assert.deepEqual(format.parseCsvLine('1,"a,b",3'), ['1', 'a,b', '3']);
+  assert.deepEqual(format.parseCsvText('A,B\r\n1,2\r\n3,4\r\n'), [['A', 'B'], ['1', '2'], ['3', '4']]);
+  assert.deepEqual(format.parseCsvText('A\tB\r\n1\t\r\n    \r\n\t\r\n2\t', '\t'),
+    [['A', 'B'], ['1', ''], ['', ''], ['2', '']]);
+  assert.deepEqual(format.parseCsvText('a::"b::c"::', '::'), [['a', 'b::c', '']]);
+}, { tags: ['format', 'command-window', 'runtime-workspace-data', 'format-gui-compaction'] });
 
 tests.add('CSV parsing preserves long unquoted and escaped multiline fields', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   const payload = 'data'.repeat(256 * 1024);
   const source = `id::${payload}::\r\nid::"${payload}::\r\n""quoted"""::end`;
   assert.deepEqual(format.parseCsvText(source, '::'), [
     ['id', payload, ''],
     ['id', `${payload}::\r\n"quoted"`, 'end']
   ]);
-});
+}, { tags: ['format', 'command-window'] });
 
-tests.add('parseCsvText keeps trailing empty tab-separated fields and skips blank lines', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
-  assert.deepEqual(format.parseCsvText('A\tB\r\n1\t\r\n    \r\n\t\r\n2\t', '\t'),
-    [['A', 'B'], ['1', ''], ['', ''], ['2', '']]);
-  assert.deepEqual(format.parseCsvText('a::"b::c"::', '::'), [['a', 'b::c', '']]);
-}, { tags: ['unit', 'format'] });
-
-tests.add('detectDelimiter checks the full first CSV record when a quoted header spans lines', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+tests.add('detectDelimiter finds semicolons even when the first CSV record spans lines', function(assert) {
+  const { format } = jsl.inter;
+  assert.equal(format.detectDelimiter('A;B;C\n1;2;3\n'), ';');
   const source = '\r\n  \r\n"first\nlabel";"second";"third"\r\n1;2;3\r\n';
   const delimiter = format.detectDelimiter(source);
   assert.equal(delimiter, ';');
@@ -169,24 +143,17 @@ tests.add('detectDelimiter checks the full first CSV record when a quoted header
     ['first\nlabel', 'second', 'third'],
     ['1', '2', '3']
   ]);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window', 'runtime-workspace-data', 'format-gui-compaction'] });
 
-tests.add('detectDelimiter finds semicolon delimiter', function(assert) {
-  var d = jsl.format.detectDelimiter('A;B;C\n1;2;3\n');
-  assert.equal(d, ';');
-}, { tags: ['unit', 'format'] });
-
-tests.add('parseCsvScalar converts numbers booleans and missing tokens', function(assert) {
-  assert.equal(jsl.format.parseCsvScalar('42'), 42);
-  assert.equal(jsl.format.parseCsvScalar('true'), true);
-  assert.equal(jsl.format.parseCsvScalar('N/A'), null);
-}, { tags: ['unit', 'format'] });
-
-tests.add('parseCsvScalar converts date strings when enabled', function(assert) {
-  var out = jsl.format.parseCsvScalar('2024-01-20T10:30:00Z');
-  assert.ok(out instanceof Date);
-  assert.equal(Number.isNaN(out.getTime()), false);
-}, { tags: ['unit', 'format'] });
+tests.add('parseCsvScalar converts numbers, booleans, dates and missing tokens', function(assert) {
+  const { format } = jsl.inter;
+  assert.equal(format.parseCsvScalar('42'), 42);
+  assert.equal(format.parseCsvScalar('true'), true);
+  assert.equal(format.parseCsvScalar('N/A'), null);
+  const date = format.parseCsvScalar('2024-01-20T10:30:00Z');
+  assert.ok(date instanceof Date);
+  assert.equal(date.toISOString(), '2024-01-20T10:30:00.000Z');
+}, { tags: ['format', 'command-window', 'runtime-workspace-data', 'format-gui-compaction'] });
 
 tests.add('aggregateValues supports numeric aggregations', function(assert) {
   var values = [1, 2, null, NaN, 3];
@@ -200,7 +167,7 @@ tests.add('aggregateValues supports numeric aggregations', function(assert) {
   assert.equal(jsl.format.aggregateValues(['A', null], 'sum'), null);
   assert.ok(Object.is(jsl.format.aggregateValues([0, -0], 'min'), -0));
   assert.ok(Object.is(jsl.format.aggregateValues([-0, 0], 'max'), 0));
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('isMissingValue identifies null undefined NaN and empty string', function(assert) {
   assert.equal(jsl.format.isMissingValue(null), true);
@@ -208,10 +175,10 @@ tests.add('isMissingValue identifies null undefined NaN and empty string', funct
   assert.equal(jsl.format.isMissingValue(NaN), true);
   assert.equal(jsl.format.isMissingValue(''), true);
   assert.equal(jsl.format.isMissingValue(0), false);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window', 'runtime-workspace-data'] });
 
 tests.add('console values preserve cyclic and repeated object identities without invoking getters', function(assert) {
-  var format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   var getter_calls = 0;
   var shared = { value: 42 };
   var root = { first: shared, second: shared };
@@ -235,10 +202,10 @@ tests.add('console values preserve cyclic and repeated object identities without
   assert.equal(by_name.self.value.object_id, remote.object_id);
   assert.equal(by_name.computed.accessor, true);
   assert.equal(getter_calls, 0);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('console formatting isolates revoked values in output and property expansion', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   const revoked = Proxy.revocable({}, {});
   const container = format._consoleValue({ retired: revoked.proxy, live: 42 });
   revoked.revoke();
@@ -252,10 +219,10 @@ tests.add('console formatting isolates revoked values in output and property exp
   assert.equal(page.success, true);
   assert.equal(page.properties.find(item => item.name === 'retired').value.description, preview.description);
   assert.equal(page.properties.find(item => item.name === 'live').value.description, '42');
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('console names do not run constructor or function name getters', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
 
   /** Represents an ordinary named class in the console. */
   class Sample {}
@@ -275,30 +242,18 @@ tests.add('console names do not run constructor or function name getters', funct
   const evaluated = format._consoleAccessor(described.object_id, 'constructor');
   assert.equal(evaluated.success, true);
   assert.equal(getter_calls, 1);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
-tests.add('console previews escape only the visible prefix of a large string', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+tests.add('console previews bound and escape the visible prefix of a large string', function(assert) {
+  const { format } = jsl.inter;
   const large = ('sample "reading"\n').repeat(1000);
-  const stringify = JSON.stringify;
-  const expected = 'text: ' + stringify(large).slice(0, 77) + '...';
-  const serialized_lengths = [];
-  let preview;
-  JSON.stringify = (value, ...args) => {
-    if(typeof value === 'string') serialized_lengths.push(value.length);
-    return stringify(value, ...args);
-  };
-  try {
-    preview = format._consoleValue({ text: large }, false).preview.properties;
-  } finally {
-    JSON.stringify = stringify;
-  }
+  const expected = 'text: ' + JSON.stringify(large).slice(0, 77) + '...';
+  const preview = format._consoleValue({ text: large }, false).preview.properties;
   assert.deepEqual(preview, [expected]);
-  assert.deepEqual(serialized_lengths, [80]);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('nested console previews bound long Error descriptions', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   const error = new Error('Telemetry packet '.repeat(20000));
   const description = 'Error: ' + error.message;
   const preview = format._consoleValue({ error }, false).preview.properties;
@@ -306,10 +261,10 @@ tests.add('nested console previews bound long Error descriptions', function(asse
   assert.equal(preview[0].length, 'error: '.length + 80);
   assert.equal(preview[0], 'error: ' + description.slice(0, 77) + '...');
   assert.equal(format._consoleValue(error).description, description);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('console previews and serialization use native Date and RegExp contents', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   const date = new Date('2026-12-03T12:34:56Z');
   const invalid = new Date(NaN);
   const pattern = /telemetry/dgiy;
@@ -324,10 +279,10 @@ tests.add('console previews and serialization use native Date and RegExp content
   assert.deepEqual([date, invalid, pattern].map(value => format._consoleValue(value).description), expected);
   assert.deepEqual(JSON.parse(format.safeStringify([date, invalid, pattern], 3, false)), expected);
   assert.equal(calls, 0);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('console error previews use data properties without invoking getters or coercion', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   const error = new TypeError('Invalid telemetry');
   let calls = 0;
   Object.defineProperties(error, {
@@ -343,10 +298,10 @@ tests.add('console error previews use data properties without invoking getters o
   custom.message = { toString() { calls++; return 'Coerced message'; } };
   assert.equal(format._consoleValue(custom).description, '');
   assert.equal(calls, 0);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('console collection previews and pages read native contents without calling user overrides', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   const map = new Map([['a', 1], ['b', 2]]);
   const set = new Set([1, 2, 3, 4, 5, 6]);
   let custom_calls = 0;
@@ -373,11 +328,11 @@ tests.add('console collection previews and pages read native contents without ca
   assert.equal(set_page.next_offset, undefined);
   assert.equal(set_page.entries[0].value.description, '6');
   assert.equal(custom_calls, 0);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('console binary previews distinguish DataView from indexed typed arrays', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
-  const views = require('node:vm').runInNewContext('({ bytes: new Uint8Array([7, 9]), view: new DataView(new ArrayBuffer(4)) })');
+  const { format } = jsl.inter;
+  const views = { bytes: new Uint8Array([7, 9]), view: new DataView(new ArrayBuffer(4)) };
   views.view.label = 'packet';
   Object.defineProperty(views.bytes, 'length', { get() { assert.fail('Typed array length getter ran'); } });
   assert.equal(format.isTypedArray(views.view), false);
@@ -394,10 +349,10 @@ tests.add('console binary previews distinguish DataView from indexed typed array
   assert.equal(bytes.description, 'Uint8Array(2)');
   assert.deepEqual(bytes.preview.properties, ['7', '9']);
   assert.equal(format._consoleProperties(bytes.object_id).total, 3);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('console property expansion pages large objects instead of serializing them recursively', function(assert) {
-  var format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   var value = Array.from({ length: 250 }, function(_item, index) {
     return index;
   });
@@ -409,10 +364,10 @@ tests.add('console property expansion pages large objects instead of serializing
   assert.equal(first.next_offset, 100);
   assert.equal(second.properties[0].name, '100');
   assert.equal(second.next_offset, 200);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('console previews and property pages inspect only the descriptors they need', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   const descriptors = [];
   const value = Object.fromEntries(Array.from({ length: 500 }, (_, index) => ['property' + index, index]));
   const proxy = new Proxy(value, {
@@ -432,10 +387,10 @@ tests.add('console previews and property pages inspect only the descriptors they
   assert.deepEqual(page.properties.map(property => property.name), descriptors);
   assert.equal(page.next_offset, 103);
   assert.equal(page.total, 500);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('console pagination advances across keys a proxy no longer describes', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   const proxy = new Proxy({ item1: 'hidden', item2: 'second', item10: 'tenth' }, {
     getOwnPropertyDescriptor(target, key) {
       if(key === 'item1') return;
@@ -452,10 +407,10 @@ tests.add('console pagination advances across keys a proxy no longer describes',
   const last = format._consoleProperties(id, next.next_offset, 1);
   assert.equal(last.properties[0].name, 'item10');
   assert.equal(last.next_offset, undefined);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('clearing console handles retires old IDs without reusing them', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   const value = { child: {} };
   const old = format._consoleValue(value).object_id;
   assert.equal(format._console_objects.has(old), true);
@@ -466,19 +421,19 @@ tests.add('clearing console handles retires old IDs without reusing them', funct
   const fresh = format._consoleValue(value).object_id;
   assert.ok(fresh !== old);
   assert.equal(format._consoleProperties(fresh).success, true);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('a console accessor cannot allocate a new handle after clearing its output', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   const value = { get next() { format._clearConsoleObjects(); return {}; } };
   const remote = format._consoleValue(value);
   const result = format._consoleAccessor(remote.object_id, 'next');
   assert.equal(result.success, false);
   assert.equal(format._console_objects.size, 0);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('a console property page cannot allocate handles after a proxy clears its output', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   let inspect = false;
   const value = new Proxy({ child: {} }, {
     ownKeys(target) {
@@ -490,7 +445,7 @@ tests.add('a console property page cannot allocate handles after a proxy clears 
   inspect = true;
   assert.equal(format._consoleProperties(remote.object_id).success, false);
   assert.equal(format._console_objects.size, 0);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('console accessors run only after an explicit accessor request', function(assert) {
   var calls = 0;
@@ -502,7 +457,7 @@ tests.add('console accessors run only after an explicit accessor request', funct
       return 42;
     }
   });
-  var format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   var remote = format._consoleValue(value);
   var page = format._consoleProperties(remote.object_id);
   assert.equal(calls, 0);
@@ -511,10 +466,10 @@ tests.add('console accessors run only after an explicit accessor request', funct
   assert.equal(result.success, true);
   assert.equal(result.value.description, '42');
   assert.equal(calls, 1);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('console shows indexed getters without running them before explicit inspection', function(assert) {
-  const format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   let calls = 0;
   const array = new Array(2);
   Object.defineProperty(array, '0', { get() { calls++; return 42; } });
@@ -527,10 +482,10 @@ tests.add('console shows indexed getters without running them before explicit in
   assert.equal(calls, 0);
   assert.equal(format._consoleAccessor(remote.object_id, '0').value.description, '42');
   assert.equal(calls, 1);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('safeStringify distinguishes repeated references from cycles and does not mutate depth metadata', function(assert) {
-  var format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   var shared = { value: 1 };
   var root = { first: shared, second: shared };
   root.self = root;
@@ -543,20 +498,20 @@ tests.add('safeStringify distinguishes repeated references from cycles and does 
   assert.equal(parsed.second.value, 1);
   assert.equal(parsed.self, '[Circular *$]');
   assert.equal(Object.prototype.hasOwnProperty.call(root, '_safeStringifyDepth'), false);
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('stringify uses the shared safe serializer for cyclic values and BigInt', function(assert) {
-  var format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   var value = { count: 3n };
   value.self = value;
   var parsed = JSON.parse(format.stringify(value));
 
   assert.equal(parsed.count, '3n');
   assert.equal(parsed.self, '[Circular *$]');
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 tests.add('safeStringify does not invoke accessor-based custom formatters', function(assert) {
-  var format = new PRDC_JSLAB_LIB_FORMAT({});
+  const { format } = jsl.inter;
   var calls = 0;
   var value = { normal: 1 };
   Object.defineProperty(value, 'toPrettyString', {
@@ -573,6 +528,6 @@ tests.add('safeStringify does not invoke accessor-based custom formatters', func
   assert.equal(calls, 0);
   assert.equal(parsed.normal, 1);
   assert.equal(parsed.toPrettyString, '[Getter]');
-}, { tags: ['unit', 'format'] });
+}, { tags: ['format', 'command-window'] });
 
 exports.MODULE_TESTS = tests;

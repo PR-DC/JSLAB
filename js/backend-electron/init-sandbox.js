@@ -58,6 +58,7 @@ class PRDC_JSLAB_ELECTRON_INIT_SANDBOX {
    * @returns {void}
    */
   static startSandbox() {
+    if(config.TEST) globalThis.app_path = sandbox_app_path;
     jsl = new PRDC_JSLAB_LIB(sandbox_app_path, sandbox_packed, PRDC_JSLAB_ENV);
     PRDC_JSLAB_ELECTRON_RENDERER_STARTUP.filterElectronWarnings(jsl.context.console, jsl._console);
     ipcRenderer.removeListener('SandboxWindow', PRDC_JSLAB_ELECTRON_INIT_SANDBOX.queueStartupMessage);

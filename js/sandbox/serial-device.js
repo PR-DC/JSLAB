@@ -182,11 +182,11 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
   /**
    * Opens a chooser window and handles workspace cancellation during its load.
    * @param {AbortSignal|undefined} workspace Lifetime of the originating workspace.
-   * @returns {Promise<Object|undefined>} Ready chooser context or undefined on cancellation.
+   * @returns {Promise<Object|undefined>} Ready chooser window or undefined on cancellation.
    */
   async _openSerialChooser(workspace) {
     try {
-      return await this.jsl.inter.windows.openWindowBlank();
+      return await this.jsl.inter.windows._openBlankWindow();
     } catch(error) {
       if(!workspace?.aborted || error?.name !== 'JslabInterrupted') throw error;
     }
@@ -194,30 +194,35 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
 
   /**
    * Sizes a chooser after layout while its window and workspace still own it.
-   * @param {Object} context Chooser window context.
+   * @param {Object} win Chooser window owner.
    * @param {number} width Chooser width in pixels.
+   * @param {string} title Window title.
    * @param {AbortSignal|undefined} workspace Lifetime of the originating workspace.
-   * @returns {Promise<Object|undefined>} Chooser window owner when still available.
+   * @returns {Promise<boolean>} Whether the chooser is ready for selection.
    */
-  async _layoutSerialChooser(context, width, workspace) {
+  async _layoutSerialChooser(win, width, title, workspace) {
     const { windows, non_blocking } = this.jsl.inter;
-    const wid = context.wid;
-    const win = windows.open_windows[wid];
-    if(!windows._isWindowCurrent(wid, win)) return;
+    const { wid } = win;
+    if(!windows._isWindowCurrent(wid, win)) return false;
+    if(!workspace?.aborted) {
+      await win.setTitle(title);
+    }
+    if(!windows._isWindowCurrent(wid, win)) return false;
     if(!workspace?.aborted) {
       win._updateLanguage();
       win.addUI();
-      context.setSize(width, 100);
+      await win.setSize(width, 100);
       await PRDC_JSLAB_EXECUTION.waitForOperation(non_blocking.waitMSeconds(30), workspace,
         this.jsl._Promise || Promise);
     }
-    if(!windows._isWindowCurrent(wid, win)) return;
+    if(!windows._isWindowCurrent(wid, win)) return false;
     if(workspace?.aborted) {
       await windows.closeWindow(wid);
-      return;
+      return false;
     }
-    context.setSize(width, Math.min(context.document.body.offsetHeight, 500));
-    return win;
+    await win.setSize(width, Math.min(win.dom.body.offsetHeight, 500));
+    if(workspace?.aborted && windows._isWindowCurrent(wid, win)) await windows.closeWindow(wid);
+    return !workspace?.aborted && windows._isWindowCurrent(wid, win);
   }
 
   /**
@@ -262,9 +267,9 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
     const workspace = this.jsl.inter.execution?.signal();
     const ports = await this._listSelectablePorts(workspace);
     if(workspace?.aborted) return false;
-    const context = await this._openSerialChooser(workspace);
-    if(!context) return false;
-    context.setTitle(this.jsl.inter.lang.currentString(361));
+    const win = await this._openSerialChooser(workspace);
+    if(!win) return false;
+    const { dom, wid } = win;
     var ports_list = '';
     if(ports.length > 0) {
       for(var port of ports) {
@@ -273,12 +278,11 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
     } else {
       ports_list += '<li class="ui"><str sid="230"></str></li>';
     }
-    context.document.body.innerHTML = `<ul class="ui">${ports_list}</ul>`;
-    const wid = context.wid;
-    const win = await this._layoutSerialChooser(context, 300, workspace);
-    if(!win || ports.length === 0) return false;
+    dom.body.innerHTML = `<ul class="ui">${ports_list}</ul>`;
+    const ready = await this._layoutSerialChooser(win, 300, this.jsl.inter.lang.currentString(361), workspace);
+    if(!ready || ports.length === 0) return false;
     return this._waitForSerialSelection(wid, win, workspace, false, select => {
-      context.document.querySelectorAll('li').forEach(li => {
+      dom.querySelectorAll('li').forEach(li => {
         li.addEventListener('click', () => select(() => li.getAttribute('port')));
       });
     });
@@ -293,9 +297,9 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
     const workspace = this.jsl.inter.execution?.signal();
     const ports = await this._listSelectablePorts(workspace);
     if(workspace?.aborted) return [false, false];
-    const context = await this._openSerialChooser(workspace);
-    if(!context) return [false, false];
-    context.setTitle(this.jsl.inter.lang.currentString(362));
+    const win = await this._openSerialChooser(workspace);
+    if(!win) return [false, false];
+    const { dom, wid } = win;
     var ports_list = '';
     if(ports.length > 0) {
       for(var port of ports) {
@@ -304,25 +308,24 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
     } else {
       ports_list += "<option value='' str='230'></option>";
     }
-    context.document.body.innerHTML = `
+    dom.body.innerHTML = `
     <label class="ui"><str sid="232"></str>:</label>
     <select class="ui" id="port">${ports_list}</select>
     <label class="ui"><str sid="233"></str>:</label>
     <input  class="ui"type="text" id="baudrate" str="233"></input>
     <button class="ui blue" id="choose"><str sid="231"></str></button>`;
-    const wid = context.wid;
-    const win = await this._layoutSerialChooser(context, 400, workspace);
-    if(!win) return [false, false];
+    const ready = await this._layoutSerialChooser(win, 400, this.jsl.inter.lang.currentString(362), workspace);
+    if(!ready) return [false, false];
 
     if(ports.length == 0) {
       this.jsl.inter.warn('@chooseSerialOptions: ' + this.jsl.inter.lang.currentString(230));
-      context.close();
+      await this.jsl.inter.windows.closeWindow(wid);
       return [false, false];
     }
     return this._waitForSerialSelection(wid, win, workspace, [false, false], select => {
-      context.document.getElementById('choose').addEventListener('click', () => select(() => [
-        context.document.getElementById('port').value,
-        Number(context.document.getElementById('baudrate').value)
+      dom.getElementById('choose').addEventListener('click', () => select(() => [
+        dom.getElementById('port').value,
+        Number(dom.getElementById('baudrate').value)
       ]));
     });
   }
@@ -351,10 +354,12 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
     try {
       win.addUI();
       win.addScript("../js/other-shared/terminal-buffer.js");
+      await windows._waitForWindowCondition(wid, () => !!context.PRDC_JSLAB_TERMINAL_BUFFER);
       win.addScript("../js/windows/serial-terminal.js");
       const serial_terminal_label = this.jsl.inter.lang.currentString(519);
-      context.setTitle(port_path + ' (' + baudrate + ') | ' + serial_terminal_label);
-      context.setSize(500, 500);
+      await win.setTitle(port_path + ' (' + baudrate + ') | ' + serial_terminal_label);
+      await win.setSize(500, 500);
+      windows._requireCurrentWindow(wid, win);
       context.document.getElementById('terminal-title').innerText = port_path + ' (' + baudrate + ')';
       win._updateLanguage();
 
@@ -511,7 +516,10 @@ class PRDC_JSLAB_LIB_SERIAL_DEVICE {
         if(!signal.aborted) reportError(error);
       }
     }
-    context.document.getElementById('save-log').addEventListener('click', saveLog);
+    const save_button = context.document.getElementById('save-log');
+    if(!this.jsl.inter.env._bindUIEvent?.(save_button, 'click', saveLog)) {
+      save_button.addEventListener('click', saveLog);
+    }
 
     return context;
   }

@@ -527,7 +527,7 @@ class PRDC_JSLAB_PLOT_VIEWER {
       this._disposeMeshAnimation();
     } finally {
       if(container) {
-        try { Plotly.purge?.(container); } finally { container.remove(); }
+        try { PRDC_JSLAB_PLOT_3D_VECTOR_EXPORT.purgePlot(container); } finally { container.remove(); }
       }
     }
   }

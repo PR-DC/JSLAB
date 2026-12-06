@@ -22,7 +22,10 @@ class PRDC_JSLAB_EDITOR_DEBUGGER_PANE {
     this.element = document.getElementById('editor-debugger-pane');
     this.code = document.getElementById('code');
     this.view = new PRDC_JSLAB_EDITOR_DEBUGGER_PANE_VIEW(document, host);
-    this.split = host.createPanel(document.getElementById('editor-workspace'), [this.code, this.element], () => host.refresh());
+    this.split = host.createPanel(document.getElementById('editor-workspace'), [this.code, this.element], () => {
+      host.refresh();
+      this.view.positionMenu();
+    });
     const stored_top = this.split.cells_size?.[0];
     const top = Number.isFinite(stored_top) ? Math.max(10, Math.min(90, stored_top)) : 70;
     this.split.cells_size = [top, 100 - top];

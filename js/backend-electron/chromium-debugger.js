@@ -22,9 +22,11 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
    * Initializes the debugger instance.
    * @param {Object} contents Sandbox webContents.
    * @param {Object} [callbacks={}] State, interruption and error callbacks.
+   * @param {number} [revision=0] First revision visible to existing debugger views.
    */
-  constructor(contents, callbacks = {}) {
+  constructor(contents, callbacks = {}, revision = 0) {
     super(callbacks);
+    this.revision = revision;
     this.contents = contents;
     this.transport = contents.debugger;
     this.execution_id = null;
@@ -132,19 +134,20 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
   }
 
   /**
-   * Handles finish.
+   * Accepts completion only for the current execution.
    * @param {string} id Completed execution identity.
-   * @returns {void}
+   * @returns {boolean} Whether the completion was accepted.
    */
   finish(id) {
     if(id !== this.execution_id || this.state === 'stopping') {
-      return;
+      return false;
     }
     this.execution_id = null;
     this.step_action = null;
     this.state = 'idle';
     this.frames = [];
     this._publish();
+    return true;
   }
 
   /**
@@ -449,14 +452,20 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
     try {
       let wake;
       if(!was_paused) {
-        // Arm the pause before running a breakable statement in an idle target.
-        // Otherwise the wake can finish before Chromium installs the pause.
         let timer;
         let request;
         const paused = new Promise((resolve, reject) => {
           request = this.stop_pause = { resolve, reject };
           timer = setTimeout(() => reject(new Error('Sandbox did not pause for interruption; a native operation may be blocking.')), 5000);
         });
+        // Arm the pause before waking an idle target, and rearm if the request reached
+        // Chromium while the next script was still starting.
+        let rearming = false;
+        const rearm = setInterval(() => {
+          if(rearming || this.stop_pause !== request || this.main_paused) return;
+          rearming = true;
+          this._command('Debugger.pause').catch(request.reject).finally(() => { rearming = false; });
+        }, 250);
         wake = this._command('Debugger.pause').then(() => {
           if(this.stop_pause === request && !this.main_paused) {
             return this._command('Runtime.evaluate', { expression: 'debugger;' }).catch(() => {});
@@ -465,6 +474,7 @@ class PRDC_JSLAB_ELECTRON_CHROMIUM_DEBUGGER extends PRDC_JSLAB_DEBUGGER_STATE {
         try {
           await paused;
         } finally {
+          clearInterval(rearm);
           clearTimeout(timer);
           this.stop_pause = null;
         }

@@ -179,3 +179,23 @@ exports.PRDC_JSLAB_WEB_NODE_COMPATIBILITY = PRDC_JSLAB_WEB_NODE_COMPATIBILITY;
 const { safeStringify } = require('../other-shared/value-serializer');
 exports.inspect = PRDC_JSLAB_WEB_NODE_COMPATIBILITY.inspect;
 exports.EOL = '\n';
+
+// The fetch-only SQLite driver uses these Buffer operations for BLOB values.
+exports.sqliteBuffer = {
+  from(value, offset, length) {
+    if(!(value instanceof ArrayBuffer)) return Uint8Array.from(value);
+    const bytes = new Uint8Array(value, offset, length);
+    return {
+      toString() {
+        const blocks = [];
+        for(let index = 0; index < bytes.length; index += 8192) {
+          blocks.push(String.fromCharCode(...bytes.subarray(index, index + 8192)));
+        }
+        return btoa(blocks.join(''));
+      }
+    };
+  },
+  alloc(size) {
+    return new Uint8Array(size);
+  }
+};

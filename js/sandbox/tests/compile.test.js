@@ -5,274 +5,151 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for compile test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_COMPILE_TEST_HELPER {
-
-  /**
-   * Creates compile harness.
-   * @param {*} [overrides] Overrides.
-   * @returns {Object}
-   */
-  static createCompileHarness(overrides = {}) {
-    var errors = [];
-    var disp_calls = [];
-    var system_calls = [];
-    var spawn_calls = [];
-
-    var env = {
-      addPathSep: function(input_path) {
-        var p = String(input_path || '');
-        if(p.endsWith('\\') || p.endsWith('/')) {
-          return p;
-        }
-        return p + '\\';
-      },
-      showOpenDialogSync: function() {
-        return undefined;
-      },
-      error: function(msg) {
-        errors.push(msg);
-      },
-      disp: function(msg) {
-        disp_calls.push(msg);
-      },
-      rmSync: function() {
-        return true;
-      },
-      checkFile: function() {
-        return false;
-      },
-      readFileSync: function() {
-        return '';
-      },
-      exe_path: 'C:\\node.exe',
-      pathJoin: function() {
-        return path.join.apply(path, arguments);
-      },
-      pathResolve: file => path.resolve(file),
-      checkDirectory: function() {
-        return false;
-      },
-      pathExtName: function(p) {
-        return path.extname(p);
-      },
-      pathDirName: function(p) {
-        return path.dirname(p);
-      },
-      pathBaseName: function(p) {
-        return path.parse(p).name;
-      },
-      readDir: function() {
-        return [];
-      },
-      spawnSync: function(command, args, options) {
-        spawn_calls.push({
-          command: command,
-          args: args,
-          options: options
-        });
-        return {
-          status: 0,
-          stdout: Buffer.from('ok'),
-          stderr: Buffer.from('')
-        };
-      }
-    };
-
-    if(overrides.env && typeof overrides.env === 'object') {
-      Object.keys(overrides.env).forEach(function(key) {
-        env[key] = overrides.env[key];
-      });
-    }
-
-    var jsl = {
-      app_path: path.join('C:', 'Electron', 'JSLAB'),
-      pathResolve: overrides.pathResolve || (input_path => input_path),
-      inter: {
-        lang: {
-          currentString: function() {
-            return '';
-          },
-          string: function(id) {
-            return 'LANG_' + id;
-          }
-        },
-        env: env
-      }
-    };
-
-    env.execSync = (command, options) => {
-      system_calls.push({ command, options });
-      if(overrides.system_error) throw overrides.system_error;
-      return Buffer.from(overrides.system_return ?? 'ok');
-    };
-    jsl.inter.system = new (require('../system').PRDC_JSLAB_LIB_SYSTEM)(jsl);
-    jsl.inter.file_system = new (require('../file-system').PRDC_JSLAB_LIB_FILE_SYSTEM)(jsl);
-    var compile = new PRDC_JSLAB_LIB_COMPILE(jsl);
-    return {
-      compile: compile,
-      errors: errors,
-      disp_calls: disp_calls,
-      system_calls: system_calls,
-      spawn_calls: spawn_calls
-    };
-  }
-}
-
-
-const path = require('path');
-const { PRDC_JSLAB_LIB_COMPILE } = require('../compile');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 
 var tests = new PRDC_JSLAB_TESTS();
 
+tests.add('The workspace compiler validates source paths and preserves existing native outputs', function(assert, directory) {
+  const original = jsl.current_path;
+  const lang = jsl.inter.lang;
+  try {
+    cd(directory);
+    mkdir('sources');
+    writeFile('sources/readme.txt', 'This is not a compiler input.');
+    assert.throws(() => compileWasm('sources/readme.txt'), '@compileWasm: ' + lang.string(258));
+    assert.throws(() => compileWasm('sources'), '@compileWasm: ' + lang.string(259));
+    assert.throws(() => compileWasm('missing-source'), /@pathResolve: .*missing-source/);
 
-tests.add('compileNapi compiles binding target and returns generated .node path list', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_COMPILE_TEST_HELPER.createCompileHarness({
-    system_return: 'gyp info ok\r\n',
-    env: {
-      checkFile: function(file_path) {
-        return file_path.endsWith('binding.gyp');
-      },
-      readFileSync: function() {
-        return JSON.stringify({
-          targets: [{ target_name: 'addon' }]
-        });
-      }
+    if(jsl.inter.env.getCapabilities?.()?.child_process === false) {
+      assert.throws(() => compileNapi('sources'), /Child process execution is not available in web mode/);
+      return;
     }
-  });
-
-  var out = harness.compile.compileNapi('C:\\work\\module');
-  assert.equal(out[0], true);
-  assert.equal(out[1].length, 1);
-  assert.ok(out[1][0].includes('build/Release/addon.node'));
-  assert.equal(harness.system_calls.length, 1);
-  assert.ok(harness.system_calls[0].command.includes('node-gyp'));
-}, { tags: ['unit', 'compile'] });
-
-tests.add('compileNapi resolves an explicit workspace module directory without opening a picker', function(assert) {
-  const directory = path.resolve('workspace-fixture', 'native');
-  const harness = PRDC_JSLAB_SANDBOX_TESTS_COMPILE_TEST_HELPER.createCompileHarness({
-    pathResolve: () => false,
-    system_return: 'gyp info ok',
-    env: {
-      _resolveFsPath: file => path.resolve('workspace-fixture', file),
-      checkDirectory: dir => dir === directory,
-      checkFile: file => path.normalize(file) === path.join(directory, 'binding.gyp'),
-      addPathSep: dir => dir + path.sep,
-      readFileSync: () => '{"targets":[{"target_name":"addon"}]}',
-      showOpenDialogSync: () => assert.fail('An explicit module directory must not open a picker')
+    mkdir('addon');
+    mkdir('addon/build');
+    mkdir('addon/build/Release');
+    const artifact = 'addon/build/Release/retained.node';
+    writeFile(artifact, 'keep this artifact');
+    assert.throws(() => compileNapi('addon'), '@compileNapi: ' + lang.string(123));
+    for(const [manifest, message] of [['not JSON', 120], ['null', 120], ['{"targets":[{}]}', 120], ['{"targets":[]}', 122]]) {
+      writeFile('addon/binding.gyp', manifest);
+      assert.throws(() => compileNapi('addon'), '@compileNapi: ' + lang.string(message));
+      assert.equal(readFile(artifact, 'utf8'), 'keep this artifact');
     }
-  });
-
-  assert.equal(harness.compile.compileNapi('native')[0], true);
-  assert.equal(harness.system_calls[0].options.cwd, directory + path.sep);
-  assert.equal(harness.compile.compileNapi('missing'), false);
-  assert.equal(harness.system_calls.length, 1);
-}, { tags: ['unit', 'compile'] });
-
-tests.add('compileNapi keeps existing outputs when the manifest is missing, malformed or empty', function(assert) {
-  for(const [manifest, diagnostic] of [
-    [null, 123],
-    ['null', 120],
-    [JSON.stringify({ targets: [{ target_name: null }] }), 120],
-    [JSON.stringify({ targets: [] }), 122]
-  ]) {
-    let removals = 0;
-    const harness = PRDC_JSLAB_SANDBOX_TESTS_COMPILE_TEST_HELPER.createCompileHarness({ env: {
-      checkFile: () => manifest !== null,
-      readFileSync: () => manifest,
-      rmSync() { removals++; }
-    } });
-    const result = harness.compile.compileNapi('C:\\work\\module');
-    assert.deepEqual(result, [false, undefined]);
-    assert.ok(harness.errors[0].includes('LANG_' + diagnostic));
-    assert.equal(removals, 0);
-    assert.equal(harness.system_calls.length, 0);
+  } finally {
+    cd(original);
   }
-}, { tags: ['unit', 'compile'] });
+}, { tags: ['command-window', 'compile-workspace'], workspace_directory: {} });
 
-tests.add('compileNapi reports a subprocess failure without parsing a false result', function(assert) {
-  const harness = PRDC_JSLAB_SANDBOX_TESTS_COMPILE_TEST_HELPER.createCompileHarness({
-    system_error: Error('node-gyp failed'),
-    env: { checkFile: () => true, readFileSync: () => '{"targets":[{"target_name":"addon"}]}' }
-  });
-  assert.deepEqual(harness.compile.compileNapi('C:\\work\\module'), [false, undefined]);
-  assert.equal(harness.system_calls.length, 1);
-  assert.equal(harness.errors.length, 1);
-  assert.ok(harness.errors[0].includes('node-gyp failed'));
-}, { tags: ['unit', 'compile'] });
+tests.add('compileWasm builds a real C project and returns valid WebAssembly', async function(assert, directory) {
+  const { env } = jsl.inter;
+  if(env.getCapabilities?.()?.child_process === false) assert.skip('Web does not run the external Emscripten compiler');
+  const probe = env.spawnEmscripten(['--version'], { cwd: directory, timeout: 10000 });
+  if(probe.error?.code === 'ENOENT') assert.skip('The Emscripten compiler is unavailable through EMSDK or the application PATH');
+  assert.equal(probe.status, 0, String(probe.error || probe.stderr));
+  const original = jsl.current_path;
+  try {
+    cd(directory);
+    mkdir('project');
+    writeFile('project/main.c', '#include <emscripten/emscripten.h>\nEMSCRIPTEN_KEEPALIVE int answer(void) { return 42; }\nint main(void) { return 0; }\n');
+    const [success, output] = compileWasm('project');
+    assert.equal(success, true);
+    assert.equal(output, pathJoin(directory, 'project', 'main.c.wasm'));
+    const module = await WebAssembly.compile(readFile(output));
+    assert.ok(WebAssembly.Module.exports(module).some(entry => entry.kind === 'function'));
+  } finally {
+    cd(original);
+  }
+}, { tags: ['command-window', 'compile-workspace'], workspace_directory: {}, timeout_ms: 90000 });
 
-tests.add('compileWasm with C source invokes emcc and returns wasm output path', function(assert) {
-  const source_file = path.resolve('work', 'native', 'main.c');
-  const wasm_file = path.join(path.dirname(source_file), 'main.wasm');
-  const harness = PRDC_JSLAB_SANDBOX_TESTS_COMPILE_TEST_HELPER.createCompileHarness({
-    env: {
-      checkFile: function(file_path) {
-        return file_path === source_file || (file_path === wasm_file && harness.spawn_calls.length === 1);
-      }
+tests.add('compileWasm locates the Rust crate above a nested source and builds it with wasm-pack', async function(assert, directory) {
+  const { env } = jsl.inter;
+  if(env.getCapabilities?.()?.child_process === false) assert.skip('Web does not run the external Rust compiler');
+  const probe = env.spawnSync('wasm-pack', ['--version'], { cwd: directory, timeout: 10000 });
+  if(probe.error?.code === 'ENOENT') assert.skip('wasm-pack is not on the Electron application PATH');
+  assert.equal(probe.status, 0, String(probe.error || probe.stderr));
+  mkdir(pathJoin(directory, 'src'));
+  mkdir(pathJoin(directory, '.cargo'));
+  writeFile(pathJoin(directory, '.cargo', 'config.toml'), '[net]\noffline = true\n');
+  writeFile(pathJoin(directory, 'Cargo.toml'), '[package]\nname = "jslab_gui_compile"\nversion = "0.1.0"\nedition = "2021"\n' +
+    '[lib]\ncrate-type = ["cdylib"]\n[dependencies]\nwasm-bindgen = "=0.2.129"\n' +
+    '[package.metadata.wasm-pack.profile.release]\nwasm-opt = false\n');
+  const source = pathJoin(directory, 'src', 'lib.rs');
+  writeFile(source, 'use wasm_bindgen::prelude::*;\n#[wasm_bindgen]\npub fn answer() -> i32 { 42 }\n');
+
+  const dependencies = env.spawnSync('cargo', ['metadata', '--offline', '--format-version', '1'], { cwd: directory, timeout: 10000 });
+  if(dependencies.error?.code === 'ENOENT' || /no matching package named|failed to download/i.test(String(dependencies.stderr))) {
+    assert.skip('The Rust compiler or its cached fixture dependencies are unavailable');
+  }
+  assert.equal(dependencies.status, 0, String(dependencies.error || dependencies.stderr));
+  const [success, output] = compileWasm(source);
+  assert.equal(success, true);
+  assert.equal(output, pathJoin(directory, 'pkg', 'jslab_gui_compile_bg.wasm'));
+  const module = await WebAssembly.compile(readFile(output));
+  assert.ok(WebAssembly.Module.exports(module).some(entry => entry.name === 'answer' && entry.kind === 'function'));
+}, { tags: ['command-window', 'compile-workspace'], workspace_directory: {}, timeout_ms: 120000 });
+
+tests.add('compileNapi builds an isolated addon and loads its exported function', function(assert, directory) {
+  const { env } = jsl.inter;
+  if(env.getCapabilities?.()?.child_process === false) assert.skip('Web does not load native Node addons');
+  if(process.platform !== 'win32') assert.skip('This fixture uses Windows C++ Build Tools');
+  const programFiles = process.env['ProgramFiles(x86)'];
+  const finder = programFiles && pathJoin(programFiles, 'Microsoft Visual Studio', 'Installer', 'vswhere.exe');
+  if(!finder || !existFile(finder)) assert.skip('Visual Studio C++ Build Tools are unavailable');
+  const tools = env.spawnSync(finder, ['-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+    '-property', 'installationPath'], { cwd: directory, timeout: 10000 });
+  if(tools.status !== 0 || !String(tools.stdout).trim()) assert.skip('Visual Studio C++ Build Tools are unavailable');
+  const headers = process.env.JSLAB_GUI_NAPI_HEADERS ||
+    (process.env.LOCALAPPDATA && pathJoin(process.env.LOCALAPPDATA, 'node-gyp', 'Cache', process.versions.node));
+  if(!headers || !existFile(pathJoin(headers, 'include', 'node', 'node_api.h'))) {
+    assert.skip('No cached headers for this Electron Node version or configured JSLAB_GUI_NAPI_HEADERS');
+  }
+  const nodeImportLibrary = [pathJoin(headers, 'Release', 'node.lib'), pathJoin(headers, process.arch, 'node.lib')].find(existFile);
+  if(!nodeImportLibrary) assert.skip('The installed Node headers have no import library for this CPU architecture');
+  const compilerHeaders = pathJoin(directory, 'headers');
+  mkdir(compilerHeaders);
+  mkdir(pathJoin(compilerHeaders, 'Release'));
+  assert.ok(copyDir(pathJoin(headers, 'include'), pathJoin(compilerHeaders, 'include')) !== false);
+  assert.ok(copyFile(nodeImportLibrary, pathJoin(compilerHeaders, 'Release', 'node.lib')) !== false);
+
+  const project = pathJoin(directory, 'addon');
+  mkdir(project);
+  writeFile(pathJoin(project, 'package.json'), JSON.stringify({ name: 'jslab-gui-native-compile', version: '1.0.0', private: true }));
+  writeFile(pathJoin(project, 'binding.gyp'), JSON.stringify({ targets: [{ target_name: 'answer', sources: ['answer.c'] }] }));
+  writeFile(pathJoin(project, 'answer.c'), '#include <node_api.h>\n' +
+    'static napi_value answer(napi_env env, napi_callback_info info) {\n' +
+    '  napi_value value;\n  napi_create_int32(env, 42, &value);\n  return value;\n}\n' +
+    'NAPI_MODULE_INIT() {\n  napi_value fn;\n' +
+    '  napi_create_function(env, "answer", NAPI_AUTO_LENGTH, answer, NULL, &fn);\n' +
+    '  napi_set_named_property(env, exports, "answer", fn);\n  return exports;\n}\n');
+  const settings = {
+    npm_config_cache: pathJoin(directory, 'npm-cache'),
+    npm_config_nodedir: compilerHeaders,
+    npm_config_offline: 'true',
+    npm_config_ignore_scripts: 'true'
+  };
+  const saved = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
+  const original = jsl.current_path;
+  try {
+    cd(directory);
+    Object.assign(process.env, settings);
+    const [success, targets] = compileNapi('addon');
+    assert.equal(success, true);
+    assert.equal(targets.length, 1);
+    assert.ok(existFile(targets[0]));
+    const loaded = env.spawnSync(process.execPath, ['-e', 'process.stdout.write(String(require(process.argv[1]).answer()))', targets[0]],
+      { cwd: project, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, timeout: 10000 });
+    assert.equal(loaded.status, 0, String(loaded.error || loaded.stderr));
+    assert.equal(String(loaded.stdout), '42');
+    writeFile(pathJoin(project, 'answer.c'), '#error GUI fixture compiler failure\n');
+    assert.throws(() => compileNapi('addon'), '@compileNapi: ' + jsl.inter.lang.string(170));
+    assert.equal(existFile(targets[0]), false);
+  } finally {
+    for(const [key, value] of Object.entries(saved)) {
+      if(value === undefined) delete process.env[key];
+      else process.env[key] = value;
     }
-  });
-
-  var out = harness.compile.compileWasm(source_file);
-  assert.equal(out[0], true);
-  assert.equal(out[1], wasm_file);
-  assert.equal(harness.spawn_calls.length, 1);
-  assert.equal(harness.spawn_calls[0].command, 'emcc');
-}, { tags: ['unit', 'compile'] });
-
-tests.add('compileWasm uses an explicit workspace-relative source directory without a picker', function(assert) {
-  const directory = path.resolve('workspace-fixture', 'native');
-  const source_file = path.join(directory, 'main.c');
-  const wasm_file = path.join(directory, 'main.wasm');
-  const harness = PRDC_JSLAB_SANDBOX_TESTS_COMPILE_TEST_HELPER.createCompileHarness({
-    pathResolve: () => false,
-    env: {
-      _resolveFsPath: file => path.resolve('workspace-fixture', file),
-      checkDirectory: dir => dir === directory,
-      checkFile: file => [source_file, wasm_file].includes(file),
-      readDir: dir => dir === directory ? ['main.c'] : [],
-      showOpenDialogSync: () => assert.fail('An explicit project path must not open a file picker')
-    }
-  });
-
-  assert.deepEqual(harness.compile.compileWasm('native'), [true, wasm_file]);
-  assert.equal(harness.spawn_calls[0].options.cwd, directory);
-  assert.deepEqual(harness.compile.compileWasm('missing'), [false, undefined]);
-  assert.equal(harness.spawn_calls.length, 1);
-}, { tags: ['unit', 'compile'] });
-
-tests.add('compileWasm finds Cargo.toml above a Rust crate source file', function(assert) {
-  const crate = path.resolve('work', 'rust-crate');
-  const source_file = path.join(crate, 'src', 'lib.rs');
-  const pkg = path.join(crate, 'pkg');
-  const wasm_file = path.join(pkg, 'rust_crate_bg.wasm');
-  const harness = PRDC_JSLAB_SANDBOX_TESTS_COMPILE_TEST_HELPER.createCompileHarness({
-    env: {
-      checkFile: file => [source_file, path.join(crate, 'Cargo.toml'), wasm_file].includes(file),
-      checkDirectory: dir => dir === pkg,
-      readDir: dir => dir === pkg ? ['rust_crate_bg.wasm'] : []
-    }
-  });
-
-  assert.deepEqual(harness.compile.compileWasm(source_file), [true, wasm_file]);
-  assert.deepEqual(harness.spawn_calls, [{
-    command: 'wasm-pack',
-    args: ['build', '--release', '--target', 'web', '--out-dir', 'pkg'],
-    options: { cwd: crate }
-  }]);
-}, { tags: ['unit', 'compile'] });
-
-tests.add('compileWasm reports missing C++ output even when emcc exits successfully', function(assert) {
-  const source_file = path.resolve('work', 'native', 'main.cpp');
-  const harness = PRDC_JSLAB_SANDBOX_TESTS_COMPILE_TEST_HELPER.createCompileHarness({
-    env: { checkFile: file_path => file_path === source_file }
-  });
-  assert.deepEqual(harness.compile.compileWasm(source_file), [false, undefined]);
-  assert.deepEqual(harness.errors, ['@compileWasm: LANG_265']);
-  assert.equal(harness.spawn_calls.length, 1);
-}, { tags: ['unit', 'compile'] });
+    cd(original);
+  }
+}, { tags: ['command-window', 'compile-workspace'], workspace_directory: {}, timeout_ms: 120000 });
 
 exports.MODULE_TESTS = tests;

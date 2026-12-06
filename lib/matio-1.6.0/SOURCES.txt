@@ -1,0 +1,10 @@
+matio 1.6.0 by the matio contributors and Christopher C. Hulbert
+Source: https://github.com/tbeu/matio/tree/v1.6.0
+License: BSD-2-Clause (COPYING)
+The bundled snprintf implementation retains its copyright and license notices
+in snprintf/snprintf.c.
+
+This subset contains the C sources, headers, and configuration templates used
+by the JSLAB MAT-file WASM build in js/dev/build-native-wasm.js. That recipe
+generates the WASM configuration and applies the UTF-8 size fix to a temporary
+copy of mat5.c. The vendored source files match the upstream release byte for byte.

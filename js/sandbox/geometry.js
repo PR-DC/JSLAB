@@ -10,6 +10,12 @@ var { PRDC_JSLAB_GEOMETRY_SPACE_SEARCH } = require('./geometry-spacesearch');
 var { PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D } = require('./geometry-boundaryfollow2d');
 var { PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_3D } = require('./geometry-boundaryfollow3d');
 
+const quaternion_operation = {
+  conjugate: 0, norm: 1, normalize: 2, inverse: 3, multiply: 4, point: 5, frame: 6, slerp: 7,
+  fromEuler: 8, toEuler: 9, fromMatrix: 10, toMatrix: 11, fromAxisAngle: 12, fromRotationVector: 13,
+  minus: 14, uminus: 15, rdivide: 16, exp: 17, log: 18, power: 19, rotvec: 20, rotvecd: 21, random: 22
+};
+
 /**
  * Class for JSLAB geometry submodule.
  */
@@ -22,6 +28,366 @@ class PRDC_JSLAB_LIB_GEOMETRY {
   constructor(jsl) {
     var obj = this;
     this.jsl = jsl;
+    this._quaternion_data = new WeakMap();
+  }
+
+  /**
+   * Constructs scalar-first quaternions from components or from a rotation representation.
+   * @param {number|Array} [input=[]] Scalar part, component rows, Euler angles, or rotation data.
+   * @param {number|Array|string} [second] Second component or form euler, eulerd, rotvec, rotvecd, rotmat, or axisangle.
+   * @param {number|Array|string} [third] Third component, Euler sequence, or rotmat convention.
+   * @param {number|Array|string} [fourth] Fourth component or Euler point/frame convention.
+   * @returns {Object} Quaternion with compact, norm, and algebra and rotation methods.
+   */
+  quaternion(input = [], second, third, fourth) {
+    if(second === undefined) return this._makeQuaternion(this._quaternionInput(input, 4));
+    if(second === 'euler' || second === 'eulerd') {
+      this._quaternionConvention(fourth ?? 'frame');
+      const data = this._quaternionInput(input, 3, second === 'eulerd' ? Math.PI / 180 : 1);
+      return this._makeQuaternion(this._applyQuaternion('fromEuler', data, 4, undefined, undefined,
+        this._quaternionSequence(third ?? 'ZYX')));
+    }
+    if(second === 'rotmat') {
+      return this._makeQuaternion(this._quaternionInput(this.rotm2quat(input, third ?? 'frame'), 4));
+    }
+    if(second === 'rotvec' || second === 'rotvecd') {
+      const data = this._quaternionInput(input, 3, second === 'rotvecd' ? Math.PI / 180 : 1);
+      return this._makeQuaternion(this._applyQuaternion('fromRotationVector', data, 4));
+    }
+    if(second === 'axisangle') {
+      return this._makeQuaternion(this._applyQuaternion('fromAxisAngle', this._quaternionInput(input, 4), 4));
+    }
+    const { array, lang } = this.jsl.inter;
+    const parts = [input, second, third, fourth];
+    if(parts.every(Number.isFinite)) return this._makeQuaternion(this._quaternionInput(parts, 4));
+    if(!parts.every(part => array._isNDSequence(part) && part.length === input.length)) {
+      throw new RangeError(lang.string(178));
+    }
+    const rows = Array.from(input, (_, index) => parts.map(part => part[index]));
+    return this._makeQuaternion(this._quaternionInput(rows, 4));
+  }
+
+  /**
+   * Converts intrinsic Euler angles in radians to scalar-first quaternion components.
+   * @param {Array|TypedArray} eul Euler angles or rows of angles in the supplied sequence.
+   * @param {string} [sequence='ZYX'] Three-axis Euler sequence.
+   * @returns {Array} Quaternion component vector or rows.
+   */
+  eul2quat(eul, sequence = 'ZYX') {
+    return this._quaternionResult(this._applyQuaternion('fromEuler', this._quaternionInput(eul, 3), 4,
+      undefined, undefined, this._quaternionSequence(sequence)));
+  }
+
+  /**
+   * Converts quaternions to intrinsic Euler angles in radians.
+   * @param {Object|Array|TypedArray} q Quaternion or scalar-first component rows.
+   * @param {string} [sequence='ZYX'] Three-axis Euler sequence.
+   * @returns {Array} Euler vector or rows. At a singularity the last angle is zero.
+   */
+  quat2eul(q, sequence = 'ZYX') {
+    return this._quaternionResult(this._applyQuaternion('toEuler', this._quaternionComponents(q), 3,
+      undefined, undefined, this._quaternionSequence(sequence)));
+  }
+
+  /**
+   * Converts proper rotation matrices to scalar-first quaternion components.
+   * @param {Array} R A 3 by 3 matrix or a 3 by 3 by N array of rotation pages.
+   * @param {string} [convention='point'] Point or frame rotation matrices.
+   * @returns {Array} Quaternion component vector or rows.
+   */
+  rotm2quat(R, convention = 'point') {
+    const { array, lang } = this.jsl.inter;
+    const shape = array._shapeND(R);
+    const frame = this._quaternionConvention(convention);
+    if(shape.length < 2 || shape.length > 3 || shape[0] !== 3 || shape[1] !== 3) {
+      throw new RangeError(lang.string(178));
+    }
+    const pages = Array.from({ length: shape[2] ?? 1 }, (_, page) => Array.from({ length: 9 }, (_, index) => {
+      const row = Math.floor(index / 3), column = index % 3;
+      const cell = frame ? R[column][row] : R[row][column];
+      return shape.length === 2 ? cell : cell[page];
+    }));
+    const data = this._quaternionInput(pages, 9);
+    data.scalar = shape.length === 2;
+    return this._quaternionResult(this._applyQuaternion('fromMatrix', data, 4));
+  }
+
+  /**
+   * Converts normalized quaternion rotations to matrices.
+   * @param {Object|Array|TypedArray} q Quaternion or scalar-first component rows.
+   * @param {string} [convention='point'] Point or frame rotation matrices.
+   * @returns {Array} A 3 by 3 matrix or a 3 by 3 by N array.
+   */
+  quat2rotm(q, convention = 'point') {
+    const frame = this._quaternionConvention(convention);
+    const { rows, scalar } = this._applyQuaternion('toMatrix', this._quaternionComponents(q), 9);
+    return Array.from({ length: 3 }, (_, row) => Array.from({ length: 3 }, (_, column) => {
+      const index = frame ? column * 3 + row : row * 3 + column;
+      return scalar ? rows[0][index] : rows.map(page => page[index]);
+    }));
+  }
+
+  /**
+   * Splits quaternions into scalar-first component arrays.
+   * @param {Object} q Quaternion or quaternion array.
+   * @returns {Array} Scalar, i, j, and k component arrays in order.
+   */
+  parts(q) {
+    const data = this._quaternionComponents(q);
+    return Array.from({ length: 4 }, (_, index) => this._quaternionValues(data, row => row[index]));
+  }
+
+  /**
+   * Negates each component of a quaternion; supports ordinary numeric inputs.
+   * @param {*} q Quaternion or numeric value.
+   * @returns {*} Negated quaternion or numeric result.
+   */
+  uminus(q) {
+    if(!this._quaternion_data.has(q)) return this.jsl.inter.env.math.unaryMinus(q);
+    return this._quaternionAlgebra('uminus', q);
+  }
+
+  /**
+   * Divides a quaternion by multiplying it on the right by the inverse divisor.
+   * @param {*} q Quaternion or numeric dividend.
+   * @param {*} divisor Quaternion or numeric divisor.
+   * @returns {*} Element-wise quotient.
+   */
+  rdivide(q, divisor) {
+    if(!this._quaternion_data.has(q) && !this._quaternion_data.has(divisor)) {
+      return this.jsl.inter.env.math.dotDivide(q, divisor);
+    }
+    return this._quaternionAlgebra('rdivide', q, divisor);
+  }
+
+  /**
+   * Returns the exponential of a quaternion or a Math.js value.
+   * @param {*} q Quaternion or Math.js input.
+   * @param {...*} args Arguments forwarded for a non-quaternion value.
+   * @returns {*} Exponential of the input.
+   */
+  exp(q, ...args) {
+    if(!this._quaternion_data.has(q)) return this.jsl.inter.env.math.exp(q, ...args);
+    return this._quaternionAlgebra('exp', q);
+  }
+
+  /**
+   * Returns the principal logarithm of a quaternion or a Math.js value.
+   * @param {*} q Quaternion or Math.js input.
+   * @param {...*} args Arguments forwarded for a non-quaternion value.
+   * @returns {*} Logarithm of the input.
+   */
+  log(q, ...args) {
+    if(!this._quaternion_data.has(q)) return this.jsl.inter.env.math.log(q, ...args);
+    return this._quaternionAlgebra('log', q);
+  }
+
+  /**
+   * Raises quaternions or ordinary values to real powers element by element.
+   * @param {*} q Quaternion or numeric base.
+   * @param {number|Array} exponent Real exponents.
+   * @returns {*} Element-wise powers.
+   */
+  power(q, exponent) {
+    if(!this._quaternion_data.has(q)) return this.jsl.inter.env.math.dotPow(q, exponent);
+    const { array } = this.jsl.inter;
+    const data = this._quaternionInput(array._isNDSequence(exponent) ?
+      Array.from(exponent, value => [value]) : [exponent], 1);
+    return this._quaternionAlgebra('power', q, undefined, data);
+  }
+
+  /**
+   * Returns quaternion rotation vectors in radians.
+   * @param {Object} q Quaternion or quaternion array.
+   * @returns {Array} Rotation vector or array of rotation vectors in radians.
+   */
+  rotvec(q) {
+    return this._quaternionResult(this._applyQuaternion('rotvec', this._quaternionComponents(q), 3));
+  }
+
+  /**
+   * Returns quaternion rotation vectors in degrees.
+   * @param {Object} q Quaternion or quaternion array.
+   * @returns {Array} Rotation vector or array of rotation vectors in degrees.
+   */
+  rotvecd(q) {
+    return this._quaternionResult(this._applyQuaternion('rotvecd', this._quaternionComponents(q), 3));
+  }
+
+  /**
+   * Generates uniformly distributed unit quaternions.
+   * @param {...number|Array} dimensions Square size, separate dimensions, or a vector of dimensions.
+   * @returns {Object} Quaternion value or batch.
+   */
+  randrot(...dimensions) {
+    const { array, lang } = this.jsl.inter;
+    const scalar = dimensions.length === 0;
+    const sizes = dimensions.length === 1 ?
+      array._isNDSequence(dimensions[0]) ? Array.from(dimensions[0]) : [dimensions[0], dimensions[0]] : dimensions;
+    if((!scalar && !sizes.length) || sizes.some(size => !Number.isSafeInteger(size))) {
+      throw new RangeError(lang.string(178));
+    }
+    const shape = !scalar ? sizes.map(size => Math.max(0, size)) : undefined;
+    const rows = Array.from({ length: array._countND(shape ?? []) }, () => [Math.random(), Math.random(), Math.random()]);
+    return this._makeQuaternion(this._applyQuaternion('random', { rows, scalar, shape }, 4));
+  }
+
+  /**
+   * Applies quaternion arithmetic and wraps its result in the existing quaternion value.
+   * @param {string} operation Kernel operation name.
+   * @param {Object} q First quaternion operand.
+   * @param {Object|undefined} other Optional second quaternion operand.
+   * @param {Array|undefined} arguments_data Additional scalar data supplied to the kernel.
+   * @returns {Object} Quaternion with the resulting components and shape.
+   */
+  _quaternionAlgebra(operation, q, other, arguments_data) {
+    const operand = value => typeof value === 'number' ? this._quaternionInput([value, 0, 0, 0], 4) :
+      this._quaternionComponents(value);
+    return this._makeQuaternion(this._applyQuaternion(operation, operand(q), 4,
+      other === undefined ? undefined : operand(other), arguments_data));
+  }
+
+  /**
+   * Builds the quaternion value object without exposing mutable component rows.
+   * @param {Object} data Scalar or batched quaternion components.
+   * @returns {Object} Quaternion.
+   */
+  _makeQuaternion(data) {
+    const apply = (operation, width, right, weights) => this._applyQuaternion(operation, data, width, right, weights);
+    const from = (operation, right, weights) => this._makeQuaternion(apply(operation, 4, right, weights));
+    const rotate = (operation, points) => this._quaternionResult(apply(operation, 3, this._quaternionInput(points, 3)));
+    const value = Object.freeze({
+      compact: () => this._quaternionResult({ ...data, rows: data.rows.map(row => row.slice()) }),
+      conj: () => from('conjugate'),
+      norm: () => this._quaternionValues(apply('norm', 1), row => row[0]),
+      normalize: () => from('normalize'),
+      inv: () => from('inverse'),
+      mul: other => from('multiply', this._quaternionComponents(other)),
+      parts: () => this.parts(value),
+      minus: other => this._quaternionAlgebra('minus', value, other),
+      uminus: () => this.uminus(value),
+      rdivide: other => this.rdivide(value, other),
+      exp: () => this.exp(value),
+      log: () => this.log(value),
+      power: exponent => this.power(value, exponent),
+      rotvec: () => this.rotvec(value),
+      rotvecd: () => this.rotvecd(value),
+      rotatepoint: points => rotate('point', points),
+      rotateframe: vectors => rotate('frame', vectors),
+      slerp: (other, t) => {
+        const weights = this._quaternionInput(typeof t === 'number' ? [t] : Array.from(t, weight => [weight]), 1);
+        if(weights.rows.some(([weight]) => weight < 0 || weight > 1)) {
+          throw new RangeError(this.jsl.inter.lang.string(178));
+        }
+        return from('slerp', this._quaternionComponents(other), weights);
+      }
+    });
+    this._quaternion_data.set(value, data);
+    return value;
+  }
+
+  /**
+   * Normalizes the container shape for fixed-width numeric rows.
+   * @param {Array|TypedArray} input Input rows.
+   * @param {number} width Row width.
+   * @param {number} [factor=1] Conversion factor.
+   * @returns {Object} Rows and whether the input was one vector.
+   */
+  _quaternionInput(input, width, factor = 1) {
+    const { array, lang } = this.jsl.inter;
+    const shape = array._shapeND(input);
+    const scalar = shape.length === 1 && shape[0] === width;
+    const values = scalar ? [input] : input;
+    if(!scalar && !(shape.length === 1 && shape[0] === 0) && !(shape.length === 2 && shape[1] === width)) {
+      throw new RangeError(lang.string(178));
+    }
+    const rows = Array.from(values, row => Array.from(row, value => {
+      if(!Number.isFinite(value)) throw new RangeError(lang.string(178));
+      return value * factor;
+    }));
+    return { rows, scalar };
+  }
+
+  /**
+   * Reads a quaternion value or a numeric component array.
+   * @param {*} input Quaternion input.
+   * @returns {Object} Quaternion rows and scalar flag.
+   */
+  _quaternionComponents(input) {
+    return this._quaternion_data.get(input) ?? this._quaternionInput(input, 4);
+  }
+
+  /**
+   * Restores scalar or row-batch result shape.
+   * @param {Object} data Quaternion result.
+   * @returns {Array} One component vector or rows.
+   */
+  _quaternionResult({ rows, scalar }) {
+    return scalar ? rows[0] : rows;
+  }
+
+  /**
+   * Restores quaternion scalar outputs to the shape of a generated batch.
+   * @param {Object} data Quaternion rows, scalar flag, and batch shape.
+   * @param {Function} read Computes one result from a component row.
+   * @returns {*} Scalar or batch of computed values.
+   */
+  _quaternionValues({ rows, scalar, shape }, read) {
+    if(scalar) return read(rows[0]);
+    if(!shape) return rows.map(read);
+    let index = 0;
+    return this.jsl.inter.array._buildND(shape, () => read(rows[index++]));
+  }
+
+  /**
+   * Encodes a valid intrinsic rotation sequence for Eigen.
+   * @param {string} sequence Axis sequence.
+   * @returns {number} Encoded sequence.
+   */
+  _quaternionSequence(sequence) {
+    if(typeof sequence !== 'string' || !/^[XYZ]{3}$/.test(sequence) ||
+        sequence[0] === sequence[1] || sequence[1] === sequence[2]) {
+      throw new RangeError(this.jsl.inter.lang.string(178));
+    }
+    const [first, second, third] = Array.from(sequence, axis => 'XYZ'.indexOf(axis));
+    return 9 * first + 3 * second + third;
+  }
+
+  /**
+   * Identifies whether a rotation matrix is passive.
+   * @param {string} convention Rotation convention.
+   * @returns {boolean} True for a frame rotation.
+   */
+  _quaternionConvention(convention) {
+    if(convention !== 'point' && convention !== 'frame') throw new RangeError(this.jsl.inter.lang.string(178));
+    return convention === 'frame';
+  }
+
+  /**
+   * Broadcasts single rows against compatible batches and invokes shared WASM.
+   * @param {string} operation Quaternion operation name.
+   * @param {Object} left Left operand rows.
+   * @param {number} width Output row width.
+   * @param {Object} [right] Right operand rows.
+   * @param {Object} [weights] Interpolation weights.
+   * @param {number} [sequence=0] Encoded Euler sequence.
+   * @returns {Object} Result rows and scalar flag.
+   */
+  _applyQuaternion(operation, left, width, right, weights, sequence = 0) {
+    const { env, lang } = this.jsl.inter;
+    const operands = [left, right, weights];
+    const batches = operands.filter(value => value && value.rows.length !== 1);
+    const count = batches.length ? batches[0].rows.length : 1;
+    const shape = operands.find(value => value?.shape && (value.rows.length === count))?.shape;
+    if(batches.some(value => value.rows.length !== count || (shape && value.shape &&
+        (shape.length !== value.shape.length || shape.some((size, axis) => size !== value.shape[axis]))))) {
+      throw new RangeError(lang.string(178));
+    }
+    const inputs = operands.map(value => value ? value.rows.flat() : []);
+    const steps = operands.map(value => value && value.rows.length > 1 ? value.rows[0].length : 0);
+    const rows = env.native_module.quaternionOperation(quaternion_operation[operation], ...inputs, count, steps, width,
+      sequence);
+    return { rows, scalar: operands.every(value => !value || value.scalar), shape };
   }
 
   /**

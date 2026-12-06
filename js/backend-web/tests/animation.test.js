@@ -5,6 +5,7 @@
  * info@pr-dc.com
  */
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 var tests = new PRDC_JSLAB_TESTS();
 if(!globalThis.gui_browser) {
   exports.MODULE_TESTS = tests;
@@ -398,6 +399,55 @@ tests.add('Browser worker updates share an acknowledgement and retired handles s
   });
   assert.deepEqual(state, { shared: true, queued: true, settled: false, exported: false, late: false, reopened: false, stillClosed: true });
 }, { tags: ['gui', 'web', 'animation'], timeout_ms: 30000 });
+
+tests.add('A real Web worker closes another figure while a plot update waits for its draw', async function(assert, fixtures) {
+  const { main, scriptPath } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const fid = 8721;
+  const other = 8722;
+  const file = JSON.stringify(scriptPath('gui-worker-draw.json'));
+  try {
+    const [wid, otherWid] = await command.runWorkspaceTest({
+      name: 'open two plots in the live worker workspace and identify their windows',
+      return_value: true,
+      fun: async function(assert, fid, other) {
+        const first = plot({ x: [0, 1], y: [0, 1] }, { fid });
+        const second = plot({ x: [0, 1], y: [3, 4] }, { fid: other });
+        await Promise.all([first.ready, second.ready]);
+        const ids = [getFigure(fid).wid, getFigure(other).wid];
+        assert.ok(ids.every(Number.isInteger) && ids[0] !== ids[1], JSON.stringify(ids));
+        return ids;
+      }
+    }, assert, fid, other);
+    await command.withManagedWindow(wid, '', async surface => {
+      const gate = await fixtures['figure-restyle-gate'](surface);
+      try {
+        await command.captureCommandOutput(async lines => {
+          await command.submitCommand(main, `getPlot(${fid}).update({ y: [1, 2] });
+            const exporting = saveFigure(${fid}, ${file});
+            await close(${other});
+            if(getFigure(${other})) throw Error('The second figure did not close');
+            disp('gui-worker-other-closed');
+            await exporting;
+            if(JSON.parse(readFile(${file}, 'utf8')).data[0].y.join(',') !== '1,2') throw Error('The export omitted the updated data');
+            disp('gui-worker-draw-finished');`);
+          await assert.waitFor(async () => (await gate.status()).drewLate, 'Plotly draws the first update and holds its result');
+          await assert.waitFor(() => lines.includes('gui-worker-other-closed'), 'the other figure closes before the draw returns');
+          assert.equal(lines.includes('gui-worker-draw-finished'), false);
+          await main.waitVisible('[data-window-id=' + JSON.stringify(String(otherWid)) + ']', false);
+          await gate.release();
+          await assert.waitFor(() => lines.includes('gui-worker-draw-finished'), 'the worker gets the released draw acknowledgement');
+        });
+        assert.deepEqual(await surface.evaluate(() => [...plot.plot_cont.data[0].y]), [1, 2]);
+      } finally {
+        await gate.restore();
+      }
+    });
+  } finally {
+    await command.runCommand(main, `if(getFigure(${fid})) await close(${fid});
+      if(getFigure(${other})) await close(${other}); if(existFile(${file})) deleteFile(${file});`, 'gui-worker-figures-cleaned');
+  }
+}, { tags: ['gui', 'web', 'animation'], gui_overrides: ['figure-restyle-gate'], timeout_ms: 45000 });
 
 tests.add('Browser worker close-all acknowledges old figures across UI workspace clear and preserves a new plot', async function(assert) {
   const state = await gui_browser.evaluate(async () => {

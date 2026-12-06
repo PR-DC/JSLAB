@@ -44,7 +44,7 @@ class PRDC_JSLAB_SOURCE_STYLE_TEST_HELPER {
    * @returns {Array<string>} Matching paths.
    */
   static ownedScripts(root, extension = script_extension) {
-    const folders = ['js', 'config', 'examples', 'dev', 'html', 'lib/PRDC_APP_LOGGER', 'lib/PRDC_PANEL', 'lib/PRDC_POPUP',
+    const folders = ['js', 'config', 'examples', 'dev', 'html', 'tester', 'lib/PRDC_APP_LOGGER', 'lib/PRDC_PANEL', 'lib/PRDC_POPUP',
       'lib/PRDC_SVG_VIEWER', 'lib/PRDC_TABS', 'lib/openmodelica-jslab/js', 'lib/openmodelica-jslab/dev'];
     const root_scripts = fs.readdirSync(root, { withFileTypes: true })
       .filter(entry => entry.isFile() && extension.test(entry.name))
@@ -212,6 +212,7 @@ tests.add('every application script has a header and follows declaration and con
   const root = path.resolve(__dirname, '../../..');
   const findings = [];
   const files = PRDC_JSLAB_SOURCE_STYLE_TEST_HELPER.listScripts(path.join(root, 'js'));
+  files.push(...PRDC_JSLAB_SOURCE_STYLE_TEST_HELPER.listScripts(path.join(root, 'tester')));
   for(const folder of ['js', 'dev']) {
     files.push(...PRDC_JSLAB_SOURCE_STYLE_TEST_HELPER.listScripts(path.join(root, 'lib/openmodelica-jslab', folder)));
   }

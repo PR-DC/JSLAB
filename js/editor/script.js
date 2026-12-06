@@ -105,12 +105,13 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
       e.preventDefault();
     });
 
-    this.code_editor.getWrapperElement().addEventListener('contextmenu', function(e) {
+    this.code_editor.on('contextmenu', function(cm, e) {
       e.preventDefault();
       e.stopPropagation();
-      var pos = obj.code_editor.coordsChar({ left: e.clientX, top: e.clientY });
-      if(pos && isFinite(pos.line)) {
-        obj.code_editor.setCursor(pos);
+      var pos = cm.coordsChar({ left: e.clientX, top: e.clientY }, 'window');
+      if(pos && isFinite(pos.line) && !cm.listSelections().some(range =>
+        CodeMirror.cmpPos(range.from(), pos) <= 0 && CodeMirror.cmpPos(pos, range.to()) <= 0)) {
+        cm.setCursor(pos);
       }
       if(obj.win &&
         obj.win.editor &&

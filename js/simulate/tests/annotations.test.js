@@ -5,14 +5,77 @@
  * info@pr-dc.com
  */
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { parseAnnotation, bezierPath } = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
-const { renderAnnotation } = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
-const { annotationTextSize } = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
-const catalog = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary().readMetadata('library-catalog.json');
-const graphics = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary().readMetadata('library-graphics.json');
-const assets = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary().readMetadata('library-assets.json');
-const custom_icons = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary().readMetadata('custom-icons.json');
-var tests = new PRDC_JSLAB_TESTS();
+const tests = new PRDC_JSLAB_TESTS();
+exports.MODULE_TESTS = tests;
+
+if(globalThis.gui_test_app) {
+  const { withSimulateProject } = require('../../../tester/fixtures/simulate');
+
+  tests.add('Simulate renders compiler icon defaults, gradients, hatching and alignment', async function(assert) {
+    const source = `model CompilerIcons
+  Modelica.ComplexBlocks.ComplexMath.Bode bode annotation(Placement(transformation(origin={-60,40},extent={{-20,-10},{20,10}})));
+  Modelica.Mechanics.MultiBody.Parts.BodyShape body annotation(Placement(transformation(origin={60,40},extent={{-20,-20},{20,20}})));
+  Modelica.Blocks.Continuous.Filter filter annotation(Placement(transformation(origin={-60,-40},extent={{-20,-20},{20,20}})));
+  Modelica.Electrical.Analog.Examples.Utilities.Conductor conductor annotation(Placement(transformation(origin={60,-40},extent={{-20,-20},{20,20}})));
+  Modelica.Mechanics.MultiBody.Examples.Loops.Utilities.GasForce2 gasSpring annotation(Placement(transformation(origin={0,45},extent={{-15,-15},{15,15}})));
+  Modelica.Mechanics.Rotational.Examples.Utilities.SpringDamper damper(c=12,d=3) annotation(Placement(transformation(origin={0,0},extent={{-15,-15},{15,15}})));
+  Modelica.Electrical.Analog.Examples.Utilities.RealSwitch relay annotation(Placement(transformation(origin={0,-45},extent={{-15,-15},{15,15}})));
+end CompilerIcons;
+`;
+    await withSimulateProject(assert, 'CompilerIcons', source, open => open(async editor => {
+      const icon = name => '.simulate-component[data-component="' + name + '"] .component-icon';
+      await editor.waitVisible(icon('bode'));
+      await editor.waitFor(selector => Boolean(document.querySelector(selector)),
+        'the body icon defines a radial gradient', 10000, icon('body') + ' radialGradient');
+      await editor.waitVisible(icon('filter') + ' path[d*=" Q"]');
+      await editor.waitVisible(icon('conductor') + ' text');
+      await editor.waitVisible(icon('gasSpring') + ' path[d$=" Z"]');
+      await editor.waitVisible(icon('damper') + ' text[data-text-extent]');
+      await editor.waitVisible(icon('relay') + ' text');
+      const results = await editor.evaluate(selectors => {
+        const groups = selectors.map(selector => [...document.querySelectorAll(selector)]);
+        const [bode, body, filter, conductor, gasSpring, damper, relay] = groups;
+        const has = (groups, selector) => groups.some(group => group.querySelector(selector));
+        const descendants = (groups, selector) => groups.flatMap(group => [...group.querySelectorAll(selector)]);
+        const ids = groups.flat().flatMap(group =>
+          [...group.querySelectorAll('[id]')].map(node => node.id));
+        const dampingLabel = descendants(damper, 'text[data-text-extent]').find(text =>
+          [...text.querySelectorAll('tspan')].map(line => line.textContent).join('\n') === 'c=12\nd=3');
+        const bounds = dampingLabel?.getBBox();
+        const [width, height] = dampingLabel ? JSON.parse(dampingLabel.dataset.textExtent) : [];
+        return {
+          defaultExtent: bode.some(group => {
+            const transforms = group.transform.baseVal;
+            if(transforms.numberOfItems !== 2) return false;
+            const scale = transforms.getItem(0).matrix;
+            const offset = transforms.getItem(1).matrix;
+            return scale.a > 0 && scale.a === -scale.d && offset.e === 0 && offset.f === 0;
+          }),
+          radial: has(body, 'radialGradient stop'),
+          linear: has(body, 'linearGradient stop'),
+          hatch: has(filter, 'pattern'),
+          openCurve: has(filter, 'path[d="M-83.333,34.667 L-29.333,34.667 Q24.667,34.667 33.667,-18.333 L42.667,-71.333"]'),
+          closedCurve: has(gasSpring, 'path[d^="M-31,-13 Q-30,-22 "][d$="-31,-13 Z"]'),
+          left: has(conductor, 'text[text-anchor="start"]'),
+          right: has(conductor, 'text[text-anchor="end"]'),
+          multilineFits: Boolean(bounds && bounds.width <= width + 1 && bounds.height <= height + 1 && bounds.height > 0),
+          fixedSize: descendants(relay, 'text').some(text => text.textContent === 'R' && text.getAttribute('font-size') === '16'),
+          uniquePaintIds: ids.length > 0 && new Set(ids).size === ids.length
+        };
+      }, ['bode', 'body', 'filter', 'conductor', 'gasSpring', 'damper', 'relay'].map(icon));
+      assert.deepEqual(results, { defaultExtent: true, radial: true, linear: true, hatch: true, openCurve: true,
+        closedCurve: true, left: true, right: true, multilineFits: true, fixedSize: true, uniquePaintIds: true });
+    }));
+  }, { tags: ['gui', 'simulate', 'annotations'], timeout_ms: 95000 });
+  return;
+}
+
+const library = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
+const { parseAnnotation } = library;
+const catalog = library.readMetadata('library-catalog.json');
+const graphics = library.readMetadata('library-graphics.json');
+const assets = library.readMetadata('library-assets.json');
+const custom_icons = library.readMetadata('custom-icons.json');
 
 tests.add('Graphical annotations preserve nested constructors, empty fields and quoted text', function(assert) {
   var value = parseAnnotation('{-100,-100,100,100,true,-,-,,{Polygon(true,{0,0},0,{0,0,127},{255,255,255},LinePattern.Solid,FillPattern.Solid,0.25,{{-100,-100},{100,0}},Smooth.None),Text("k=%k")}}');
@@ -24,80 +87,12 @@ tests.add('Graphical annotations preserve nested constructors, empty fields and 
   });
 }, { tags: ['unit', 'simulate', 'annotations'] });
 
-exports.MODULE_TESTS = tests;
-
-tests.add('Automatic icon text sizes fit width and multiple lines while explicit font sizes remain unchanged', function(assert) {
-  assert.equal(annotationTextSize(100, 40, [1000], 0), 10);
-  assert.ok(annotationTextSize(100, 40, [100, 100, 100], 0) < 12);
-  assert.ok(Math.abs(annotationTextSize(0, 40, [1000], 0) - 40 / 1.15) < 1e-12);
-  assert.equal(annotationTextSize(100, 40, [1000], 24), 24);
-}, { tags: ['unit', 'simulate', 'annotations'] });
-
-tests.add('Bezier annotations follow midpoint quadratic splines for open and closed paths', function(assert) {
-  assert.equal(bezierPath([[0, 0], [10, 0], [10, 10], [20, 10]], false),
-    'M0,0 L5,0 Q10,0 10,5 Q10,10 15,10 L20,10');
-  assert.equal(bezierPath([[0, 0], [10, 0], [10, 10], [0, 0]], true),
-    'M5,5 Q0,0 5,0 Q10,0 10,5 Q10,10 5,5 Z');
-}, { tags: ['unit', 'simulate', 'annotations'] });
-
-tests.add('Compiler icons retain omitted-coordinate defaults, gradients, hatching and text alignment', function(assert) {
-  var nodes = [];
-  var doc = { createElementNS: function(_namespace, tag) {
-    var node = { tag: tag, attributes: {}, ownerDocument: doc,
-      setAttribute: function(name, value) {
-        this.attributes[name] = String(value);
-      },
-      appendChild: function() {} };
-    nodes.push(node);
-    return node;
-  } };
-  var root = doc.createElementNS('', 'svg');
-  assert.ok(renderAnnotation(root, graphics['Modelica.ComplexBlocks.ComplexMath.Bode'],
-    { name: 'bode', modifiers: [] }, 200, 100) > 10);
-  assert.ok(nodes.some(function(node) {
-    return node.attributes.transform == 'scale(0.5 -0.5) translate(0 0)';
-  }));
-  renderAnnotation(root, graphics['Modelica.Mechanics.MultiBody.Parts.BodyShape'],
-    { name: 'body', modifiers: [] }, 200, 200);
-  assert.ok(nodes.some(function(node) {
-    return node.tag == 'radialGradient';
-  }));
-  assert.ok(nodes.some(function(node) {
-    return node.tag == 'linearGradient';
-  }));
-  renderAnnotation(root, graphics['Modelica.Blocks.Continuous.Filter'],
-    { name: 'filter', modifiers: [] }, 200, 200);
-  assert.ok(nodes.some(function(node) {
-    return node.tag == 'pattern';
-  }));
-  assert.ok(nodes.some(function(node) {
-    return node.tag == 'path' && / Q/.test(node.attributes.d || '');
-  }));
-  renderAnnotation(root, graphics['Modelica.Electrical.Analog.Examples.Utilities.Conductor'],
-    { name: 'conductor', modifiers: [] }, 200, 200);
-  assert.ok(nodes.some(function(node) {
-    return node.tag == 'text' && node.attributes['text-anchor'] == 'start';
-  }));
-  assert.ok(nodes.some(function(node) {
-    return node.tag == 'text' && node.attributes['text-anchor'] == 'end';
-  }));
-  var ids = nodes.filter(function(node) {
-    return node.attributes.id;
-  }).map(function(node) {
-    return node.attributes.id;
-  });
-  assert.equal(new Set(ids).size, ids.length);
-}, { tags: ['unit', 'simulate', 'annotations'] });
-
 tests.add('Every bundled block and base class has offline compiler graphics and resolved raster assets', function(assert) {
   var classes = Object.values(catalog.classes).filter(function(item) {
     return ['model', 'block'].includes(item.restriction);
   });
   assert.equal(Object.keys(graphics).length, classes.length);
   var kinds = new Set();
-  var doc = { createElementNS: function() {
-    return { ownerDocument: doc, setAttribute: function() {}, appendChild: function() {} };
-  } };
   classes.forEach(function(item) {
     var metadata = graphics[item.type];
     assert.ok(metadata, item.type);
@@ -113,11 +108,6 @@ tests.add('Every bundled block and base class has offline compiler graphics and 
         }
       });
     });
-    var rendered = renderAnnotation(doc.createElementNS(), Object.assign({}, metadata, { assets: assets }),
-      { name: 'coverage', modifiers: [] }, 20, 20);
-    if(!item.partial) {
-      assert.ok(rendered > 0, 'No rendered icon content: ' + item.type);
-    }
   });
   assert.deepEqual(Array.from(kinds).sort(), ['Bitmap', 'Ellipse', 'Line', 'Polygon', 'Rectangle', 'Text']);
 }, { tags: ['unit', 'simulate', 'annotations', 'coverage'] });

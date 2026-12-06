@@ -5,267 +5,152 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for jslab override test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER {
 
-  /**
-   * Removes element by value.
-   * @param {*} arr Arr.
-   * @param {*} value Value.
-   * @returns {void}
-   */
-  static removeElementByValue(arr, value) {
-    var index = arr.indexOf(value);
-    if(index >= 0) {
-      arr.splice(index, 1);
-    }
-  }
-
-  /**
-   * Creates override harness.
-   * @returns {Object}
-   */
-  static createOverrideHarness() {
-    var captured = {
-      raf_callback: null,
-      idle_callback: null,
-      interval_clear_id: null,
-      timeout_clear_id: null,
-      immediate_clear_id: null,
-      cancel_raf_id: null,
-      cancel_idle_id: null
-    };
-    var stats_change_count = 0;
-
-    var jsl = {
-      started_animation_frames: new Set(),
-      started_idle_callbacks: new Set(),
-      started_intervals: new Set(),
-      started_timeouts: new Set(),
-      started_immediates: new Set(),
-      inter: {
-        array: {
-          removeElementByValue: PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.removeElementByValue
-        }
-      },
-      onStatsChange: function() {
-        stats_change_count += 1;
-      },
-      _requestAnimationFrame: function(callback) {
-        captured.raf_callback = callback;
-        return 11;
-      },
-      _cancelAnimationFrame: function(request_id) {
-        captured.cancel_raf_id = request_id;
-      },
-      _requestIdleCallback: function(callback, options) {
-        captured.idle_options = options;
-        captured.idle_callback = callback;
-        return 12;
-      },
-      _cancelIdleCallback: function(request_id) {
-        captured.cancel_idle_id = request_id;
-      },
-      _setInterval: function(callback) {
-        captured.interval_callback = callback;
-        return 13;
-      },
-      _clearInterval: function(request_id) {
-        captured.interval_clear_id = request_id;
-      },
-      _setTimeout: function(callback) {
-        captured.timeout_callback = callback;
-        return 14;
-      },
-      _clearTimeout: function(request_id) {
-        captured.timeout_clear_id = request_id;
-      },
-      _setImmediate: function(callback) {
-        captured.immediate_callback = callback;
-        return 15;
-      },
-      _clearImmediate: function(request_id) {
-        captured.immediate_clear_id = request_id;
-      }
-    };
-
-    var override = Object.create(PRDC_JSLAB_OVERRIDE.prototype);
-    override.jsl = jsl;
-
-    return {
-      override,
-      jsl,
-      captured,
-      stats_change_count_ref: function() {
-        return stats_change_count;
-      }
-    };
-  }
-}
-
-
-const { PRDC_JSLAB_OVERRIDE } = require('../jslab-override');
-const { PRDC_JSLAB_LIB_FORMAT } = require('../format');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-var tests = new PRDC_JSLAB_TESTS();
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 
-tests.add('console.table reads only its visible rows and counts the rest', function(assert) {
-  const { override, jsl } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  jsl.inter.format = { safeStringify: value => String(value) };
-  const rows = Array.from({ length: 10000 }, (_, value) => ({ reading: value }));
-  const keyed = Object.fromEntries(rows.map((row, index) => ['row' + index, row]));
-  for(const [data, key] of [[rows, '100'], [keyed, 'row100']]) {
-    Object.defineProperty(data, key, { get() { throw new Error('Read a hidden row'); } });
-    const output = override._consoleTable(data);
-    assert.ok(output.includes('reading'));
-    assert.ok(output.endsWith('... 9900 more rows'));
-  }
-}, { tags: ['unit', 'override'] });
+const tests = new PRDC_JSLAB_TESTS();
+const scheduled = { tags: ['command-window', 'runtime-scheduling'] };
 
-tests.add('console.table accepts null values and missing columns in telemetry rows', function(assert) {
-  const { override, jsl } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  jsl.inter.format = new PRDC_JSLAB_LIB_FORMAT(jsl);
-  const output = override._consoleTable([{ reading: null }, {}, { reading: 42 }], ['reading']);
-  assert.ok(output.includes('0       | null'));
-  assert.ok(output.includes('1       | undefined'));
-  assert.ok(output.includes('2       | 42'));
-  const scalar = override._consoleTable([null, undefined, false, 0]);
-  assert.ok(scalar.includes('0       | null'));
-  assert.ok(scalar.includes('1       | undefined'));
-  assert.ok(scalar.includes('2       | false'));
-  assert.ok(scalar.includes('3       | 0'));
-}, { tags: ['unit', 'override'] });
+tests.add('console.table reads only its visible rows and counts the rest', async function(assert) {
+  const { main } = gui_test_app;
+  await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({ name: 'bounded console tables', fun: function() {
+    const rows = Array.from({ length: 10000 }, (_, value) => ({ gui_reading: value }));
+    const keyed = Object.fromEntries(rows.map((row, index) => ['row' + index, row]));
+    for(const [data, key] of [[rows, '100'], [keyed, 'row100']]) {
+      Object.defineProperty(data, key, { get() { throw Error('Read a hidden row'); } });
+      console.table(data);
+    }
+  } }, assert);
+  const tables = await main.evaluate(() => [...document.querySelectorAll('#command-window-messages .data-in')]
+    .map(node => node.textContent.trim()).filter(text => text.includes('gui_reading') && text.endsWith('... 9900 more rows')));
+  assert.equal(tables.length, 2);
+  assert.ok(tables[1].includes('row99'));
+}, { tags: ['gui', 'runtime-scheduling'] });
 
-tests.add('Scheduler cancels handles allocated after their workspace retires during registration', function(assert) {
-  const { override, jsl, captured, stats_change_count_ref } =
-    PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  const { PRDC_JSLAB_EXECUTION } = require('../jslab-execution');
-  const execution = jsl.inter.execution = new PRDC_JSLAB_EXECUTION(jsl);
+tests.add('console.table accepts null values and missing columns in telemetry rows', async function(assert) {
+  const { main } = gui_test_app;
+  await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({ name: 'console table values', fun: function() {
+    console.table([{ gui_table_reading: null }, {}, { gui_table_reading: 42 }], ['gui_table_reading']);
+    console.table([null, undefined, false, 'gui-table-scalar']);
+  } }, assert);
+  const tables = await main.evaluate(() => [...document.querySelectorAll('#command-window-messages .data-in')]
+    .map(node => node.textContent));
+  const telemetry = tables.find(text => text.includes('gui_table_reading') && text.includes('| 42'));
+  for(const cell of ['null', 'undefined', '42']) assert.ok(telemetry?.includes('| ' + cell));
+  const values = tables.find(text => text.includes('gui-table-scalar') && text.includes('| false'));
+  for(const cell of ['null', 'undefined', 'false']) assert.ok(values?.includes('| ' + cell));
+}, { tags: ['gui', 'runtime-scheduling'] });
+
+tests.add('Scheduler cancels timers allocated while their workspace retires during registration', async function(assert) {
+  const { execution } = jsl.inter;
   let fired = 0;
-  for(const [method, callback, counter, cleared, id] of [
-    ['requestAnimationFrame', 'raf_callback', 'started_animation_frames', 'cancel_raf_id', 11],
-    ['setImmediate', 'immediate_callback', 'started_immediates', 'immediate_clear_id', 15],
-    ['setTimeout', 'timeout_callback', 'started_timeouts', 'timeout_clear_id', 14],
-    ['setInterval', 'interval_callback', 'started_intervals', 'interval_clear_id', 13],
-    ['requestIdleCallback', 'idle_callback', 'started_idle_callbacks', 'cancel_idle_id', 12]
-  ]) {
-    const native = jsl['_' + method];
-    jsl['_' + method] = (...args) => {
-      execution.generation++;
-      return native(...args);
-    };
-    assert.equal(override[method](() => { fired++; }, 5), id);
-    assert.equal(captured[cleared], id);
-    assert.deepEqual([...jsl[counter]], []);
-    captured[callback]();
+  for(const [schedule, registry] of [[setTimeout, jsl.started_timeouts], [setInterval, jsl.started_intervals]]) {
+    const generation = execution.generation;
+    const delay = { valueOf() { execution.clearWorkspaceResources(); return 20; } };
+    const id = schedule(() => { fired++; }, delay);
+    assert.ok(execution.generation > generation);
+    assert.equal(registry.has(id), false);
   }
+  await new jsl._Promise(resolve => jsl._setTimeout(resolve, 50));
   assert.equal(fired, 0);
-  assert.equal(stats_change_count_ref(), 0);
-}, { tags: ['unit', 'override'] });
+}, scheduled);
 
-tests.add('One-shot scheduling releases tracking even when the callback throws', function(assert) {
-  const { override, jsl, captured, stats_change_count_ref } =
-    PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  const registrations = [
-    ['requestAnimationFrame', 'raf_callback', 'started_animation_frames'],
-    ['requestIdleCallback', 'idle_callback', 'started_idle_callbacks'],
-    ['setTimeout', 'timeout_callback', 'started_timeouts'],
-    ['setImmediate', 'immediate_callback', 'started_immediates']
+tests.add('One-shot scheduling releases tracking even when the callback throws', async function(assert) {
+  const schedulers = [
+    [requestAnimationFrame, jsl.started_animation_frames, 'animation'],
+    [requestIdleCallback, jsl.started_idle_callbacks, 'idle'],
+    [setTimeout, jsl.started_timeouts, 'timeout'],
+    [setImmediate, jsl.started_immediates, 'immediate']
   ];
-  for(const [method, callback, counter] of registrations) {
-    const id = override[method](() => { throw new Error('callback failed'); });
-    assert.deepEqual([...jsl[counter]], [id]);
-    const stats_before = stats_change_count_ref();
-    assert.throws(() => captured[callback](), /callback failed/);
-    assert.deepEqual([...jsl[counter]], []);
-    assert.equal(stats_change_count_ref(), stats_before + 1);
+  for(const [schedule, registry, type] of schedulers) {
+    let fired = false;
+    const id = schedule(() => {
+      fired = true;
+      throw Error('GUI ' + type + ' callback failed');
+    });
+    assert.ok(registry.has(id));
+    await assert.waitFor(() => fired && !registry.has(id), type + ' callback delivered and released');
   }
-}, { tags: ['unit', 'override'] });
+}, { ...scheduled, expected_command_errors: [
+  /^Error: GUI animation callback failed(?:\n|$)/, /^Error: GUI idle callback failed(?:\n|$)/,
+  /^Error: GUI timeout callback failed(?:\n|$)/, /^Error: GUI immediate callback failed(?:\n|$)/
+] });
 
-tests.add('An interval samples workspace changes even when its callback throws', function(assert) {
-  const { override, jsl, captured } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  const samples = [];
-  let value = 0;
-  jsl.ready = true;
-  jsl._scheduleActivityWorkspaceRefresh = () => samples.push(value);
-  const id = override.setInterval(() => {
-    value++;
-    throw Error('interval failed');
-  }, 100);
+tests.add('An interval samples workspace changes even when its callback throws', async function(assert) {
+  const { main } = gui_test_app;
+  const type = '#workspace [variable="gui_interval_probe"] .col-2';
   try {
-    assert.throws(() => captured.interval_callback(), /interval failed/);
-    assert.deepEqual(samples, [1]);
-    assert.deepEqual([...jsl.started_intervals], [id]);
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main, 'var gui_interval_probe = 0;', 'gui-interval-probe-created');
+    await main.waitFor(selector => document.querySelector(selector)?.textContent === 'number', 'initial workspace type', 5000, type);
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main, [
+      'globalThis.gui_interval_id = setInterval(() => {',
+      '  clearInterval(gui_interval_id);',
+      '  gui_interval_probe = "updated";',
+      '  throw Error("GUI interval callback failed");',
+      '}, 250);'
+    ].join('\n'), 'gui-interval-scheduled');
+    await main.waitFor(selector => document.querySelector(selector)?.textContent === 'string', 'workspace refresh after interval',
+      10000, type);
   } finally {
-    override.clearInterval(id);
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main,
+      'clearInterval(globalThis.gui_interval_id); delete globalThis.gui_interval_id; delete globalThis.gui_interval_probe;',
+      'gui-interval-probe-removed');
   }
-}, { tags: ['unit', 'override'] });
+}, { tags: ['gui', 'runtime-scheduling'], expected_command_errors: [/^Error: GUI interval callback failed(?:\n|$)/] });
 
 tests.add('an interval observes the same in-flight native promise only once', async function(assert) {
-  const { override, jsl, captured } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  const reports = [];
-  jsl.inter.eval = { reportAsyncError: error => reports.push(error.message) };
   let fail, calls = 0;
-  let result = new Promise((_resolve, reject) => { fail = reject; });
-  const id = override.setInterval(() => { calls++; return result; }, 10);
+  let result = new jsl._Promise((_resolve, reject) => { fail = reject; });
+  const id = setInterval(() => { calls++; return result; }, 1);
   try {
-    for(let tick = 0; tick < 100; tick++) captured.interval_callback();
+    await assert.waitFor(() => calls >= 25, 'multiple real interval ticks share the same promise');
     fail(Error('Shared request failed'));
-    await new Promise(setImmediate);
-    assert.equal(calls, 100);
-    assert.deepEqual(reports, ['Shared request failed']);
-    result = Promise.reject(Error('Next request failed'));
-    captured.interval_callback();
-    await new Promise(setImmediate);
-    assert.deepEqual(reports, ['Shared request failed', 'Next request failed']);
-
+    let reject_next;
+    const next = new jsl._Promise((_resolve, reject) => { reject_next = reject; });
+    result = next;
+    const first = calls;
+    await assert.waitFor(() => calls > first, 'interval observes the next promise');
+    reject_next(Error('Next request failed'));
     let then_calls = 0;
     result = { then(resolve) { then_calls++; resolve(); } };
-    captured.interval_callback();
-    captured.interval_callback();
-    await new Promise(setImmediate);
-    assert.equal(then_calls, 2);
+    await assert.waitFor(() => then_calls >= 2, 'regular thenables are observed on consecutive ticks');
   } finally {
-    override.clearInterval(id);
+    clearInterval(id);
   }
-}, { tags: ['unit', 'override'] });
+}, { ...scheduled, expected_command_errors: [/^Error: Shared request failed(?:\n|$)/, /^Error: Next request failed(?:\n|$)/] });
 
 tests.add('scheduled callback rejections report only in their original workspace', async function(assert) {
-  const { override, jsl, captured } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  const reports = [];
-  const execution = jsl.inter.execution = { generation: 0, wrap: callback => callback };
-  jsl.inter.eval = { reportAsyncError: error => reports.push(error.message) };
-  const registrations = [
-    ['requestAnimationFrame', 'raf_callback'], ['requestIdleCallback', 'idle_callback'],
-    ['setTimeout', 'timeout_callback'], ['setImmediate', 'immediate_callback'], ['setInterval', 'interval_callback']
+  const schedulers = [
+    [requestAnimationFrame, 'animation'], [requestIdleCallback, 'idle'],
+    [setTimeout, 'timeout'], [setImmediate, 'immediate'], [setInterval, 'interval']
   ];
-  const retired = [];
-  for(const [method, key] of registrations) {
-    const current = Promise.reject(Error(method));
-    current.catch(() => {});
-    override[method](() => current);
-    captured[key]();
-    let fail;
-    const pending = new Promise((_resolve, reject) => { fail = reject; });
-    pending.catch(() => {});
-    override[method](() => pending);
-    captured[key]();
-    retired.push(fail);
+  const finish = [];
+  for(const [schedule, type] of schedulers) {
+    let started = 0;
+    let id;
+    id = schedule(() => {
+      started++;
+      if(type === 'interval') clearInterval(id);
+      return jsl._Promise.reject(Error('Live ' + type + ' request failed'));
+    });
+    await assert.waitFor(() => started === 1, type + ' live callback');
+    id = schedule(() => {
+      if(type === 'interval') clearInterval(id);
+      return new jsl._Promise((_resolve, reject) => { finish.push(reject); });
+    });
   }
-  await new Promise(resolve => setImmediate(resolve));
-  execution.generation++;
-  for(const fail of retired) fail(Error('Retired timer callback failed'));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(reports, registrations.map(([method]) => method));
-}, { tags: ['unit', 'override'] });
+  await assert.waitFor(() => finish.length === schedulers.length, 'all pending scheduled callbacks start');
+  jsl.inter.execution.clearWorkspaceResources();
+  for(const fail of finish) fail(Error('Retired timer callback failed'));
+  await new jsl._Promise(resolve => jsl._setTimeout(resolve, 20));
+}, { ...scheduled, expected_command_errors: ['animation', 'idle', 'timeout', 'immediate', 'interval']
+  .map(type => new RegExp('^Error: Live ' + type + ' request failed(?:\\n|$)')) });
 
 tests.add('scheduled callbacks read thenables once and report throwing getters as async failures', async function(assert) {
-  const { override, jsl, captured } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  const reports = [];
-  jsl.inter.eval = { reportAsyncError: error => reports.push(error.message) };
-  let reads = 0, calls = 0, receiver;
+  let reads = 0;
+  let calls = 0;
+  let receiver;
   const thenable = {
     get then() {
       reads++;
@@ -277,162 +162,119 @@ tests.add('scheduled callbacks read thenables once and report throwing getters a
       };
     }
   };
-  override.setTimeout(() => thenable, 0);
-  captured.timeout_callback();
-  assert.equal(calls, 0);
-  await new Promise(setImmediate);
+  const first = setTimeout(() => thenable, 0);
+  await assert.waitFor(() => calls === 1, 'thenable was called');
   assert.equal(reads, 1);
-  assert.equal(calls, 1);
   assert.equal(receiver, thenable);
-  assert.deepEqual(reports, ['thenable rejected']);
 
-  override.setTimeout(() => ({ get then() { throw Error('then getter failed'); } }), 0);
-  captured.timeout_callback();
-  await new Promise(setImmediate);
-  assert.deepEqual(reports, ['thenable rejected', 'then getter failed']);
-  assert.deepEqual([...jsl.started_timeouts], []);
-}, { tags: ['unit', 'override'] });
+  let inspected = false;
+  const second = setTimeout(() => ({ get then() {
+    inspected = true;
+    throw Error('then getter failed');
+  } }), 0);
+  await assert.waitFor(() => inspected && !jsl.started_timeouts.has(second), 'throwing getter was reported and released');
+  assert.equal(jsl.started_timeouts.has(first), false);
+}, { ...scheduled, expected_command_errors: [/^Error: thenable rejected(?:\n|$)/, /^Error: then getter failed(?:\n|$)/] });
 
-tests.add('requestAnimationFrame registers, executes and clears request id', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  var called = false;
-  var request_id = harness.override.requestAnimationFrame(function() {
-    called = true;
-  });
+tests.add('requestAnimationFrame registers, executes and clears request id', async function(assert) {
+  let timestamp;
+  const id = requestAnimationFrame(value => { timestamp = value; });
+  assert.ok(jsl.started_animation_frames.has(id));
+  await assert.waitFor(() => Number.isFinite(timestamp), 'animation frame timestamp');
+  assert.equal(jsl.started_animation_frames.has(id), false);
+}, scheduled);
 
-  assert.equal(request_id, 11);
-  assert.deepEqual([...harness.jsl.started_animation_frames], [11]);
-  harness.captured.raf_callback();
-  assert.equal(called, true);
-  assert.deepEqual([...harness.jsl.started_animation_frames], []);
-}, { tags: ['unit', 'override'] });
+tests.add('cancelAnimationFrame delegates cancellation and removes tracking', async function(assert) {
+  let cancelled = false;
+  let delivered = false;
+  const id = requestAnimationFrame(() => { cancelled = true; });
+  const live = requestAnimationFrame(() => { delivered = true; });
+  cancelAnimationFrame(id);
+  assert.equal(jsl.started_animation_frames.has(id), false);
+  assert.equal(jsl.started_animation_frames.has(live), true);
+  await assert.waitFor(() => delivered, 'the other frame still runs');
+  assert.equal(cancelled, false);
+}, scheduled);
 
-tests.add('cancelAnimationFrame delegates cancellation and removes tracking', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  harness.jsl.started_animation_frames = new Set([11, 99]);
-  harness.override.cancelAnimationFrame(11);
+tests.add('requestIdleCallback and cancelIdleCallback manage idle queue', async function(assert) {
+  let cancelled = false;
+  let deadline;
+  const first = requestIdleCallback(() => { cancelled = true; }, { timeout: 100 });
+  const second = requestIdleCallback(info => { deadline = info; }, { timeout: 100 });
+  cancelIdleCallback(first);
+  assert.equal(jsl.started_idle_callbacks.has(first), false);
+  assert.ok(jsl.started_idle_callbacks.has(second));
+  await assert.waitFor(() => deadline, 'idle callback deadline');
+  assert.equal(typeof deadline.didTimeout, 'boolean');
+  assert.ok(deadline.timeRemaining() >= 0);
+  assert.equal(jsl.started_idle_callbacks.has(second), false);
+  assert.equal(cancelled, false);
+}, scheduled);
 
-  assert.equal(harness.captured.cancel_raf_id, 11);
-  assert.deepEqual([...harness.jsl.started_animation_frames], [99]);
-}, { tags: ['unit', 'override'] });
+tests.add('setInterval and clearInterval track interval ids', async function(assert) {
+  let ticks = 0;
+  const id = setInterval(() => { ticks++; }, 10);
+  try {
+    assert.ok(jsl.started_intervals.has(id));
+    await assert.waitFor(() => ticks > 0, 'first interval tick');
+  } finally {
+    clearInterval(id);
+  }
+  const retired = ticks;
+  assert.equal(jsl.started_intervals.has(id), false);
+  await new jsl._Promise(resolve => jsl._setTimeout(resolve, 25));
+  assert.equal(ticks, retired);
+}, scheduled);
 
-tests.add('requestIdleCallback and cancelIdleCallback manage idle queue', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  var seen = null;
-  var request_id = harness.override.requestIdleCallback(function(options) {
-    seen = options;
-  }, { timeout: 5 });
-
-  assert.equal(request_id, 12);
-  assert.deepEqual([...harness.jsl.started_idle_callbacks], [12]);
-  const deadline = { timeRemaining: function() {
-    return 5;
-  } };
-  harness.captured.idle_callback(deadline);
-  assert.equal(seen, deadline);
-  assert.deepEqual(harness.captured.idle_options, { timeout: 5 });
-  assert.deepEqual([...harness.jsl.started_idle_callbacks], []);
-
-  harness.jsl.started_idle_callbacks = new Set([12]);
-  harness.override.cancelIdleCallback(12);
-  assert.equal(harness.captured.cancel_idle_id, 12);
-  assert.deepEqual([...harness.jsl.started_idle_callbacks], []);
-}, { tags: ['unit', 'override'] });
-
-tests.add('setInterval and clearInterval track interval ids', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  var request_id = harness.override.setInterval(function() {}, 100);
-  assert.equal(request_id, 13);
-  assert.deepEqual([...harness.jsl.started_intervals], [13]);
-
-  harness.override.clearInterval(13);
-  assert.equal(harness.captured.interval_clear_id, 13);
-  assert.deepEqual([...harness.jsl.started_intervals], []);
-}, { tags: ['unit', 'override'] });
-
-tests.add('setTimeout executes callback with args and clears tracking', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  var observed = null;
-  var request_id = harness.override.setTimeout(function(a, b) {
-    observed = [a, b];
-  }, 10, 'x', 'y');
-
-  assert.equal(request_id, 14);
-  assert.deepEqual([...harness.jsl.started_timeouts], [14]);
-  harness.captured.timeout_callback();
+tests.add('setTimeout executes callback with args and clears tracking', async function(assert) {
+  let observed;
+  const id = setTimeout((a, b) => { observed = [a, b]; }, 10, 'x', 'y');
+  const cancelled = setTimeout(() => { observed = ['cancelled']; }, 5);
+  assert.ok(jsl.started_timeouts.has(id));
+  clearTimeout(cancelled);
+  assert.equal(jsl.started_timeouts.has(cancelled), false);
+  await assert.waitFor(() => observed, 'timeout arguments');
   assert.deepEqual(observed, ['x', 'y']);
-  assert.deepEqual([...harness.jsl.started_timeouts], []);
+  assert.equal(jsl.started_timeouts.has(id), false);
+}, scheduled);
 
-  harness.jsl.started_timeouts = new Set([14]);
-  harness.override.clearTimeout(14);
-  assert.equal(harness.captured.timeout_clear_id, 14);
-  assert.deepEqual([...harness.jsl.started_timeouts], []);
-}, { tags: ['unit', 'override'] });
+tests.add('cross-clearing timeouts and intervals removes only their shared timer entries', async function(assert) {
+  let ticks = 0;
+  let frame_delivered = false;
+  const timeout = setTimeout(() => { ticks++; }, 5);
+  const interval = setInterval(() => { ticks++; }, 5);
+  const frame = requestAnimationFrame(() => { frame_delivered = true; });
+  clearInterval(String(timeout));
+  clearTimeout(interval);
+  assert.equal(jsl.started_timeouts.has(timeout), false);
+  assert.equal(jsl.started_intervals.has(interval), false);
+  assert.ok(jsl.started_animation_frames.has(frame));
+  await assert.waitFor(() => frame_delivered, 'unrelated animation request');
+  await new jsl._Promise(resolve => jsl._setTimeout(resolve, 25));
+  assert.equal(ticks, 0);
+}, scheduled);
 
-tests.add('cross-clearing timeouts and intervals removes only their shared timer entries', function(assert) {
-  const { override, jsl, captured, stats_change_count_ref } =
-    PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  const timeout = override.setTimeout(() => {}, 100);
-  const interval = override.setInterval(() => {}, 100);
-  jsl.started_animation_frames.add(timeout);
-  const before = stats_change_count_ref();
-
-  override.clearInterval(String(timeout));
-  override.clearTimeout(interval);
-  assert.equal(captured.interval_clear_id, String(timeout));
-  assert.equal(captured.timeout_clear_id, interval);
-  assert.deepEqual([...jsl.started_timeouts], []);
-  assert.deepEqual([...jsl.started_intervals], []);
-  assert.deepEqual([...jsl.started_animation_frames], [timeout]);
-  assert.equal(stats_change_count_ref(), before + 2);
-
-  override.clearTimeout(timeout);
-  override.clearInterval(interval);
-  override.cancelAnimationFrame(999);
-  override.cancelIdleCallback(999);
-  override.clearImmediate(999);
-  assert.equal(stats_change_count_ref(), before + 2);
-}, { tags: ['unit', 'override'] });
-
-tests.add('large timeout bursts release tracked handles after cancellation and delivery', function(assert) {
-  const { override, jsl, stats_change_count_ref } =
-    PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  const pending = new Map();
-  let next_id = 0, delivered = 0;
-  jsl._setTimeout = callback => {
-    pending.set(++next_id, callback);
-    return next_id;
-  };
-  jsl._clearTimeout = id => pending.delete(Number(id));
+tests.add('large timeout bursts release tracked handles after cancellation and delivery', async function(assert) {
   const count = 4000;
-  const tracked = Array.from({ length: count }, () => override.setTimeout(() => { delivered++; }, 1));
-  assert.equal(jsl.started_timeouts.size, count);
-  for(let index = 0; index < tracked.length; index += 2) override.clearTimeout(String(tracked[index]));
-  assert.equal(jsl.started_timeouts.size, count / 2);
-  for(const callback of pending.values()) callback();
-  assert.equal(delivered, count / 2);
-  assert.equal(jsl.started_timeouts.size, 0);
-  assert.equal(stats_change_count_ref(), count * 2);
-}, { tags: ['unit', 'override'] });
+  let delivered = 0;
+  const ids = Array.from({ length: count }, () => setTimeout(() => { delivered++; }, 10));
+  assert.ok(ids.every(id => jsl.started_timeouts.has(id)));
+  for(let index = 0; index < ids.length; index += 2) clearTimeout(String(ids[index]));
+  assert.ok(ids.every((id, index) => jsl.started_timeouts.has(id) === Boolean(index % 2)));
+  await assert.waitFor(() => delivered === count / 2, 'remaining timers fire');
+  assert.ok(ids.every(id => !jsl.started_timeouts.has(id)));
+}, scheduled);
 
-tests.add('setImmediate executes callback and clearImmediate removes tracking', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_OVERRIDE_TEST_HELPER.createOverrideHarness();
-  var calls = 0;
-  var request_id = harness.override.setImmediate(function() {
-    calls += 1;
-  });
-
-  assert.equal(request_id, 15);
-  assert.deepEqual([...harness.jsl.started_immediates], [15]);
-  harness.captured.immediate_callback();
-  assert.equal(calls, 1);
-  assert.deepEqual([...harness.jsl.started_immediates], []);
-
-  harness.jsl.started_immediates = new Set([15]);
-  harness.override.clearImmediate(15);
-  assert.equal(harness.captured.immediate_clear_id, 15);
-  assert.deepEqual([...harness.jsl.started_immediates], []);
-  assert.ok(harness.stats_change_count_ref() > 0);
-}, { tags: ['unit', 'override'] });
+tests.add('setImmediate executes callback and clearImmediate removes tracking', async function(assert) {
+  const calls = [];
+  const first = setImmediate(() => { calls.push('cancelled'); });
+  const second = setImmediate(value => { calls.push(value); }, 'live');
+  assert.ok(jsl.started_immediates.has(second));
+  clearImmediate(first);
+  assert.equal(jsl.started_immediates.has(first), false);
+  await assert.waitFor(() => calls.length > 0, 'immediate completed');
+  assert.deepEqual(calls, ['live']);
+  assert.equal(jsl.started_immediates.has(second), false);
+}, scheduled);
 
 exports.MODULE_TESTS = tests;

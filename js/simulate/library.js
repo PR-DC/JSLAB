@@ -272,6 +272,9 @@ class PRDC_JSLAB_SIMULATE_LIBRARY {
     var pending = obj.compiler.componentGraphics(type).then(function(metadata) {
       if(obj.component_graphics_pending.get(type) === pending) {
         obj.component_graphics.set(type, metadata);
+        if(obj.model?.components.some(component => component.type === type)) {
+          obj.renderDiagram();
+        }
       }
       return metadata;
     }).finally(function() {

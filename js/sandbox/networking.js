@@ -21,6 +21,10 @@ class PRDC_JSLAB_LIB_NETWORKING {
   constructor(jsl) {
     var obj = this;
     this.jsl = jsl;
+    this._mavlink_dialects = new WeakMap();
+    this._mavlink_logs = new WeakMap();
+    this._mavlink_clients = new WeakMap();
+    this._mavlink_subscribers = new WeakMap();
 
     /**
      * XMODEM CRC table
@@ -68,6 +72,647 @@ class PRDC_JSLAB_LIB_NETWORKING {
    */
   isOnline() {
     return this.jsl.inter.env.online;
+  }
+
+  /**
+   * Opens a bundled MAVLink message dialect.
+   * @param {string} [name='common.xml'] Name of the minimal, common, or ardupilotmega dialect.
+   * @param {number} [version=2] MAVLink protocol version.
+   * @returns {Object} Dialect handle.
+   */
+  mavlinkdialect(name = 'common.xml', version = 2) {
+    const codec = this.jsl.inter.env._mavlinkCodec?.();
+    if(!codec) throw new Error(/* lang-fixed */ 'MAVLink requires the desktop workspace.');
+    const key = typeof name === 'string' && name.toLowerCase().replace(/\.xml$/, '');
+    if(!['minimal', 'common', 'ardupilotmega'].includes(key)) {
+      throw new RangeError(/* lang-fixed */ 'Use the bundled minimal, common, or ardupilotmega MAVLink dialect.');
+    }
+    if(![1, 2].includes(version)) throw new RangeError(/* lang-fixed */ 'MAVLink version must be 1 or 2.');
+    const definitions = { ...codec.minimal.REGISTRY };
+    if(key !== 'minimal') Object.assign(definitions, codec.common.REGISTRY);
+    if(key === 'ardupilotmega') {
+      Object.assign(definitions, codec.uavionix.REGISTRY, codec.icarous.REGISTRY, codec.ardupilotmega.REGISTRY);
+    }
+    const names = new Map(Object.values(definitions).map(definition => [definition.MSG_NAME, definition]));
+    const handle = Object.freeze({
+      DialectXML: key + '.xml', Version: version,
+      createmsg: id => this.createmsg(handle, id),
+      msginfo: id => this.msginfo(handle, id)
+    });
+    this._mavlink_dialects.set(handle, { codec, definitions, names });
+    return handle;
+  }
+
+  /**
+   * Creates a blank message from its dialect.
+   * @param {Object} dialect MAVLink dialect handle.
+   * @param {number|string} id Message ID or name.
+   * @returns {Object} Message ID and editable default payload.
+   */
+  createmsg(dialect, id) {
+    const definition = this._mavlinkDefinition(dialect, id);
+    return { MsgID: definition.MSG_ID, Payload: this._mavlinkPayload(definition, new definition()) };
+  }
+
+  /**
+   * Returns the field definitions for a MAVLink message.
+   * @param {Object} dialect MAVLink dialect handle.
+   * @param {number|string} id Message ID or name.
+   * @returns {Object} Message metadata and its wire fields.
+   */
+  msginfo(dialect, id) {
+    const definition = this._mavlinkDefinition(dialect, id);
+    return {
+      MessageID: definition.MSG_ID,
+      MessageName: definition.MSG_NAME,
+      PayloadLength: definition.PAYLOAD_LENGTH,
+      Fields: definition.FIELDS.map(field => ({
+        Name: field.source, Type: field.type, Units: field.units, Length: field.length || 1, Extension: field.extension
+      }))
+    };
+  }
+
+  /**
+   * Opens a recorded MAVLink telemetry log and indexes its messages.
+   * @param {string} filename TLOG file path.
+   * @param {Object|string} [dialect='common.xml'] Bundled name or dialect handle.
+   * @returns {Promise<Object>} Log summary and readmsg handle.
+   */
+  async mavlinktlog(filename, dialect = 'common.xml') {
+    if(typeof dialect === 'string') dialect = this.mavlinkdialect(dialect);
+    const state = this._mavlinkState(this._mavlink_dialects, dialect);
+    const { env, execution } = this.jsl.inter;
+    const signal = execution?.signal?.();
+    signal?.throwIfAborted();
+    const bytes = env.readFileSync(filename);
+    if(!ArrayBuffer.isView(bytes)) throw new Error(/* lang-fixed */ 'Unable to read the MAVLink telemetry file.');
+    const messages = [];
+    await new Promise((resolve, reject) => {
+      const streams = this._mavlinkDecoder(state, true, packet => {
+        signal?.throwIfAborted();
+        const message = this._mavlinkMessage(state, packet);
+        if(message) messages.push(message);
+      }, reject);
+      streams.parser.once('end', resolve);
+      streams.splitter.end(bytes);
+    });
+    if(bytes.length && !messages.length) throw new Error(/* lang-fixed */ 'The file contains no readable MAVLink messages.');
+    const start = messages[0]?.Timestamp;
+    const stop = messages.at(-1)?.Timestamp;
+    const keys = ['MessageID', 'MessageName', 'SystemID', 'ComponentID'];
+    const topics = new Map(), sequences = new Map();
+    let lost = 0;
+    for(const message of messages) {
+      const channel = message.SystemID + ':' + message.ComponentID;
+      const previous = sequences.get(channel);
+      const advance = previous === undefined ? 1 : (message.Sequence - previous + 256) % 256;
+      if(advance > 0 && advance < 128) {
+        lost += advance - 1;
+        sequences.set(channel, message.Sequence);
+      }
+      const topic = channel + ':' + message.MessageID;
+      if(!topics.has(topic)) {
+        topics.set(topic, { ...Object.fromEntries(keys.map(key => [key, message[key]])), NumMessages: 0 });
+      }
+      topics.get(topic).NumMessages++;
+    }
+    const handle = Object.freeze({
+      FileName: env.pathBaseName(filename),
+      Dialect: dialect,
+      StartTime: start === undefined ? null : new Date(start),
+      EndTime: stop === undefined ? null : new Date(stop),
+      NumMessages: messages.length,
+      AvailableTopics: this._mavlinkTable([...topics.values()], [...keys, 'NumMessages']),
+      NumPacketsLost: lost,
+      readmsg: (...args) => this.readmsg(handle, ...args)
+    });
+    this._mavlink_logs.set(handle, { messages, start });
+    return handle;
+  }
+
+  /**
+   * Returns messages grouped by type, system, component and MAVLink version.
+   * @param {Object} log MAVLink telemetry log returned by mavlinktlog.
+   * @param {...*} args MessageID, MessageName, SystemID, ComponentID and Time filters.
+   * @returns {Object} Table containing one payload timetable per group.
+   */
+  readmsg(log, ...args) {
+    const { messages, start } = this._mavlinkState(this._mavlink_logs, log);
+    const { table } = this.jsl.inter;
+    const { Time, ...filters } = this._mavlinkOptions(args, {
+      MessageID: undefined, MessageName: undefined, SystemID: undefined, ComponentID: undefined, Time: undefined
+    });
+    if(Time !== undefined && (!Array.isArray(Time) || Time.length !== 2 ||
+        Time.some(value => typeof value !== 'number' || Number.isNaN(value)) || Time[0] > Time[1])) {
+      throw new RangeError(/* lang-fixed */ 'Time must be an ordered interval in seconds from the start of the log.');
+    }
+    const selected = Object.entries(filters).filter(([, value]) => value !== undefined);
+    const groups = new Map();
+    for(const message of messages) {
+      const seconds = (message.Timestamp - start) / 1000;
+      if(Time && (seconds < Time[0] || seconds > Time[1])) continue;
+      if(selected.some(([key, value]) => !(Array.isArray(value) || ArrayBuffer.isView(value) ? Array.from(value) : [value])
+        .some(item => key === 'MessageName' && typeof item === 'string' ? item.toUpperCase() === message[key] :
+          item === message[key]))) continue;
+      const key = [message.MessageID, message.SystemID, message.ComponentID, message.Version].join(':');
+      if(!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ ...message, seconds });
+    }
+    const columns = { MessageID: [], MessageName: [], SystemID: [], ComponentID: [], Messages: [], Version: [] };
+    for(const entries of groups.values()) {
+      const payload = Object.fromEntries(Object.keys(entries[0].Payload).map(field =>
+        [field, entries.map(row => structuredClone(row.Payload[field]))]));
+      for(const key of Object.keys(columns)) {
+        columns[key].push(key === 'Messages' ? table.timetable(entries.map(row => row.seconds), payload) : entries[0][key]);
+      }
+    }
+    return table.table(columns);
+  }
+
+  /**
+   * Creates a local MAVLink client without opening a connection.
+   * @param {Object|string} [dialect='common.xml'] Dialect handle or bundled name.
+   * @param {...*} args Optional protocol version, SystemID, ComponentID, ComponentType, and AutopilotType.
+   * @returns {Object} Client with connection and message methods.
+   */
+  mavlinkio(dialect = 'common.xml', ...args) {
+    if(typeof dialect === 'string') dialect = this.mavlinkdialect(dialect);
+    const definition = this._mavlinkState(this._mavlink_dialects, dialect);
+    const version = typeof args[0] === 'number' ? args.shift() : dialect.Version;
+    const { SystemID, ComponentID, MAVLinkVersion, ComponentType, AutopilotType } = this._mavlinkOptions(args, {
+      SystemID: 255, ComponentID: 1, MAVLinkVersion: version,
+      ComponentType: 'MAV_TYPE_GCS', AutopilotType: 'MAV_AUTOPILOT_INVALID'
+    });
+    this._mavlinkIdentifiers(SystemID, ComponentID);
+    if(![1, 2].includes(MAVLinkVersion)) throw new RangeError(/* lang-fixed */ 'MAVLink version must be 1 or 2.');
+    const { MavType, MavAutopilot } = definition.codec.minimal;
+    if(typeof ComponentType !== 'string' || typeof AutopilotType !== 'string' ||
+        !Number.isInteger(MavType[ComponentType.replace(/^MAV_TYPE_/, '')]) ||
+        !Number.isInteger(MavAutopilot[AutopilotType.replace(/^MAV_AUTOPILOT_/, '')])) {
+      throw new RangeError(/* lang-fixed */ 'Unknown MAVLink component or autopilot type.');
+    }
+    const Protocol = MAVLinkVersion === 1 ? definition.codec.MavLinkProtocolV1 : definition.codec.MavLinkProtocolV2;
+    const state = { definition, protocol: new Protocol(SystemID, ComponentID), sequence: 0,
+      connections: new Set(), clients: new Map(), topics: new Map(), subscribers: new Set(), release: undefined,
+      next_connection: 1 };
+    const handle = Object.freeze({
+      Dialect: dialect, SystemID, ComponentID, MAVLinkVersion, ComponentType, AutopilotType,
+      connect: (...options) => this.connect(handle, ...options),
+      disconnect: connection => this.disconnect(handle, connection),
+      sendmsg: (...message) => this.sendmsg(handle, ...message),
+      listConnections: () => this.listConnections(handle),
+      listClients: () => this.listClients(handle),
+      listTopics: () => this.listTopics(handle)
+    });
+    this._mavlink_clients.set(handle, state);
+    return handle;
+  }
+
+  /**
+   * Opens a MAVLink UDP or serial connection.
+   * @param {Object} client Local MAVLink client.
+   * @param {string} type UDP or Serial.
+   * @param {...*} args Transport options.
+   * @returns {Promise<Object>} Connection details, including the bound local port.
+   */
+  async connect(client, type, ...args) {
+    const state = this._mavlinkState(this._mavlink_clients, client);
+    const { env, execution } = this.jsl.inter;
+    const key = typeof type === 'string' && type.toLowerCase();
+    if(!['udp', 'serial'].includes(key)) throw new RangeError(/* lang-fixed */ 'MAVLink supports UDP and Serial connections.');
+    type = key === 'udp' ? 'UDP' : 'Serial';
+    const options = this._mavlinkOptions(args, type === 'UDP' ?
+      { LocalPort: 14550, LocalHost: '0.0.0.0', RemotePort: undefined, RemoteHost: '127.0.0.1' } :
+      { SerialPort: undefined, BaudRate: 57600 });
+    const validPort = port => Number.isInteger(port) && port >= 0 && port <= 65535;
+    if(type === 'UDP' && (typeof options.LocalHost !== 'string' || typeof options.RemoteHost !== 'string' ||
+        !validPort(options.LocalPort) ||
+        (options.RemotePort !== undefined && (!validPort(options.RemotePort) || options.RemotePort === 0))) ||
+        type === 'Serial' && (typeof options.SerialPort !== 'string' || !options.SerialPort ||
+          !Number.isSafeInteger(options.BaudRate) || options.BaudRate <= 0)) {
+      throw new RangeError(/* lang-fixed */ 'Invalid MAVLink connection options.');
+    }
+    const controller = new AbortController();
+    const execution_signal = execution?.signal?.();
+    const signal = execution_signal ? AbortSignal.any([controller.signal, execution_signal]) : controller.signal;
+    const connection = { controller, type, transport: undefined, handle: undefined, decoder: undefined, remote: undefined };
+    const report = error => this.jsl._console?.error?.(error);
+    state.connections.add(connection);
+    state.release ??= this.jsl.addForCleanup(client, () => this.disconnect(client));
+    const accept = (bytes, remote) => {
+      if(controller.signal.aborted) return;
+      const decode = packet => this._mavlinkReceive(state, connection, remote, packet);
+      if(type === 'UDP') this._mavlinkDecoder(state.definition, false, decode, report).splitter.end(bytes);
+      else {
+        connection.decoder ??= this._mavlinkDecoder(state.definition, false, decode, report);
+        connection.decoder.splitter.write(bytes);
+      }
+    };
+    try {
+      const onClosed = () => {
+        if(state.connections.has(connection)) void this._closeMavlinkConnection(state, connection).catch(report);
+      };
+      connection.opening = env._openMavlinkTransport(type, options, accept, report, onClosed, signal);
+      connection.transport = await connection.opening;
+      signal.throwIfAborted();
+      if(options.RemotePort !== undefined) connection.remote = { port: options.RemotePort, address: options.RemoteHost };
+      connection.handle = Object.freeze({ Type: type, ConnectionName: type + state.next_connection++,
+        LocalPort: type === 'UDP' ? connection.transport.address.port : undefined,
+        LocalHost: connection.transport.address.address, RemotePort: options.RemotePort, RemoteHost: options.RemoteHost,
+        SerialPort: options.SerialPort, BaudRate: options.BaudRate });
+      return connection.handle;
+    } catch(error) {
+      await this._closeMavlinkConnection(state, connection);
+      throw error;
+    }
+  }
+
+  /**
+   * Closes one MAVLink transport or all transports owned by the client.
+   * @param {Object} client Local MAVLink client.
+   * @param {Object|string} [connection] Connection handle or name to close.
+   * @returns {Promise<void>} Resolves after the native transports close.
+   */
+  async disconnect(client, connection) {
+    const state = this._mavlinkState(this._mavlink_clients, client);
+    const selected = Array.from(state.connections).filter(entry =>
+      connection === undefined || entry.handle === connection || entry.handle?.ConnectionName === connection);
+    await Promise.all(selected.map(entry => this._closeMavlinkConnection(state, entry)));
+  }
+
+  /**
+   * Sends a prepared MAVLink message through the client's open connections.
+   * @param {Object} client Local MAVLink client.
+   * @param {Object} message Message returned by createmsg.
+   * @param {Object} [remote] Target client identity for a learned UDP endpoint.
+   * @returns {Promise<void>} Resolves when transports accept the message.
+   */
+  async sendmsg(client, message, remote) {
+    const state = this._mavlinkState(this._mavlink_clients, client);
+    const definition = this._mavlinkDefinition(client.Dialect, message?.MsgID);
+    if(client.MAVLinkVersion === 1 && definition.MSG_ID > 255) {
+      throw new RangeError(/* lang-fixed */ 'MAVLink v1 requires a message ID below 256.');
+    }
+    if(!message.Payload || typeof message.Payload !== 'object') {
+      throw new TypeError(/* lang-fixed */ 'A MAVLink message requires a payload.');
+    }
+    const data = new definition();
+    const fields = client.MAVLinkVersion === 1 ? definition.FIELDS.filter(field => !field.extension) : definition.FIELDS;
+    for(const field of fields) {
+      if(Object.hasOwn(message.Payload, field.source)) data[field.name] = message.Payload[field.source];
+    }
+    if(fields.length !== definition.FIELDS.length) {
+      Object.defineProperty(data, 'constructor', { value: {
+        MSG_ID: definition.MSG_ID, MAGIC_NUMBER: definition.MAGIC_NUMBER, FIELDS: fields,
+        PAYLOAD_LENGTH: fields.reduce((end, field) => Math.max(end, field.offset + field.size * (field.length || 1)), 0)
+      } });
+    }
+    const target = remote && state.clients.get(remote.SystemID + ':' + remote.ComponentID);
+    const ready = Array.from(state.connections).filter(entry => entry.handle &&
+      (target ? entry === target.connection : remote === undefined));
+    const sends = ready.flatMap(connection => {
+      if(connection.type === 'Serial') return [[connection, undefined]];
+      const endpoint = target?.remote ?? connection.remote;
+      const destinations = endpoint ? [endpoint] :
+        Array.from(state.clients.values()).filter(entry => entry.connection === connection).map(entry => entry.remote);
+      const unique = new Map(destinations.filter(Boolean).map(entry => [entry.address + ':' + entry.port, entry]));
+      return Array.from(unique.values(), endpoint => [connection, endpoint]);
+    });
+    if(!sends.length) throw new Error(/* lang-fixed */ 'No MAVLink connection can reach the specified recipient.');
+    const bytes = state.protocol.serialize(data, state.sequence);
+    state.sequence = (state.sequence + 1) & 255;
+    await Promise.all(sends.map(([entry, endpoint]) => entry.transport.send(bytes, endpoint)));
+  }
+
+  /**
+   * Creates an identity for a remote MAVLink client.
+   * @param {Object} client Local MAVLink client.
+   * @param {number} system_id Remote system ID.
+   * @param {number} component_id Remote component ID.
+   * @returns {Object} Remote identity.
+   */
+  mavlinkclient(client, system_id, component_id) {
+    const { clients } = this._mavlinkState(this._mavlink_clients, client);
+    this._mavlinkIdentifiers(system_id, component_id);
+    const identity = () => clients.get(system_id + ':' + component_id)?.identity;
+    return Object.freeze({
+      SystemID: system_id, ComponentID: component_id,
+      get ComponentType() { return identity()?.ComponentType; },
+      get AutopilotType() { return identity()?.AutopilotType; }
+    });
+  }
+
+  /**
+   * Subscribes to messages from a client, by optional remote and topic.
+   * @param {Object} client Local MAVLink client.
+   * @param {...*} args Remote client, topic name or ID, and BufferSize or NewMessageFcn options.
+   * @returns {Object} Subscription handle with latestmsgs and close.
+   */
+  mavlinksub(client, ...args) {
+    const state = this._mavlinkState(this._mavlink_clients, client);
+    const remote = args[0] && typeof args[0] === 'object' && Object.hasOwn(args[0], 'SystemID') ? args.shift() : undefined;
+    const topic = typeof args[0] === 'number' ||
+      (typeof args[0] === 'string' && !['buffersize', 'newmessagefcn'].includes(args[0].toLowerCase())) ?
+      args.shift() : undefined;
+    const { BufferSize, NewMessageFcn } = this._mavlinkOptions(args, { BufferSize: 1, NewMessageFcn: undefined });
+    if(!Number.isSafeInteger(BufferSize) || BufferSize < 1 ||
+        (NewMessageFcn !== undefined && typeof NewMessageFcn !== 'function')) throw new RangeError(this.jsl.inter.lang.string(178));
+    const id = topic === undefined || topic === 'Any' ? undefined : this._mavlinkDefinition(client.Dialect, topic).MSG_ID;
+    const callback = NewMessageFcn && (this.jsl.inter.execution?.wrap?.(NewMessageFcn) ?? NewMessageFcn);
+    const subscription = { id, remote, buffer: [], capacity: BufferSize, callback };
+    const handle = Object.freeze({
+      BufferSize, Client: remote ?? 'Any', Topic: topic ?? 'Any',
+      latestmsgs: count => this.latestmsgs(handle, count),
+      close: () => state.subscribers.delete(subscription)
+    });
+    subscription.handle = handle;
+    state.subscribers.add(subscription);
+    this._mavlink_subscribers.set(handle, subscription);
+    return handle;
+  }
+
+  /**
+   * Returns the latest messages with the most recent first without consuming the buffer.
+   * @param {Object} subscriber MAVLink subscription.
+   * @param {number} [count] Maximum number of messages, defaulting to the entire buffer.
+   * @returns {Object[]} Received messages.
+   */
+  latestmsgs(subscriber, count = Infinity) {
+    const { buffer } = this._mavlinkState(this._mavlink_subscribers, subscriber);
+    if(count !== Infinity && (!Number.isSafeInteger(count) || count < 0)) throw new RangeError(this.jsl.inter.lang.string(178));
+    return structuredClone(buffer.slice(Math.max(0, buffer.length - count)).reverse());
+  }
+
+  /**
+   * Lists the open transports owned by a MAVLink client.
+   * @param {Object} client Local MAVLink client.
+   * @returns {Object} Table of open connections.
+   */
+  listConnections(client) {
+    const connections = [...this._mavlinkState(this._mavlink_clients, client).connections].flatMap(entry =>
+      entry.handle ? [entry.handle] : []);
+    return this.jsl.inter.table.table({
+      ConnectionName: connections.map(entry => entry.ConnectionName),
+      ConnectionInfo: connections
+    });
+  }
+
+  /**
+   * Lists remote system and component IDs seen on open transports.
+   * @param {Object} client Local MAVLink client.
+   * @returns {Object} Table of remote identities.
+   */
+  listClients(client) {
+    return this._mavlinkTable([...this._mavlinkState(this._mavlink_clients, client).clients.values()].map(entry =>
+      entry.identity), ['SystemID', 'ComponentID', 'ComponentType', 'AutopilotType']);
+  }
+
+  /**
+   * Lists MAVLink message names received by a client.
+   * @param {Object} client Local MAVLink client.
+   * @returns {Object} Table of topics and average message frequencies in Hz.
+   */
+  listTopics(client) {
+    const rows = [...this._mavlinkState(this._mavlink_clients, client).topics.values()].map(topic => ({
+      ...topic, MessageFrequency: topic.last > topic.first ? (topic.count - 1) * 1000 / (topic.last - topic.first) : NaN
+    }));
+    return this._mavlinkTable(rows, ['SystemID', 'ComponentID', 'MessageID', 'MessageName', 'MessageFrequency']);
+  }
+
+  /**
+   * Builds a table with stable variables, including when no rows match.
+   * @param {Object[]} rows Record rows.
+   * @param {string[]} names Table variable names.
+   * @returns {Object} Workspace table.
+   */
+  _mavlinkTable(rows, names) {
+    return this.jsl.inter.table.table(Object.fromEntries(names.map(name => [name, rows.map(row => row[name])])));
+  }
+
+  /**
+   * Looks up a message by ID or case-insensitive name.
+   * @param {Object} dialect Dialect handle.
+   * @param {number|string} id Message ID or name.
+   * @returns {Function} Message constructor.
+   */
+  _mavlinkDefinition(dialect, id) {
+    const { definitions, names } = this._mavlinkState(this._mavlink_dialects, dialect);
+    const definition = typeof id === 'string' ? names.get(id.toUpperCase()) :
+      Number.isInteger(id) ? definitions[id] : undefined;
+    if(!definition) throw new RangeError(/* lang-fixed */ 'The MAVLink message is absent from this dialect.');
+    return definition;
+  }
+
+  /**
+   * Reads a MAVLink handle's private state.
+   * @param {WeakMap} handles Handles of one kind.
+   * @param {Object} handle Public handle.
+   * @returns {Object} Private state.
+   */
+  _mavlinkState(handles, handle) {
+    const state = handles.get(handle);
+    if(!state) throw new TypeError(/* lang-fixed */ 'Expected a MAVLink handle from this workspace.');
+    return state;
+  }
+
+  /**
+   * Reads an options record or case-insensitive name-value pairs.
+   * @param {Array} args Command arguments.
+   * @param {Object} defaults Supported option names.
+   * @returns {Object} Options with defaults.
+   */
+  _mavlinkOptions(args, defaults) {
+    const object = args.length === 1 && args[0] && typeof args[0] === 'object' && !Array.isArray(args[0]);
+    if(!object && args.length % 2) throw new RangeError(this.jsl.inter.lang.string(178));
+    const entries = object ? Object.entries(args[0]) :
+      Array.from({ length: args.length / 2 }, (_, index) => args.slice(2 * index, 2 * index + 2));
+    for(const [option, value] of entries) {
+      const key = typeof option === 'string' && Object.keys(defaults).find(name => name.toLowerCase() === option.toLowerCase());
+      if(!key) throw new RangeError(this.jsl.inter.lang.string(178));
+      defaults[key] = value;
+    }
+    return defaults;
+  }
+
+  /**
+   * Validates system and component identifiers.
+   * @param {number} system_id System ID.
+   * @param {number} component_id Component ID.
+   * @returns {void}
+   */
+  _mavlinkIdentifiers(system_id, component_id) {
+    if([system_id, component_id].some(id => !Number.isInteger(id) || id < 0 || id > 255)) {
+      throw new RangeError(this.jsl.inter.lang.string(178));
+    }
+  }
+
+  /**
+   * Decodes the library's field names into original MAVLink payload names.
+   * @param {Function} definition Message constructor.
+   * @param {Object} data Decoded data.
+   * @returns {Object} Message payload.
+   */
+  _mavlinkPayload(definition, data) {
+    return Object.fromEntries(definition.FIELDS.map(field => [field.source, data[field.name]]));
+  }
+
+  /**
+   * Connects MAVLink framing and decoding streams.
+   * @param {Object} dialect Internal dialect.
+   * @param {boolean} logged Whether packets include TLOG timestamps.
+   * @param {Function} receive Callback accepting parsed packets.
+   * @param {Function} reportError Callback accepting stream errors.
+   * @returns {Object} Decoder input and output streams.
+   */
+  _mavlinkDecoder(dialect, logged, receive, reportError) {
+    const { codec, definitions } = dialect;
+    const Splitter = logged ? codec.MavLinkTLogPacketSplitter : codec.MavLinkPacketSplitter;
+    const magicNumbers = Object.fromEntries(Object.values(definitions).map(item => [item.MSG_ID, item.MAGIC_NUMBER]));
+    const splitter = new Splitter({}, { magicNumbers });
+    const parser = new codec.MavLinkPacketParser();
+    const fail = error => {
+      splitter.destroy();
+      parser.destroy();
+      reportError(error);
+    };
+    splitter.on('error', fail);
+    parser.on('error', fail);
+    parser.on('data', packet => {
+      try { receive(packet); } catch(error) { fail(error); }
+    });
+    splitter.pipe(parser);
+    return { splitter, parser };
+  }
+
+  /**
+   * Converts a packet into workspace message fields.
+   * @param {Object} dialect Internal dialect.
+   * @param {Object} packet Decoded wire packet.
+   * @returns {Object|undefined} Message when recognized by the dialect.
+   */
+  _mavlinkMessage(dialect, packet) {
+    const { header } = packet;
+    const definition = dialect.definitions[header.msgid];
+    if(!definition) return;
+    return {
+      MsgID: header.msgid, MessageID: header.msgid, MessageName: definition.MSG_NAME,
+      SystemID: header.sysid, ComponentID: header.compid, Sequence: header.seq, Version: packet.buffer[0] === 0xfe ? 1 : 2,
+      Timestamp: header.timestamp == null ? Date.now() : Number(header.timestamp),
+      Payload: this._mavlinkPayload(definition, packet.protocol.data(packet.payload, definition))
+    };
+  }
+
+  /**
+   * Updates discovered clients and delivers a message to matching subscribers.
+   * @param {Object} state Local client state.
+   * @param {Object} connection Receiving connection.
+   * @param {Object|undefined} remote Sending UDP endpoint.
+   * @param {Object} packet Decoded packet.
+   * @returns {void}
+   */
+  _mavlinkReceive(state, connection, remote, packet) {
+    const message = this._mavlinkMessage(state.definition, packet);
+    if(!message || connection.controller.signal.aborted) return;
+    const { SystemID, ComponentID, MessageName, MessageID } = message;
+    const key = SystemID + ':' + ComponentID;
+    const identity = { SystemID, ComponentID, ...state.clients.get(key)?.identity };
+    if(MessageName === 'HEARTBEAT') {
+      const { MavType, MavAutopilot } = state.definition.codec.minimal;
+      const { type, autopilot } = message.Payload;
+      identity.ComponentType = MavType[type] === undefined ? type : 'MAV_TYPE_' + MavType[type];
+      identity.AutopilotType = MavAutopilot[autopilot] === undefined ? autopilot : 'MAV_AUTOPILOT_' + MavAutopilot[autopilot];
+    }
+    state.clients.set(key, { identity, connection, remote });
+    const topic_key = key + ':' + MessageID;
+    const topic = state.topics.get(topic_key) ?? {
+      SystemID, ComponentID, MessageID, MessageName, first: message.Timestamp, count: 0
+    };
+    topic.connection = connection;
+    topic.last = message.Timestamp;
+    topic.count++;
+    state.topics.set(topic_key, topic);
+    for(const subscription of state.subscribers) {
+      if(subscription.id !== undefined && subscription.id !== MessageID ||
+          subscription.remote && (subscription.remote.SystemID !== SystemID ||
+            subscription.remote.ComponentID !== ComponentID)) continue;
+      subscription.buffer.push(message);
+      if(subscription.buffer.length > subscription.capacity) subscription.buffer.shift();
+      if(subscription.callback) {
+        void Promise.resolve().then(() => {
+          if(state.subscribers.has(subscription) && !connection.controller.signal.aborted) {
+            return subscription.callback(subscription.handle, structuredClone(message));
+          }
+        }).catch(error => this.jsl._console?.error?.(error));
+      }
+    }
+  }
+
+  /**
+   * Releases a connection and its learned endpoints.
+   * @param {Object} state Local client state.
+   * @param {Object} connection Connection state.
+   * @returns {Promise<void>} Closes the native transport when available.
+   */
+  async _closeMavlinkConnection(state, connection) {
+    if(connection.closing) return connection.closing;
+    connection.controller.abort();
+    state.connections.delete(connection);
+    connection.decoder?.splitter.destroy();
+    connection.decoder?.parser.destroy();
+    for(const [key, entry] of state.clients) {
+      if(entry.connection === connection) state.clients.delete(key);
+    }
+    for(const [key, entry] of state.topics) {
+      if(entry.connection === connection) state.topics.delete(key);
+    }
+    if(!state.connections.size) {
+      state.release?.();
+      state.release = undefined;
+    }
+    connection.closing = (async () => {
+      const transport = connection.transport ?? await connection.opening?.catch(() => undefined);
+      connection.transport = undefined;
+      if(transport) await transport.close();
+    })();
+    return connection.closing;
+  }
+
+  /**
+   * Sends a plain-text email with optional local file attachments.
+   * @param {string|string[]} recipients Recipient addresses.
+   * @param {string} subject Subject line.
+   * @param {string|string[]} [message=''] Message text or one string per line.
+   * @param {string|string[]|Object} [attachments=[]] Local file paths or SMTP options.
+   * @param {Object} [options] SMTP settings or a stored profile.
+   * @param {string} [options.host] SMTP server.
+   * @param {string} [options.from] Sender address.
+   * @param {number} [options.port] SMTP port, default 587 or 465 for implicit TLS.
+   * @param {boolean} [options.secure] Use implicit TLS.
+   * @param {boolean} [options.requireTLS] Require STARTTLS when using a regular SMTP port.
+   * @param {string} [options.user] SMTP username.
+   * @param {string} [options.password] SMTP password.
+   * @param {number} [options.timeout] Delivery timeout in milliseconds.
+   * @param {string} [options.profile] Use a saved SMTP profile.
+   * @param {string} [options.saveProfile] Save the supplied settings under this profile name.
+   * @returns {Promise<Object>} SMTP response, accepted and rejected recipients, and message ID.
+   */
+  async sendmail(recipients, subject, message = '', attachments = [], options = {}) {
+    const { env, lang } = this.jsl.inter;
+    if(typeof env.sendMail !== 'function' || env.is_worker) throw new Error(lang.string(793));
+    if(attachments && typeof attachments === 'object' && !Array.isArray(attachments)) {
+      options = attachments;
+      attachments = [];
+    }
+    const to = Array.isArray(recipients) ? [...recipients] : [recipients];
+    const body = Array.isArray(message) ? [...message] : [message];
+    const paths = Array.isArray(attachments) ? [...attachments] : [attachments];
+    if(!to.length || !to.every(value => typeof value === 'string' && value.trim() && !/[\r\n]/.test(value)) ||
+        typeof subject !== 'string' || /[\r\n]/.test(subject) || body.some(value => typeof value !== 'string') ||
+        paths.some(value => typeof value !== 'string' || !value.trim() || /[\r\n\0]/.test(value)) ||
+        !options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError(lang.string(794));
+    }
+    return env.sendMail({ to, subject, text: body.join('\n'), attachments: paths, options });
   }
 
   /**

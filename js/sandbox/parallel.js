@@ -59,6 +59,8 @@ class PRDC_JSLAB_PARALLEL {
         ${initialization}
         const closeParallelWorker = parallel_worker.close.bind(parallel_worker);
         const WorkerFunction = Function;
+        const worker_env = parallel_worker.jsl?.inter.env;
+        const prepare_worker_source = worker_env?._prepareSource?.bind(worker_env);
         parallel_worker.close = () => {
           try {
             send_parallel_message({ type: 'closed' });
@@ -68,8 +70,9 @@ class PRDC_JSLAB_PARALLEL {
         };
         parallel_worker.addEventListener('message', async event => {
           if(event.data?.type !== 'execute') return;
-          const { id, work_fun_str, args } = event.data;
+          const { id, work_fun_str, args, work_source } = event.data;
           try {
+            if(prepare_worker_source) await prepare_worker_source(work_source || work_fun_str);
             const work_function = new WorkerFunction('return (' + work_fun_str + '\\n)')();
             const result = await work_function(...args);
             send_parallel_message({ type: 'result', id, result });
@@ -208,6 +211,7 @@ class PRDC_JSLAB_PARALLEL {
             type: 'execute',
             id: task.id,
             work_fun_str: task.work_function_str,
+            work_source: task.batch?.work_function_str,
             args: task.args,
           });
         } catch(error) {
@@ -511,7 +515,7 @@ class PRDC_JSLAB_PARALLEL {
 
     const chunk_size = Math.ceil(total_items / num_workers);
     const tasks = [];
-    const batch = {};
+    const batch = { work_function_str };
 
     const task_function = async function(start, end, first, last, step, work_fun_str) {
       const work_function = new Function('return (' + work_fun_str + '\n)')();

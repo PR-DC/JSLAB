@@ -6,6 +6,7 @@
  */
 
 const { PRDC_JSLAB_SIMULATE_COMPILER } = require('./compiler');
+const { PRDC_JSLAB_SIMULATE_PROJECT } = require('./project');
 const {
   parseAnnotation,
   iconTypes,
@@ -16,6 +17,14 @@ const {
  * Implements diagram rendering and selection against the owning Simulate window state.
  */
 class PRDC_JSLAB_SIMULATE_DIAGRAM {
+
+  /** Returns accurate source locations for diagram edits between scheduled parses. */
+  diagramSourceModel() {
+    const source = this.editor.getValue();
+    if(this.parsed_model_source === source) return this.model;
+    const parsed = new PRDC_JSLAB_SIMULATE_PROJECT().parse(source);
+    return parsed.success ? parsed.model : null;
+  }
 
   /**
    * Connects controls for diagram rendering and selection.
@@ -370,9 +379,7 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
         });
       }
       if(!definition && !metadata && !obj.component_graphics_pending.has(component.type)) {
-        obj.loadComponentGraphics(component.type).then(function() {
-          obj.renderDiagram();
-        }).catch(function(error) {
+        obj.loadComponentGraphics(component.type).catch(function(error) {
           obj.appendOutput(obj.simpleCompilerError(error), true);
         });
       }
@@ -514,6 +521,9 @@ class PRDC_JSLAB_SIMULATE_DIAGRAM {
    */
   resizeDiagramView() {
     var obj = this;
+    const svg = document.getElementById('simulate-diagram-svg');
+    // A minimized window has no layout and must keep its last visible viewport.
+    if(!svg.clientWidth || !svg.clientHeight) return;
     var next = obj.currentDiagramViewport();
     if(obj.diagram_viewport && (next.width != obj.diagram_viewport.width ||
         next.height != obj.diagram_viewport.height || next.left != obj.diagram_viewport.left)) {

@@ -1414,11 +1414,16 @@ class PRDC_JSLAB_LIB_BASIC {
   /**
    * Saves specified variables to a file using workspace serializer.
    * @param {string} file_path - Path where variables will be saved.
-   * @param {...string} args - Variables to save. If omitted or 'all', saves all workspace variables.
-   * @returns {void}
+   * @param {...(string|Object)} args Variable names, a MAT version flag, or a final options object with Format set to mat.
+   * @returns {void|Promise<boolean>} MAT-file saves return a completion promise.
    */
   save(file_path, ...args) {
     var obj = this;
+    const opts = args.at(-1);
+    const default_mat = opts && typeof opts === 'object' && opts.Format === 'mat';
+    if(default_mat) args.pop();
+    const mat_flag = args.find(value => value === '-v6' || value === '-v7' || value === '-v7.3');
+    if(mat_flag) args = args.filter(value => value !== mat_flag);
     var vars = Object.create(null);
     if(args.length == 0 || (args.length == 1 && args[0] == 'all')) {
       var properties = this.jsl.getWorkspaceProperties();
@@ -1435,6 +1440,13 @@ class PRDC_JSLAB_LIB_BASIC {
     if(!this.jsl.inter.env.pathIsAbsolute(file_path)) {
       file_path = this.jsl.inter.env.pathJoin(this.jsl.current_path, file_path);
     }
+    if(default_mat || mat_flag) {
+      if(mat_flag === '-v7.3') {
+        return this.jsl.inter.file_system._matWrite73(file_path, vars, !default_mat || opts.Compression !== false);
+      }
+      return this.jsl.inter.file_system._matWriteWorkspace(file_path, vars,
+        mat_flag !== '-v6' && (!default_mat || opts.Compression !== false));
+    }
 
     var payload = this._workspace_serializer.serializeWorkspace(vars, {
       save_file_path: file_path
@@ -1449,8 +1461,8 @@ class PRDC_JSLAB_LIB_BASIC {
 
   /**
    * Loads variables from a specified file into the specified scope or the default script context.
-   * Supports current JSLAB workspace format and legacy plain JSON object files.
-   * @param {...*} args - A single filename or a scope and filename to specify where to load the variables.
+   * Supports the current JSLAB workspace format, legacy JSON, and Level 5 and v7.3 MAT files.
+   * @param {...*} args - An optional destination scope, followed by the filename and optional variable names.
    * @returns {Promise<boolean>}
    */
   async load(...args) {
@@ -1458,34 +1470,39 @@ class PRDC_JSLAB_LIB_BASIC {
     const signal = this.jsl.inter.execution?.signal?.();
     if(signal?.aborted) return false;
     var scope = obj.jsl.context;
-    var file_path;
-    if(args.length > 1) {
-      scope = args[0];
-      file_path = args[1];
-    } else {
-      file_path = args[0];
-    }
+    if(args[0] && ['object', 'function'].includes(typeof args[0])) scope = args.shift();
+    var file_path = args.shift();
+    const names = new Set(args.flat());
 
     file_path = this.jsl.pathResolve(file_path);
     if(file_path) {
+      let is_mat_file = false;
       try {
-        var raw = this.jsl.inter.env.readFileSync(file_path, 'utf8');
-        if(raw === false) {
-          this.jsl.inter.env.error('@load: ' + this.jsl.inter.lang.string(118) + '.');
-          return false;
-        }
-
-        var parsed = JSON.parse(raw);
         var deserialize_result;
-        if(this._workspace_serializer.isSerializedPayload(parsed)) {
-          const pending = this._workspace_serializer.deserializeWorkspace(parsed, { save_file_path: file_path, signal });
-          deserialize_result = await PRDC_JSLAB_EXECUTION.waitForOperation(pending, signal, this.jsl._Promise || Promise);
-          if(signal?.aborted) return false;
-          if(deserialize_result.warnings && deserialize_result.warnings.length) {
-            this.jsl.inter.env.warn('@load: ' + deserialize_result.warnings.join(' '));
-          }
+        const files = this.jsl.inter.file_system;
+        const source = files ? await files._matReadSource(file_path) : { bytes: this.jsl.inter.env.readFileSync(file_path) };
+        if(signal?.aborted) return false;
+        is_mat_file = Boolean(files?._isMatFile(source.header));
+        if(is_mat_file) {
+          deserialize_result = { workspace: await files._matReadWorkspace(file_path, [...names], source) };
         } else {
-          deserialize_result = { workspace: parsed, warnings: [] };
+          const raw = files ? await files._matSourceBytes(source) : source.bytes;
+          if(signal?.aborted) return false;
+          if(raw === false || raw === undefined) {
+            this.jsl.inter.env.error('@load: ' + this.jsl.inter.lang.string(118) + '.');
+            return false;
+          }
+          const parsed = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw));
+          if(this._workspace_serializer.isSerializedPayload(parsed)) {
+            const pending = this._workspace_serializer.deserializeWorkspace(parsed, { save_file_path: file_path, signal });
+            deserialize_result = await PRDC_JSLAB_EXECUTION.waitForOperation(pending, signal, this.jsl._Promise || Promise);
+            if(signal?.aborted) return false;
+            if(deserialize_result.warnings && deserialize_result.warnings.length) {
+              this.jsl.inter.env.warn('@load: ' + deserialize_result.warnings.join(' '));
+            }
+          } else {
+            deserialize_result = { workspace: parsed, warnings: [] };
+          }
         }
 
         var vars = deserialize_result.workspace || {};
@@ -1495,6 +1512,7 @@ class PRDC_JSLAB_LIB_BASIC {
         }
         for(const property of Object.keys(vars)) {
           if(signal?.aborted) return false;
+          if(names.size && !names.has(property)) continue;
           if(property === '__proto__' && !Object.hasOwn(scope, property)) {
             Object.defineProperty(scope, property, { value: vars[property], writable: true, enumerable: true, configurable: true });
           } else {
@@ -1504,7 +1522,8 @@ class PRDC_JSLAB_LIB_BASIC {
         return true;
       } catch(err) {
         if(signal?.aborted) return false;
-        this.jsl.inter.env.error('@load: ' + this.jsl.inter.lang.string(118) + '.');
+        const message = is_mat_file ? err?.message ?? String(err) : this.jsl.inter.lang.string(118) + '.';
+        this.jsl.inter.env.error('@load: ' + message);
         return false;
       }
     }
@@ -1753,9 +1772,17 @@ class PRDC_JSLAB_LIB_BASIC {
       throw new TypeError('Expected a constructor.');
     }
     const found = [];
-    const seen = new WeakSet();
-    const queue = [this.jsl.context];
+    const { context } = this.jsl;
+    const seen = new WeakSet([context]);
+    const queue = [];
     const limit = 10000;
+    for(const name of this.jsl.getWorkspaceProperties()) {
+      const descriptor = Object.getOwnPropertyDescriptor(context, name);
+      if(descriptor && Object.hasOwn(descriptor, 'value')) {
+        queue.push(descriptor.value);
+        if(queue.length >= limit) break;
+      }
+    }
     for(let index = 0; index < queue.length; index++) {
       const value = queue[index];
       if(value === null || (typeof value !== 'object' && typeof value !== 'function') || seen.has(value)) {

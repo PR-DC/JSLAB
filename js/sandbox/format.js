@@ -28,6 +28,51 @@ class PRDC_JSLAB_LIB_FORMAT {
   }
 
   /**
+   * Formats real or complex rational approximations in fixed-width fields.
+   * @param {number|Object|Array|TypedArray} X Input values.
+   * @param {number} [width=13] Field precision and width.
+   * @returns {string|Array} Text for a scalar or vector, or text rows for a matrix.
+   */
+  rats(X, width = 13) {
+    if(!Number.isSafeInteger(width) || width < 1) {
+      throw new RangeError(/* lang-fixed */ '@rats: Width must be a positive integer');
+    }
+    const math = this.jsl.inter.math;
+    const values = [];
+    math._mapRationalValues(X, value => { values.push(value); }, true);
+    const tolerance = Math.min(0.1, math._rationalNorm(values, 10 ** (-(width - 1) / 2)));
+    const parts = math._rationalParts(values, tolerance);
+    const complex = values.some(value => typeof value !== 'number');
+    const field = (n, d, suffix = '') => {
+      let fraction;
+      if(d === 0) fraction = n < 0 ? '-Inf' : 'Inf';
+      else if(d === 1) fraction = String(n);
+      else fraction = n + '/' + d;
+      if(fraction.length > width) fraction = '*';
+      fraction += suffix;
+      const middle = Math.floor((width + 1) / 2);
+      const slash = fraction.indexOf('/');
+      const desired = slash === -1 ? middle - fraction.length + 1 : middle - slash;
+      const left = Math.max(0, Math.min(width + 1 - fraction.length, desired));
+      return fraction.padStart(fraction.length + left).padEnd(width + 1);
+    };
+    let index = 0;
+    const format = value => {
+      if(Array.isArray(value) || ArrayBuffer.isView(value) && typeof value.length === 'number') {
+        const fields = Array.from(value, format);
+        return Array.isArray(value) && value.some(entry => Array.isArray(entry) ||
+          ArrayBuffer.isView(entry) && typeof entry.length === 'number') ? fields : fields.join('');
+      }
+      const [real, imaginary = [0, 1]] = parts[index++];
+      const result = field(...real);
+      if(!complex) return result;
+      const [n, d] = imaginary;
+      return result + (n < 0 ? '-' : '+') + field(Math.abs(n), d, 'i');
+    };
+    return format(X);
+  }
+
+  /**
    * Retrieves the MIME type based on the file extension.
    * @param {string} filePath - The path to the file.
    * @param {string} file_path
@@ -551,30 +596,41 @@ class PRDC_JSLAB_LIB_FORMAT {
    * @returns {Iterable<string>} Records in source order.
    */
   *_csvRecords(text) {
-    let start = 0;
+    yield* this._csvRecordChunks([text]);
+  }
+
+  /**
+   * Yields CSV records from a stream of text chunks.
+   * @param {Iterable<string>} chunks Ordered text chunks.
+   * @returns {Iterable<string>} Complete logical records.
+   */
+  *_csvRecordChunks(chunks) {
     let in_quotes = false;
-    for(var i = 0; i < text.length; i++) {
-      var ch = text[i];
-      var next = text[i + 1];
-
-      if(ch === '"') {
-        if(in_quotes && next === '"') {
-          i += 1;
-        } else {
-          in_quotes = !in_quotes;
+    let skip_lf = false;
+    let spans = [];
+    for(const chunk of chunks) {
+      let start = 0;
+      for(let index = 0; index < chunk.length; index++) {
+        const char = chunk[index];
+        if(skip_lf) {
+          skip_lf = false;
+          if(char === '\n') {
+            start = index + 1;
+            continue;
+          }
+        }
+        if(char === '"') in_quotes = !in_quotes;
+        if(!in_quotes && (char === '\n' || char === '\r')) {
+          spans.push(chunk.slice(start, index));
+          yield spans.join('');
+          spans = [];
+          start = index + 1;
+          skip_lf = char === '\r';
         }
       }
-
-      if(!in_quotes && (ch === '\n' || ch === '\r')) {
-        yield text.slice(start, i);
-        if(ch === '\r' && next === '\n') {
-          i += 1;
-        }
-        start = i + 1;
-      }
+      if(start < chunk.length) spans.push(chunk.slice(start));
     }
-
-    if(start < text.length) yield text.slice(start);
+    if(spans.length) yield spans.join('');
   }
 
   /**

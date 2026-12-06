@@ -5,11 +5,11 @@
  * info@pr-dc.com
  */
 
-const { ipcRenderer, clipboard, webUtils, shell } = require('electron');
+const { ipcRenderer, webUtils, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { PRDC_JSLAB_ELECTRON_STORAGE: Store } = require('./storage');
-const { pathEqual } = require('path-equal');
+const { pathEqual } = require('./paths');
 
 const { PRDC_JSLAB_ELECTRON_RENDERER_STARTUP } = require('./renderer-startup');
 const { PRDC_JSLAB_LANGUAGE } = require('../other-shared/language');
@@ -25,7 +25,15 @@ class PRDC_JSLAB_ELECTRON_RENDERER_ADAPTER {
   constructor() {
     this.kind = 'electron';
     this.host = ipcRenderer;
-    this.clipboard = clipboard;
+    const useClipboard = (action, text) => {
+      const reply = ipcRenderer.sendSync('JSLAB_WINDOW_CLIPBOARD', action, text);
+      if(reply.error) throw Error(reply.error);
+      return reply.value;
+    };
+    this.clipboard = {
+      readText: () => useClipboard('read'),
+      writeText: text => useClipboard('write', text)
+    };
     this.shell = shell;
     this.webUtils = webUtils;
     this.fs = fs;
@@ -34,6 +42,15 @@ class PRDC_JSLAB_ELECTRON_RENDERER_ADAPTER {
     this.store = new Store();
     this.panel_store = this.store;
 
+  }
+
+  /**
+   * Reads or updates whether external agents can use this desktop session.
+   * @param {boolean} [enable] Omit to read the current state.
+   * @returns {Promise<boolean>} Whether sharing is enabled.
+   */
+  setMcpSharing(enable) {
+    return this.host.invoke('JSLAB_MCP_SHARING', enable);
   }
 
   /**
@@ -66,12 +83,12 @@ class PRDC_JSLAB_ELECTRON_RENDERER_ADAPTER {
     const host = this.host;
     $('#win-close').click(() => on_close ? on_close() : host.send('MainProcess', 'close-editor'));
     $('#win-restore').click(() => {
-      controller.toggleFullscreen(false);
+      if(controller.fullscreen) controller.toggleFullscreen(false);
       controller.maximized = !controller.maximized;
       host.send('MainProcess', controller.maximized ? 'maximize-win' : 'restore-win');
     });
     $('#win-minimize').click(() => {
-      controller.toggleFullscreen(false);
+      if(controller.fullscreen) controller.toggleFullscreen(false);
       host.send('MainProcess', 'minimize-win');
     });
     window.addEventListener('resize', () => {

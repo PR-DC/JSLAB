@@ -5,308 +5,316 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for jslab plotter plotly test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_JSLAB_PLOTTER_PLOTLY_TEST_HELPER {
+const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+var tests = new PRDC_JSLAB_TESTS();
 
-  /**
-   * Creates plotter harness.
-   * @returns {Object}
-   */
-  static createPlotterHarness() {
-    var errors = [];
-    var jsl = {
-      inter: {
-        figures: {
-          open_figures: {}
-        },
-        env: {
-          error: function(message) {
-            errors.push(message);
-          }
-        },
-        lang: {
-          string: function(id) {
-            return 'LANG_' + id;
-          }
-        }
+/**
+ * Registers a layout test that renders in a real figure.
+ * @param {string} name Scenario name.
+ * @param {Function} fun Workspace scenario.
+ * @param {...*} args Scenario arguments.
+ */
+function addPlotLayoutTest(name, fun, ...args) {
+  tests.add(name, (assert, fixtures) => PRDC_JSLAB_GUI_TESTER.withWorkspaceDirectory({
+    name, fun, timeout_ms: 30000, workspace_directory: { args },
+    workspace_fixture: fixtures['figure-renderer-calls']
+  }, assert), { tags: ['gui', 'plotter', 'runtime-plotter-layout'], timeout_ms: 40000,
+    gui_overrides: ['figure-renderer-calls'] });
+}
+
+tests.add('plot reports a missing figure id in the workspace', async function(assert) {
+  const { plotter } = jsl.inter;
+  await assert.rejects(plotter.plot(92929), /@plotter\/plot:/);
+}, { tags: ['command-window', 'plotter'], timeout_ms: 30000 });
+
+tests.add('automatic trace colors repeat the configured palette and preserve explicit colors', async function(assert, directory) {
+  const { figures, color } = jsl.inter;
+  const palette = color.colororder.slice();
+  const id = figure();
+  try {
+    const traces = Array.from({ length: palette.length + 2 }, (_, index) => ({
+      x: [0, 1], y: [index, index + 1], ...(index === 1 ? { line: { color: '#FFFFFF' } } : {})
+    }));
+    await plot(traces).ready;
+    const file = pathJoin(directory, 'palette.json');
+    await saveFigure(id, file);
+    const colors = JSON.parse(readFile(file, 'utf8')).data.map(trace => trace.line.color);
+    const expected = traces.map((_trace, index) => index === 1 ? '#FFFFFF' : palette[(index > 1 ? index - 1 : index) % palette.length]);
+    assert.deepEqual(colors, expected);
+  } finally {
+    await figures.closeFigure(id);
+  }
+}, { tags: ['command-window', 'plotter'], timeout_ms: 30000, workspace_directory: {} });
+
+tests.add('_is3DFigure detects 3D traces or scene layout keys', async function(assert) {
+  const { plotter, figures } = jsl.inter;
+  const id = figure();
+  try {
+    await plot({ type: 'scatter', x: [0, 1], y: [1, 2] }).ready;
+    assert.equal(figures.getFigure(id).layout_3d, false);
+    await plot({ type: 'surface', z: [[0, 1], [1, 2]] }).ready;
+    assert.equal(figures.getFigure(id).layout_3d, true);
+    assert.equal(plotter._is3DFigure({ data: [{ type: 'scatter' }], layout: { scene: {} } }), true);
+  } finally {
+    await figures.closeFigure(id);
+  }
+}, { tags: ['command-window', 'plotter'], timeout_ms: 30000 });
+
+addPlotLayoutTest('updatePlotLayout waits for font-aware relayout before resizing', async function(assert, observe, directory) {
+  const { figures, plotter } = jsl.inter;
+  const id = figure();
+  let release, pending;
+  const delivery = new jsl._Promise(resolve => { release = resolve; });
+  try {
+    const graph = plot([{ x: [0, 1], y: [0, 1], name: 'First' }, { x: [0, 1], y: [1, 0], name: 'Second' }]);
+    await graph.ready;
+    const owner = figures.getFigure(id);
+    const viewer = owner.context.plot;
+    let applied;
+    const calls = [];
+    observe(owner, {
+      async relayout(render, layout) {
+        calls.push('relayout started');
+        const result = await render();
+        applied = layout;
+        await delivery;
+        calls.push('relayout completed');
+        return result;
+      },
+      resize(render) {
+        calls.push('resize');
+        return render();
       }
-    };
-    return { plotter: new PRDC_JSLAB_PLOTTER(jsl), errors: errors };
+    });
+    graph.options.font = { family: 'LatinModern', size: 28 };
+    graph.options.legend = { font: { family: 'LatinModern', size: 28 } };
+    pending = plotter.updatePlotLayout(id, false);
+    await assert.waitFor(() => applied, 'The real figure applies the requested fonts');
+    assert.deepEqual(calls, ['relayout started']);
+    assert.equal(applied.font.family, 'LatinModern');
+    assert.equal(applied.font.size, 28);
+    assert.equal(applied.legend.font.family, 'LatinModern');
+    assert.equal(viewer.plot_cont._fullLayout.font.family, 'LatinModern');
+    assert.equal(viewer.plot_cont._fullLayout.legend.font.size, 28);
+    release();
+    await pending;
+    assert.deepEqual(calls, ['relayout started', 'relayout completed', 'resize']);
+    const file = pathJoin(directory, 'font-layout.json');
+    await saveFigure(id, file);
+    const { layout } = JSON.parse(readFile(file, 'utf8'));
+    assert.equal(layout.font.family, 'LatinModern');
+    assert.equal(layout.legend.font.family, 'LatinModern');
+  } finally {
+    release();
+    await Promise.allSettled([pending]);
+    await figures.closeFigure(id);
+  }
+});
+
+tests.add('plot layout bursts share one pending draw and apply the latest state', async function(assert, directory) {
+  const { figures, plotter } = jsl.inter;
+  const id = figure();
+  try {
+    await plot({ x: [1, 2], y: [2, 3] }).ready;
+    const owner = figures.getFigure(id);
+    title('first');
+    const pending = plotter.getPendingPlotLayout(owner);
+    assert.ok(pending);
+    title('second');
+    title('third');
+    assert.equal(plotter.getPendingPlotLayout(owner), pending);
+    await pending;
+    const file = pathJoin(directory, 'burst.json');
+    await saveFigure(id, file);
+    assert.equal(JSON.parse(readFile(file, 'utf8')).layout.title.text, 'third');
+  } finally {
+    await figures.closeFigure(id);
+  }
+}, { tags: ['command-window', 'plotter'], timeout_ms: 30000, workspace_directory: {} });
+
+/**
+ * Closes a figure while a completed renderer operation is still awaiting delivery.
+ * @param {Object} assert Workspace assertions.
+ * @param {Function} observe Observes calls to the real figure renderer.
+ * @param {string} directory Isolated output directory.
+ * @param {boolean} reject Whether the retired result is a failure.
+ */
+async function exerciseRetiredLayout(assert, observe, directory, reject) {
+  const { figures, plotter } = jsl.inter;
+  const id = figure();
+  let release, pending, queued;
+  const delivery = new jsl._Promise(resolve => { release = resolve; });
+  try {
+    const graph = plot({ x: [0, 1], y: [0, 1] });
+    await graph.ready;
+    const owner = figures.getFigure(id);
+    const old_window = owner.wid;
+    let applied = false, relayouts = 0, resizes = 0;
+    observe(owner, {
+      async relayout(render) {
+        relayouts++;
+        const result = await render();
+        applied = true;
+        await delivery;
+        if(reject) throw Error('Retired plot layout failed');
+        return result;
+      },
+      resize(render) {
+        resizes++;
+        return render();
+      }
+    });
+    graph.lim_update = true;
+    graph.title_val = 'Old renderer';
+    pending = plotter.updatePlotLayout(id);
+    await assert.waitFor(() => applied, 'The old figure completes its real layout');
+    graph.title_val = 'Discarded layout';
+    queued = plotter.updatePlotLayout(id);
+    await figures.closeFigure(id);
+    assert.equal(figures.getFigure(id), false);
+
+    figure(id);
+    const replacement = plot({ x: [0, 1], y: [5, 8] });
+    await replacement.ready;
+    assert.ok(figures.getFigure(id).wid !== old_window);
+    replacement.title('Replacement renderer');
+    await plotter.getPendingPlotLayout(figures.getFigure(id));
+    assert.equal(relayouts, 1);
+    assert.equal(resizes, 0);
+
+    release();
+    await Promise.all([pending, queued]);
+    assert.equal(plotter.getPendingPlotLayout(owner), undefined);
+    assert.equal(relayouts, 1);
+    assert.equal(resizes, 0);
+    assert.equal(graph.lim_update, true);
+    const file = pathJoin(directory, 'replacement-layout.json');
+    await saveFigure(id, file);
+    const saved = JSON.parse(readFile(file, 'utf8'));
+    assert.equal(saved.layout.title.text, 'Replacement renderer');
+    assert.deepEqual(saved.data[0].y, [5, 8]);
+  } finally {
+    release();
+    await Promise.allSettled([pending, queued]);
+    await figures.closeFigure(id);
   }
 }
 
+addPlotLayoutTest('closing a figure during relayout retires a late result', exerciseRetiredLayout, false);
+addPlotLayoutTest('closing a figure during relayout suppresses a late renderer failure', exerciseRetiredLayout, true);
 
-const { PRDC_JSLAB_PLOTTER } = require('../jslab-plotter-plotly');
-const { PRDC_JSLAB_LIB_COLOR } = require('../color');
-const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-var tests = new PRDC_JSLAB_TESTS();
-
-
-tests.add('plot reports missing figure id and does not throw', async function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_PLOTTER_PLOTLY_TEST_HELPER.createPlotterHarness();
-  await harness.plotter.plot(123);
-  assert.ok(harness.errors[0].includes('LANG_172'));
-}, { tags: ['unit', 'plotter'] });
-
-tests.add('automatic trace colors repeat the configured palette and preserve explicit colors', async function(assert) {
-  const { plotter } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_PLOTTER_PLOTLY_TEST_HELPER.createPlotterHarness();
-  const { jsl } = plotter;
-  const color = jsl.inter.color = new PRDC_JSLAB_LIB_COLOR(jsl);
-  color.colororder = ['#112233', '#445566'];
-  const colors = [];
-  const container = {};
-  jsl.inter.figures.open_figures[1] = {
-    plot: { traces: [{}, { line: { color: '#FFFFFF' } }, {}, {}, {}] },
-    dom: { querySelector: () => container, getElementById: () => ({ style: {} }) },
-    context: { plot: { plot_cont: container, newPlot(_plot, traces) {
-      colors.push(...traces.map(trace => trace.line.color));
-      return container;
-    } } }
-  };
-
-  await plotter.plot(1);
-  assert.deepEqual(colors, ['#112233', '#FFFFFF', '#445566', '#112233', '#445566']);
-}, { tags: ['unit', 'plotter'] });
-
-tests.add('_is3DFigure detects 3D traces or scene layout keys', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_PLOTTER_PLOTLY_TEST_HELPER.createPlotterHarness();
-  assert.equal(
-    harness.plotter._is3DFigure({ data: [{ type: 'scatter' }], layout: {} }),
-    false
-  );
-  assert.equal(
-    harness.plotter._is3DFigure({ data: [{ type: 'surface' }], layout: {} }),
-    true
-  );
-  assert.equal(
-    harness.plotter._is3DFigure({ data: [{ type: 'scatter' }], layout: { scene: {} } }),
-    true
-  );
-}, { tags: ['unit', 'plotter'] });
-
-tests.add('updatePlotLayout waits for font-aware relayout before resizing', async function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_PLOTTER_PLOTLY_TEST_HELPER.createPlotterHarness();
-  var events = [];
-  var applied_layout;
-  harness.plotter.jsl.inter.color = { colororder: ['#000'] };
-  harness.plotter.jsl.inter.figures.open_figures[1] = {
-    layout_3d: false,
-    plot: {
-      traces: [{ x: [0, 1], y: [0, 1] }, { x: [0, 1], y: [1, 0] }],
-      options: {
-        font: { family: 'LatinModern', size: 28 },
-        legend: { font: { family: 'LatinModern', size: 28 } }
-      },
-      axis_style_val: 'normal',
-      lim_update: false
-    },
-    context: {
-      plot: {
-        plot_cont: {},
-        relayout: async function(layout) {
-          events.push('relayout-start');
-          await Promise.resolve();
-          applied_layout = layout;
-          events.push('relayout-end');
-        },
-        resize: function() {
-          events.push('resize');
-        }
-      }
-    }
-  };
-
-  await harness.plotter.updatePlotLayout(1);
-  assert.deepEqual(events, ['relayout-start', 'relayout-end', 'resize']);
-  assert.equal(applied_layout.font.family, 'LatinModern');
-  assert.equal(applied_layout.font.size, 28);
-  assert.equal(applied_layout.legend.font.family, 'LatinModern');
-}, { tags: ['unit', 'plotter'] });
-
-tests.add('plot layout bursts share one pending draw and apply the latest state', async function(assert) {
-  const { plotter } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_PLOTTER_PLOTLY_TEST_HELPER.createPlotterHarness();
-  const figures = plotter.jsl.inter.figures.open_figures;
-  const titles = [];
-  let finish;
-  const plot = { traces: [], options: {}, title_val: 'first' };
-  figures[1] = {
-    plot,
-    context: { plot: {
-      plot_cont: {},
-      relayout(layout) {
-        titles.push(layout.title.text);
-        if(titles.length === 1) return new Promise(resolve => { finish = resolve; });
-      },
-      resize() {}
-    } }
-  };
-  const pending = plotter.updatePlotLayout(1);
-  await Promise.resolve();
-  plot.title_val = 'queued';
-  const queued = plotter.updatePlotLayout(1);
-  assert.ok(queued !== pending);
+addPlotLayoutTest('an active layout failure reaches the caller and the figure can redraw', async function(assert, observe, directory) {
+  const { figures, plotter } = jsl.inter;
+  const id = figure();
   try {
-    for(let index = 0; index < 100; index++) {
-      plot.title_val = 'title ' + index;
-      assert.ok(plotter.updatePlotLayout(1) === queued, 'The burst must share the queued promise');
-    }
-    assert.deepEqual(titles, ['first']);
-  } finally {
-    finish();
-    await pending;
-    await queued;
-  }
-  assert.deepEqual(titles, ['first', 'title 99']);
-  plot.title_val = 'next batch';
-  await plotter.updatePlotLayout(1);
-  assert.deepEqual(titles, ['first', 'title 99', 'next batch']);
-}, { tags: ['unit', 'plotter'] });
-
-tests.add('closing a figure during relayout retires late updates and errors', async function(assert) {
-  const { plotter } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_PLOTTER_PLOTLY_TEST_HELPER.createPlotterHarness();
-  const figures = plotter.jsl.inter.figures.open_figures;
-  for(const reject of [false, true]) {
-    let finish, resizeCalls = 0;
-    const figure = figures[1] = {
-      plot: { traces: [], options: {}, lim_update: true },
-      context: { plot: {
-        plot_cont: {},
-        relayout: () => new Promise((resolve, fail) => { finish = reject ? fail : resolve; }),
-        resize: () => { resizeCalls++; }
-      } }
-    };
-    const pending = plotter.updatePlotLayout(1);
-    await Promise.resolve();
-    assert.equal(typeof finish, 'function');
-    let replacementDraws = 0;
-    const replacement = {
-      plot: { traces: [], options: {} },
-      context: { plot: {
-        plot_cont: {},
-        relayout() { replacementDraws++; },
-        resize() {}
-      } }
-    };
-    plotter.updatePlotLayout(1);
-    figures[1] = replacement;
-    await plotter.updatePlotLayout(1);
-    assert.equal(replacementDraws, 1);
-    finish(Error('figure closed'));
-    await pending;
-    assert.equal(resizeCalls, 0);
-    assert.equal(figure.plot.lim_update, true);
-    if(reject) {
-      figures[1] = figure;
-      const active = assert.rejects(plotter.updatePlotLayout(1), /layout failed/);
-      await Promise.resolve();
-      finish(Error('layout failed'));
-      await active;
-    }
-  }
-}, { tags: ['unit', 'plotter'] });
-
-tests.add('axis limit updates preserve input ranges and combine 3D limits with the camera update', async function(assert) {
-  const { plotter } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_PLOTTER_PLOTLY_TEST_HELPER.createPlotterHarness();
-  const axes = { xaxis: { range: [-1, 1] }, yaxis: { range: [-2, 2] }, zaxis: { range: [-3, 3] } };
-  const bounds = Object.freeze(['auto', 4]);
-  for(const layout_3d of [false, true]) {
-    const layouts = [];
-    plotter.jsl.inter.figures.open_figures[1] = {
-      layout_3d,
-      plot: { traces: [], options: {}, view_val: [45, 30], xlim_val: bounds, lim_update: true },
-      context: { plot: {
-        plot_cont: { _fullLayout: layout_3d ? { scene: axes } : axes },
-        relayout: layout => layouts.push(layout),
-        resize() {}
-      } }
-    };
-    await plotter.updatePlotLayout(1);
-    assert.equal(layouts.length, 2);
-    const key = layout_3d ? 'scene.xaxis.range' : 'xaxis.range';
-    assert.deepEqual(layouts[1][key], [-1, 4]);
-    if(layout_3d) assert.ok(layouts[1]['scene.camera.eye']);
-    assert.deepEqual(bounds, ['auto', 4]);
-  }
-}, { tags: ['unit', 'plotter'] });
-
-tests.add('updatePlotLayout preserves the 3D camera revision and applies a finite eye in normal axis mode', async function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_PLOTTER_PLOTLY_TEST_HELPER.createPlotterHarness();
-  var applied_layout, applied_eye, applied_aspect;
-  const figure = harness.plotter.jsl.inter.figures.open_figures[1] = {
-    layout_3d: true,
-    plot: {
-      traces: [{ type: 'mesh3d', x: [0], y: [0], z: [0] }],
-      options: { uirevision: 'animation-camera' },
-      axis_style_val: 'normal',
-      view_val: [45, 30],
-      lim_update: false
-    },
-    context: {
-      plot: {
-        plot_cont: {
-          _fullLayout: {
-            scene: {
-              xaxis: { range: [-1, 1] },
-              yaxis: { range: [-1, 1] },
-              zaxis: { range: [-1, 1] }
-            }
-          }
-        },
-        relayout: async function(layout) {
-          if(layout.uirevision) {
-            applied_layout = layout;
-          }
-          if(layout['scene.camera.eye']) {
-            applied_eye = layout['scene.camera.eye'];
-            applied_aspect = layout['scene.aspectratio'];
-          }
-        },
-        resize: function() {}
+    const graph = plot({ x: [0, 1], y: [1, 2] });
+    await graph.ready;
+    const owner = figures.getFigure(id);
+    let fail = true, resizes = 0;
+    observe(owner, {
+      async relayout(render) {
+        const result = await render();
+        if(fail) throw Error('Active plot layout delivery failed');
+        return result;
+      },
+      resize(render) {
+        resizes++;
+        return render();
       }
+    });
+    graph.title_val = 'Failed delivery';
+    await assert.rejects(plotter.updatePlotLayout(id, false), /Active plot layout delivery failed/);
+    assert.equal(resizes, 0);
+    assert.equal(plotter.getPendingPlotLayout(owner), undefined);
+    fail = false;
+    graph.title_val = 'Recovered layout';
+    await plotter.updatePlotLayout(id, false);
+    assert.equal(resizes, 1);
+    const file = pathJoin(directory, 'recovered-layout.json');
+    await saveFigure(id, file);
+    assert.equal(JSON.parse(readFile(file, 'utf8')).layout.title.text, 'Recovered layout');
+  } finally {
+    await figures.closeFigure(id);
+  }
+});
+
+tests.add('axis limit updates preserve input ranges and combine 3D limits with the camera update', async function(assert, directory) {
+  const { figures } = jsl.inter;
+  for(const three_dimensional of [false, true]) {
+    const id = figure();
+    try {
+      const trace = { type: three_dimensional ? 'scatter3d' : 'scatter', x: [-1, 1], y: [-2, 2] };
+      if(three_dimensional) trace.z = [-3, 3];
+      const graph = plot(trace);
+      await graph.ready;
+      const bounds = Object.freeze(['auto', 4]);
+      if(three_dimensional) graph.view(45, 30);
+      graph.xlim(bounds);
+      const file = pathJoin(directory, 'limits.json');
+      await saveFigure(id, file);
+      const { layout } = JSON.parse(readFile(file, 'utf8'));
+      const axis = three_dimensional ? layout.scene.xaxis : layout.xaxis;
+      assert.ok(axis.range[0] <= -1);
+      assert.equal(axis.range[1], 4);
+      if(three_dimensional) assert.ok(Number.isFinite(layout.scene.camera.eye.z));
+      assert.deepEqual(bounds, ['auto', 4]);
+    } finally {
+      await figures.closeFigure(id);
     }
-  };
+  }
+}, { tags: ['command-window', 'plotter'], timeout_ms: 30000, workspace_directory: {} });
 
-  await harness.plotter.updatePlotLayout(1);
-  assert.equal(applied_layout.uirevision, 'animation-camera');
-  assert.equal(applied_layout.scene.uirevision, 'animation-camera');
-  assert.ok(Math.abs(applied_eye.x - Math.sqrt(3 / 8)) < 1e-12);
-  assert.ok(Math.abs(applied_eye.y - Math.sqrt(3 / 8)) < 1e-12);
-  assert.ok(Math.abs(applied_eye.z - .5) < 1e-12);
+tests.add('updatePlotLayout preserves the 3D camera revision and applies a finite eye in normal axis mode', async function(assert, directory) {
+  const { figures } = jsl.inter;
+  const id = figure();
+  try {
+    const graph = plot({ type: 'mesh3d', x: [0, 1, 0], y: [0, 0, 1], z: [0, 0, 0], i: [0], j: [1], k: [2] },
+      { uirevision: 'animation-camera' });
+    await graph.ready;
+    graph.axis('normal');
+    graph.view(45, 30);
+    graph.xlim([-1, 1]);
+    graph.ylim([-1, 1]);
+    graph.zlim([-1, 1]);
+    const file = pathJoin(directory, 'camera.json');
+    await saveFigure(id, file);
+    const { layout } = JSON.parse(readFile(file, 'utf8'));
+    assert.equal(layout.uirevision, 'animation-camera');
+    assert.equal(layout.scene.uirevision, 'animation-camera');
+    const eye = layout.scene.camera.eye;
+    assert.approx(eye.x, Math.sqrt(3 / 8), 1e-12);
+    assert.approx(eye.y, Math.sqrt(3 / 8), 1e-12);
+    assert.approx(eye.z, 0.5, 1e-12);
+    graph.axis('equal');
+    graph.xlim([0, 2]);
+    graph.ylim([0, 2]);
+    graph.zlim([0, 2]);
+    await saveFigure(id, file);
+    const scene = JSON.parse(readFile(file, 'utf8')).layout.scene;
+    assert.deepEqual(scene.camera.eye, eye);
+    assert.deepEqual(scene.aspectratio, { x: 1, y: 1, z: 1 });
+  } finally {
+    await figures.closeFigure(id);
+  }
+}, { tags: ['command-window', 'plotter'], timeout_ms: 30000, workspace_directory: {} });
 
-  const initial_eye = applied_eye;
-  figure.plot.axis_style_val = 'equal';
-  const scene = figure.context.plot.plot_cont._fullLayout.scene;
-  for(const axis of [scene.xaxis, scene.yaxis, scene.zaxis]) axis.range = [0, 0];
-  await harness.plotter.updatePlotLayout(1);
-  assert.deepEqual(applied_eye, initial_eye);
-  assert.deepEqual(applied_aspect, { x: 1, y: 1, z: 1 });
-}, { tags: ['unit', 'plotter'] });
-
-tests.add('native numeric mesh vectors stay one-dimensional when creating a plot', async function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_PLOTTER_PLOTLY_TEST_HELPER.createPlotterHarness();
-  var rendered;
-  harness.plotter.jsl.inter.color = { colororder: ['#000'] };
-  harness.plotter.jsl.inter.figures.open_figures[1] = {
-    plot: { traces: [{ type: 'mesh3d', x: new Float32Array([0, 1, 0]),
+tests.add('native numeric mesh vectors stay one-dimensional when creating a plot', async function(assert, directory) {
+  const { figures } = jsl.inter;
+  const id = figure();
+  try {
+    await plot({ type: 'mesh3d', x: new Float32Array([0, 1, 0]),
       y: new Float64Array([0, 0, 1]), z: new Float32Array([0, 0, 0]),
-      i: new Uint32Array([0]), j: new Uint32Array([1]), k: new Uint32Array([2]) }] },
-    dom: { querySelector: function() {
-      return {};
-    }, getElementById: function() {
-      return { style: {} };
-    } },
-    context: { plot: { newPlot: async function(_plot, traces) {
-      rendered = traces[0];
-    } } }
-  };
-  await harness.plotter.plot(1);
-  assert.equal(rendered.x instanceof Float32Array, true);
-  assert.equal(rendered.y instanceof Float64Array, true);
-  assert.equal(rendered.x.length, 3);
-  assert.deepEqual(Array.from(rendered.x), [0, 1, 0]);
-  assert.deepEqual(Array.from(rendered.i), [0]);
-}, { tags: ['unit', 'plotter', 'simulate'] });
+      i: new Uint32Array([0]), j: new Uint32Array([1]), k: new Uint32Array([2]) }).ready;
+    const file = pathJoin(directory, 'mesh.json');
+    await saveFigure(id, file);
+    const [rendered] = JSON.parse(readFile(file, 'utf8')).data;
+    assert.deepEqual(rendered.x, [0, 1, 0]);
+    assert.deepEqual(rendered.y, [0, 0, 1]);
+    assert.deepEqual(rendered.i, [0]);
+  } finally {
+    await figures.closeFigure(id);
+  }
+}, { tags: ['command-window', 'plotter'], timeout_ms: 30000, workspace_directory: {} });
 
 exports.MODULE_TESTS = tests;

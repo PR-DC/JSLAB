@@ -6,1297 +6,1956 @@
  */
 
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { guiTest, sent } = require('../../dev/component-test-utils');
+const fs = require('node:fs');
+const path = require('node:path');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+const { filePickerHostCommand } = require('../../../tester/fixtures/file-picker');
+const { simulateMechanism, withSimulateAnimation, withSimulateEditor, withSimulateProject } = require('../../../tester/fixtures/simulate');
 var tests = new PRDC_JSLAB_TESTS();
-if(!globalThis.__JSLAB_GUI_COMPONENT__) {
-  exports.MODULE_TESTS = tests;
-  return;
+
+/** Selects the language through the visible Main window settings. */
+async function selectMainLanguage(main, selected) {
+  await main.click('#settings-menu');
+  await main.selectOption('#settings-container .set-language', selected);
+  await main.click('#settings-close');
+  await main.waitVisible('#settings-container', false);
 }
 
-guiTest(tests, 'simulate', 'Simulate brings its unsaved project forward and respects shutdown choices',
-  ['#close-dialog-cancel', '#close-dialog-discard', '#close-dialog-save'], async function(assert, fixture) {
-    const controller = fixture.window.win_simulate;
-    const dialog = fixture.query('#close-dialog-cont');
-    assert.equal(await controller.confirmProjectClose(), true);
-    fixture.input('#simulate-stop-time', '42');
-    let closing = controller.confirmProjectClose();
-    assert.equal(dialog.hidden, false);
-    sent(assert, fixture, 'MainProcess', 'focus-win');
-    fixture.click('#close-dialog-cancel');
-    assert.equal(await closing, false);
-    closing = controller.confirmProjectClose();
-    fixture.click('#close-dialog-discard');
-    assert.equal(await closing, true);
-    assert.equal(fixture.query('#simulate-stop-time').value, '42');
-    fixture.setDialogResult({ canceled: false, file_path: 'saved.jslmo' });
-    closing = controller.confirmProjectClose();
-    fixture.click('#close-dialog-save');
-    assert.equal(await closing, true);
-    assert.equal(await controller.confirmProjectClose(), true);
-    assert.ok(fixture.calls.some(call => call[0] === 'JSLAB_SIMULATE_SAVE' && call[1].simulation.stop_time === '42'));
-  });
+/** Applies the language through the main window while keeping the Simulate project open. */
+async function setSimulateLanguage(editor, selected) {
+  const { main } = gui_test_app;
+  if(await main.evaluate(() => language.lang) === selected) return;
+  if(globalThis.gui_desktop) {
+    await main.evaluate(() => win_main.platform.host.send('MainProcess', 'focus-win'));
+  } else {
+    await main.click('[data-window-id="simulate-window"] .web-window-system-action[title-str="603"]');
+  }
+  try {
+    await selectMainLanguage(main, selected);
+  } finally {
+    await main.click('#simulate-menu');
+  }
+  await editor.waitFor(selected => language.lang === selected, 'Simulate receives the selected interface language', 10000, selected);
+}
 
-guiTest(tests, 'simulate', 'Simulate keeps hidden visual components editable without drawing their blocks or wires',
-  [], async function(assert, fixture) {
-    var controller = fixture.window.win_simulate;
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-component').length === 4;
-    },
-    'initial diagram');
-    var component = controller.model.components.find(function(item) {
-      return item.name == 'source';
-    });
-    component.placement.visible = false;
-    controller.renderDiagram();
-    controller.renderTree();
-    assert.ok(fixture.document.querySelector('[data-component="source"].simulate-tree-item'));
-    assert.equal(fixture.document.querySelector('.simulate-tree-status'), null);
-    assert.equal(fixture.document.querySelector('.simulate-component[data-component="source"]'), null);
-    assert.equal(fixture.document.querySelectorAll('.simulate-component').length, 3);
-    assert.equal(fixture.document.querySelectorAll('.simulate-connection').length, 1);
-    assert.equal(controller.model.components.includes(component), true);
-    assert.equal(controller.model.connections.length, 2);
-  });
+/** Builds a library folder for selection through the real file input. */
+async function writeLibraryInputFolder(files, folder, assets) {
+  await Promise.all(Object.entries(assets).map(([name, data]) => files.write(folder + '/' + name, data)));
+  return files.directory(folder);
+}
 
-guiTest(tests, 'simulate', 'Simulate renders parsed parameters, components and wires',
-  ['#simulate-diagram-fit'], async function(assert, fixture) {
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-component').length === 4;
-    }, 'parsed Modelica diagram');
-    assert.equal(fixture.document.querySelectorAll('.simulate-parameter input[data-field="value"]').length, 1);
-    assert.equal(fixture.document.querySelectorAll('.simulate-connection').length, 2);
-    assert.equal(fixture.document.querySelectorAll('.component-icon').length, 4);
-    assert.equal(fixture.document.querySelectorAll('.component-name-background').length, 0);
-    assert.ok(fixture.document.querySelector('.icon-table-paper'));
-    assert.ok(fixture.document.querySelector('.icon-steel'));
-    assert.ok(fixture.query('.simulate-connection').getAttribute('style').includes('0, 0, 127'));
-    var icon_types = [
-      'Modelica.Mechanics.MultiBody.World', 'Modelica.Mechanics.MultiBody.Parts.Fixed',
-      'Modelica.Mechanics.MultiBody.Joints.Revolute', 'Modelica.Mechanics.MultiBody.Joints.Spherical',
-      'Modelica.Mechanics.MultiBody.Joints.Assemblies.JointSSR',
-      'Modelica.Mechanics.MultiBody.Parts.BodyShape', 'Modelica.Mechanics.MultiBody.Parts.FixedTranslation',
-      'Modelica.Mechanics.MultiBody.Parts.Body', 'Modelica.Mechanics.Rotational.Sources.Position',
-      'Modelica.Blocks.Sources.TimeTable'
-    ];
-    icon_types.forEach(function(type) {
-      var group = fixture.document.createElementNS('http://www.w3.org/2000/svg', 'g');
-      fixture.window.drawComponentIcon(group, { type: type }, 20, 20);
-      assert.ok(group.querySelector('.component-icon'));
-      assert.equal(group.querySelector('.icon-block'), null);
-    });
-    var world_group = fixture.document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    fixture.window.drawComponentIcon(world_group, { type: 'Modelica.Mechanics.MultiBody.World' }, 20, 20);
-    assert.equal(world_group.querySelector('.icon-world'), null);
-    assert.equal(world_group.querySelectorAll('.icon-world-gravity').length, 1);
-    assert.equal(world_group.querySelectorAll('.icon-axis-label').length, 2);
-    assert.equal(world_group.querySelector('.icon-gravity-label').textContent, 'g');
-    var joint = { name: 'leg1', type: 'Modelica.Mechanics.MultiBody.Joints.Assemblies.JointSSR' };
-    assert.deepEqual(fixture.window.componentPortLocal({ label: 'frame_a' }, 18, 18, [], joint), { x: 9, y: 0 });
-    assert.deepEqual(fixture.window.componentPortLocal({ label: 'frame_b' }, 18, 18, [], joint), { x: -9, y: 0 });
-    assert.deepEqual(fixture.window.componentPortLocal({ label: 'frame_ib' }, 18, 18, [], joint), { x: 0, y: 9 });
-    assert.deepEqual(fixture.window.componentPortLocal({ label: 'axis' }, 18, 18, [], joint), { x: 0, y: -9 });
-    var lower_rod = { name: 'lowerRod1', type: 'Modelica.Mechanics.MultiBody.Parts.Body' };
-    assert.deepEqual(fixture.window.componentPortLocal({ label: 'frame_a' }, 10, 10, [], lower_rod),
-      { x: 0, y: -5 });
-    assert.equal(fixture.window.segmentIntersectsBox(
-      { x: -55, y: -93 }, { x: -8, y: -93 },
-      { left: -49, right: -35, top: -92, bottom: -78 }, 2), true);
-    fixture.click('.simulate-tree-item');
-    fixture.click('.simulate-tree-item:nth-child(2)');
-    assert.ok(fixture.query('.simulate-tree-root').textContent.endsWith('.jslmo'));
-    fixture.query('.simulate-tree-root').dispatchEvent(new fixture.window.MouseEvent('dblclick', { bubbles: true }));
-    assert.equal(fixture.query('#simulate-parameters-dialog').hidden, false);
-    fixture.click('#simulate-parameters-cancel');
-    fixture.query('.simulate-tree-item:nth-child(2)').dispatchEvent(new fixture.window.MouseEvent('dblclick', { bubbles: true }));
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-property-row').length === 2;
-    }, 'component property schema');
-    assert.equal(fixture.query('#simulate-component-dialog').hidden, false);
-    assert.equal(fixture.document.querySelectorAll('.simulate-property-row').length, 2);
-    assert.equal(fixture.document.querySelectorAll('.simulate-property-row:not(.simulate-property-head)').length, 2);
-    assert.equal(fixture.document.querySelectorAll('.simulate-property-row select').length, 1);
-    assert.ok(fixture.query('.simulate-property-choice').textContent.includes('Yes'));
-    assert.equal(fixture.window.modelicaValueToJSLAB('{1, 2, 3}', false), '[1, 2, 3]');
-    assert.equal(fixture.window.modelicaValueToJSLAB('(start = {0, 0, 0})', true), '[0, 0, 0]');
-    assert.equal(fixture.window.modelicaValueToJSLAB('[0, 1; 2, 3]', false), '[[0, 1], [2, 3]]');
-    assert.equal(fixture.window.modelicaValueToJSLAB('from_deg(30)', false),
-      '((30) * pi / 180)');
-    fixture.input('#simulate-component-name', 'sourceRenamed', 'input');
-    fixture.input('.simulate-property-row input', 'gain * 2', 'input');
-    fixture.click('#simulate-component-apply');
-    assert.equal(fixture.window.component_bindings.get('sourceRenamed\u0000gain'), 'gain * 2');
-    assert.ok(!fixture.window.editor.getValue().includes('// JSLAB component bindings:'));
-    assert.equal(fixture.window.replaceModelicaIdentifier('x = source; // source\n"source"', 'source', 'renamed'),
-      'x = renamed; // source\n"source"');
-    assert.equal(fixture.document.querySelector('#simulate-view-switch'), null);
-    assert.equal(fixture.document.querySelector('#simulate-code'), null);
-    fixture.click('#simulate-diagram-fit');
-    fixture.query('.simulate-component').dispatchEvent(new fixture.window.MouseEvent('dblclick', { bubbles: true }));
-    assert.equal(fixture.query('#simulate-component-dialog').hidden, false);
-  });
-
-guiTest(tests, 'simulate', 'Simulate fits the diagram once for requests in the same frame',
-  ['#simulate-diagram-fit'], async function(assert, fixture) {
-    const { window } = fixture;
-    const controller = window.win_simulate;
-    await fixture.waitFor(() => fixture.document.querySelector('.simulate-tree-root'), 'project tree');
-    await new Promise(resolve => window.requestAnimationFrame(resolve));
-    let fits = 0;
-    controller.fitDiagram = () => {
-      fits++;
-      controller.diagram_fitted = true;
-    };
-    fixture.click('.simulate-tree-root');
-    fixture.click('#simulate-diagram-fit');
-    fixture.click('#simulate-diagram-fit');
-    await new Promise(resolve => window.requestAnimationFrame(resolve));
-    assert.equal(fits, 1);
-    fixture.click('#simulate-diagram-fit');
-    await new Promise(resolve => window.requestAnimationFrame(resolve));
-    assert.equal(fits, 2);
-  });
-
-guiTest(tests, 'simulate', 'Simulate automatic icon labels fit at different diagram scales',
-  [], async function(assert, fixture) {
-    const { renderAnnotation, readMetadata } = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
-    await fixture.document.fonts.ready;
-    for(const size of [20, 60, 200]) {
-      var svg = fixture.document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      svg.setAttribute('viewBox', '-250 -250 500 500');
-      svg.setAttribute('width', '500');
-      svg.setAttribute('height', '500');
-      svg.style.cssText = 'position:fixed;left:-10000px;top:-10000px';
-      fixture.document.body.appendChild(svg);
-      for(const type of ['Modelica.Blocks.Continuous.LowpassButterworth', 'Modelica.Electrical.Digital.Delay.InertialDelaySensitiveVector']) {
-        renderAnnotation(svg, readMetadata('library-graphics.json')[type], { name: 'block', modifiers: [] }, size, size);
-      }
-      var labels = svg.querySelectorAll('text[data-text-extent]');
-      assert.ok(labels.length > 1);
-      labels.forEach(function(text) {
-        var extent = JSON.parse(text.getAttribute('data-text-extent')), bounds = text.getBBox();
-        if(extent[0] > 0) {
-          assert.ok(bounds.width <= extent[0] + 1, text.textContent + ' width at ' + size);
+if(globalThis.gui_test_app) {
+  tests.add('Closing Simulate during a workspace solve settles the pending command', async function(assert, fixtures) {
+    const { main } = gui_test_app;
+    const tester = PRDC_JSLAB_GUI_TESTER;
+    const name = 'RetiredWorkspaceSolve';
+    const model = 'model ' + name + '\n  Real x(start=1, fixed=true);\nequation\n  der(x)=-x;\nend ' + name + ';';
+    const requests = fixtures['simulate-request-observation'];
+    const expected = await main.evaluate(() => language.currentString(675));
+    await withSimulateProject(assert, name, model, async (open, file) => {
+      await open(async (editor, { requestClose, waitClosed }) => {
+        await editor.click('#simulate-check');
+        await editor.waitFor(() => !win_simulate.busy && !!win_simulate.compiler.worker,
+          'the real Simulate compiler is ready for workspace requests', 90000);
+        await fixtures['simulate-worker-reply'](editor, { command: 'compile', request: { action: 'simulate' } }, async gate => {
+          const running = tester.runWorkspaceTest({
+            name: 'wait for a workspace solve whose editor closes', return_value: true, timeout_ms: 100000,
+            fun: async function(assert) {
+              try {
+                await simulate(undefined, { run: true });
+                return { success: true };
+              } catch(error) {
+                return { success: false, error: error.message };
+              }
+            }
+          }, assert);
+          void running.catch(() => {});
+          try {
+            const reply = await assert.waitFor(gate.ready, 'the real workspace solver reply is held', 90000);
+            assert.equal(reply.success, true);
+            const current = (await requests.status()).open.at(-1);
+            assert.ok(current.id);
+            if(globalThis.gui_desktop) {
+              const id = await editor.evaluate(() => win_simulate.automation_request.id);
+              await requests.sendForeignReply(id);
+              assert.deepEqual((await requests.status()).open.at(-1), current);
+              assert.equal(await main.evaluate(() => win_main.evaluating), true);
+            }
+            await requestClose();
+            await waitClosed();
+            const result = await running;
+            assert.equal(result.success, false);
+            assert.ok([expected, 'Solver stopped.'].includes(result.error), result.error);
+            assert.deepEqual((await requests.status()).open.at(-1), { id: current.id, result: false });
+          } finally {
+            await gate.release();
+            await running;
+          }
+        });
+      });
+      await withSimulateEditor(assert, async editor => {
+        assert.equal(await editor.evaluate(() => win_simulate.model?.name), name);
+      }, () => tester.runWorkspaceTest({
+        name: 'the workspace opens a replacement Simulate editor after the cancelled solve', timeout_ms: 60000,
+        fun: async function(assert, file, name) {
+          const result = await simulate(file);
+          assert.equal(result.success, true);
+          assert.equal(result.model, name);
         }
-        if(extent[1] > 0) {
-          assert.ok(bounds.height <= extent[1] + 1, text.textContent + ' height at ' + size);
+      }, assert, file, name));
+    }, { stop_time: 0.1, intervals: 5 });
+  }, { tags: ['gui', 'simulate', 'simulate-workspace-retirement'],
+    gui_overrides: ['simulate-worker-reply', 'simulate-request-observation'], timeout_ms: 225000 });
+
+  if(globalThis.gui_desktop) {
+    tests.add('Retiring the Electron workspace cancels its real pending Simulate solve before relaunch', async function(assert, fixtures) {
+      const tester = PRDC_JSLAB_GUI_TESTER;
+      await fixtures['native-app-shutdown'](async ({ main, profile, withWindow, watchSimulateRetirement, withRelaunchedWindow, exited }) => {
+        const filename = path.join(profile, 'RetiredSolve.jslmo');
+        const recordPath = path.join(profile, 'simulate-workspace-retirement.json');
+        fs.writeFileSync(filename, JSON.stringify({ format: 'JSLAB Simulate', version: 1,
+          source: 'model RetiredSolve\n  Real x(start=1, fixed=true);\nequation\n  der(x) = -x;\nend RetiredSolve;',
+          simulation: { stop_time: 0.1, intervals: 5 } }));
+        await tester.runCommand(main, `await simulate(${JSON.stringify(filename)});`, 'gui-native-retirement-model-opened');
+        await withWindow('simulate', async editor => {
+          await editor.waitFor(() => win_simulate.model?.name === 'RetiredSolve' && !win_simulate.busy,
+            'the isolated Simulate window loads its real project');
+          await editor.click('#simulate-check');
+          await editor.waitFor(() => !win_simulate.busy && !!win_simulate.compiler.worker, 'the real compiler is ready', 90000);
+          await fixtures['simulate-worker-reply'](editor, { command: 'compile', request: { action: 'simulate' } }, async gate => {
+            await main.evaluate(() => win_main.platform.host.send('MainProcess', 'focus-win'));
+            await main.waitFor(() => document.hasFocus(), 'the isolated Command Window can start the solve');
+            await tester.submitCommand(main, 'await simulate(undefined, { run: true });');
+            const reply = await assert.waitFor(gate.ready, 'the workspace solve reaches the real solver reply boundary', 90000);
+            assert.equal(reply.success, true);
+            await watchSimulateRetirement();
+            await withWindow('sandbox', sandbox => tester.duringManagedClose(sandbox, sandbox,
+              () => sandbox.evaluate(() => { process.crash(); })));
+            assert.deepEqual(await assert.waitFor(exited, 'the isolated app exits after the workspace renderer loss', 20000),
+              { code: 1, signal: null });
+          });
+        });
+        const { request, cancelled, pending } = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
+        assert.ok(request > 0);
+        assert.deepEqual(cancelled, [request]);
+        assert.equal(pending, 0);
+        await withRelaunchedWindow(main => tester.runCommand(main,
+          'if(6 * 7 !== 42) throw Error("The replacement workspace could not evaluate");', 'gui-retired-solver-workspace-relaunched'));
+      });
+    }, { tags: ['gui', 'simulate', 'simulate-workspace-retirement'],
+      gui_overrides: ['native-app-shutdown', 'simulate-worker-reply'], timeout_ms: 175000,
+      expected_runtime_errors: [/^\[CODE-1\] Render gone error: Sandbox window render gone error:\{\} \{"reason":"crashed","exitCode":-?\d+\}$/] });
+  }
+
+  tests.add('Simulate shows a localized diagnostic from the real compiler', async function(assert) {
+    const requestStart = globalThis.gui_requests?.length;
+    const source = 'model CompilerDiagnostic\n  Real x;\nequation\n  x = missingValue;\nend CompilerDiagnostic;\n';
+    await withSimulateProject(assert, 'CompilerDiagnostic', source, open => open(async editor => {
+      const original = await editor.evaluate(() => language.lang);
+      try {
+        await setSimulateLanguage(editor, 'rsc');
+        await editor.click('#simulate-check');
+        const diagnostic = await editor.waitFor(() => {
+          const output = document.querySelector('#simulate-output');
+          const row = output.querySelector('.error .simulate-output-text');
+          if(win_simulate.busy || !row) return false;
+          return { message: row.textContent, messages: output.textContent,
+            consoleOpen: !document.getElementById('simulate-console').classList.contains('collapsed'),
+            statusActive: document.getElementById('simulate-compiler-status').classList.contains('active') };
+        }, 'the genuine compiler diagnostic is visible after checking the model', 120000);
+        assert.ok(diagnostic.message.includes('Грешка') && diagnostic.message.includes('missingValue'), diagnostic.message);
+        assert.equal(diagnostic.consoleOpen, true);
+        assert.equal(diagnostic.statusActive, false);
+        assert.ok(!diagnostic.messages.includes('index.json'), diagnostic.messages);
+      } finally {
+        await setSimulateLanguage(editor, original);
+      }
+    }));
+    if(requestStart !== undefined) {
+      assert.deepEqual(gui_requests.slice(requestStart).filter(url => /\/packages\/[^/?]+\.zip/.test(url)), []);
+    }
+  }, { tags: ['gui', 'simulate', 'simulate-compiler-diagnostic'], timeout_ms: 150000 });
+
+  tests.add('Simulate checks, builds, cancels and solves a mechanism with manual and scripted playback', async function(assert, fixtures) {
+    const tester = PRDC_JSLAB_GUI_TESTER;
+    const { main } = gui_test_app;
+    const name = 'GuiCompilerMechanism';
+    const title = name + '.jslmo';
+    const source = simulateMechanism(name);
+    await withSimulateProject(assert, name, source, async open => {
+      await open(async editor => {
+        for(const action of ['check', 'build', 'simulate']) {
+          if(action === 'simulate') {
+            const sampleCount = () => editor.evaluate(() => win_simulate.result?.data?.time?.length ?? 0);
+            const beforeCancel = await sampleCount();
+            await fixtures['simulate-worker-reply'](editor, { command: 'compile', request: { action } }, async gate => {
+              await editor.click('#simulate-simulate');
+              await editor.waitVisible('#simulate-simulate.running');
+              await assert.waitFor(gate.ready, 'the real solver replies before the user stops the operation', 100000);
+              await editor.click('#simulate-simulate.running');
+              await editor.waitFor(() => !win_simulate.busy && !win_simulate.compiler.worker,
+                'Stop cancels the pending request and closes the compiler worker');
+              assert.equal(await editor.evaluate(() => win_simulate.output.textContent.includes(language.currentString(675))), true);
+              assert.equal(await sampleCount(), beforeCancel, 'cancelled solve does not replace the existing result');
+            });
+          }
+          await editor.click('#simulate-' + action);
+          await editor.waitFor(() => !win_simulate.busy && win_simulate.output.querySelector('.simulate-output-message'),
+            'the real compiler finishes ' + action, 100000);
+          const status = await editor.evaluate(() => ({
+            text: win_simulate.output.textContent,
+            error: Boolean(win_simulate.output.querySelector('.error')),
+            consoleOpen: !document.querySelector('#simulate-console').classList.contains('collapsed'),
+            active: document.querySelector('#simulate-compiler-status').classList.contains('active')
+          }));
+          assert.ok(status.text.trim() && status.consoleOpen && !status.error && !status.active, JSON.stringify(status));
+        }
+        await tester.runWorkspaceTest({
+          name: 'verify the toolbar solver publishes motion to the Command Window workspace',
+          fun: function(assert, name) {
+            const angle = simulation.get('pivot.phi');
+            assert.equal(simulation.model, name);
+            assert.ok(angle.length > 1 && angle.every(Number.isFinite) && Math.abs(angle.at(-1) - angle[0]) > 1e-4);
+          }
+        }, assert, name);
+        await editor.waitVisible('#simulate-animation[aria-disabled="false"]');
+        await editor.click('#simulate-animation');
+        await withSimulateAnimation(assert, title, async surface => {
+          await surface.click('.ui-animation-slider');
+          await surface.press('End');
+          const position = await surface.evaluate(() => {
+            const slider = document.querySelector('.ui-animation-slider');
+            return { value: Number(slider.value), max: Number(slider.max) };
+          });
+          assert.ok(position.max > 0 && position.value === position.max, JSON.stringify(position));
+        });
+        await fixtures['simulate-scene-delivery'](async scene => {
+          const before = (await scene.status()).figures;
+          await editor.click('#simulate-animation');
+          await assert.waitFor(async () => (await scene.status()).ready, 'the real scene waits before reaching the animation');
+          const observation = 'jslab.gui.simulateAnimationReply';
+          await editor.waitFor(key => {
+            const opening = win_simulate._animation_openings.get(win_simulate.result)?.get(undefined);
+            if(!opening) return false;
+            const reply = globalThis[Symbol.for(key)] = {};
+            opening.then(value => { reply.settled = { value }; }, error => { reply.settled = { error: String(error) }; });
+            return true;
+          }, 'the cancellation observer is attached to the pending animation', 5000, observation);
+          try {
+            await tester.runCommand(main, 'jsl.clear();', 'simulation-animation-workspace-cleared');
+            const reply = await editor.waitFor(key => globalThis[Symbol.for(key)]?.settled,
+              'the observed animation request settles upon workspace clear', 10000, observation);
+            assert.deepEqual(reply, { value: false });
+          } finally {
+            await editor.evaluate(key => { delete globalThis[Symbol.for(key)]; }, observation);
+          }
+          await editor.waitFor(() => !win_simulate._animation_openings.size, 'Simulate receives the cancellation reply');
+          assert.equal((await scene.status()).aborted, true);
+          await scene.release();
+          await assert.waitFor(async () => (await scene.status()).disposed, 'the delayed native scene is disposed');
+          assert.deepEqual((await scene.status()).figures, before);
+        });
+        try {
+          await tester.runWorkspaceTest({
+            name: 'solve from a Command Window script with parameter overrides and looped animation',
+            timeout_ms: 100000,
+            fun: async function(assert, name) {
+              const response = await simulate(undefined, {
+                run: true, parameters: { beamWidth: 0.25, red: 77 },
+                simulation: { stop_time: 0.4, intervals: 20 }, animation: { loop: true, interval_ms: 20 }
+              });
+              assert.equal(response.model, name);
+              assert.ok(response.samples >= 21);
+              assert.equal(simulation.time.at(-1), 0.4);
+            }
+          }, assert, name);
+          await withSimulateAnimation(assert, title, async (surface, animation) => {
+            assert.equal(animation.loop, true);
+            assert.equal(animation.playing, true);
+            const geometry = await surface.evaluate(() => {
+              const traces = plot.plot_cont.data.filter(trace => trace.color === 'rgb(77,22,33)');
+              return traces.some(trace => {
+                for(let i = 0; i + 3 < trace.x.length; i++) {
+                  const length = Math.hypot(...['x', 'y', 'z'].map(axis => trace[axis][i + 3] - trace[axis][i]));
+                  if(Math.abs(length - 0.25) < 2e-6) return true;
+                }
+                return false;
+              });
+            });
+            assert.equal(geometry, true, 'scripted width and color appear in the rendered mechanism');
+            await surface.click('.ui-animation-play');
+            await surface.waitFor(() => document.querySelector('.ui-animation-play').textContent === '\u25b6', 'looped playback pauses');
+            await surface.click('.ui-animation-play');
+            await surface.waitFor(() => document.querySelector('.ui-animation-play').textContent === '\u275a\u275a',
+              'looped playback resumes before clearing the workspace');
+            await tester.runCommand(main, 'clear;', 'simulate-playback-workspace-cleared');
+            await surface.waitFor(() => document.querySelector('.ui-animation-play').textContent === '\u25b6',
+              'clearing the workspace stops the real mechanism playback');
+            await surface.waitVisible('.ui-animation-slider');
+            const scale = await surface.waitFor(() => {
+              const scene = plot.plot_cont?._fullLayout?.scene;
+              return scene?.aspectmode === 'manual' && scene.aspectratio?.x > 0 && scene.aspectratio.x;
+            }, 'the paused Simulate scene retains its camera scale');
+            const size = await surface.evaluate(() => [innerWidth, innerHeight]);
+            try {
+              if(globalThis.gui_desktop) {
+                await surface.resizeViewport(size[0] - 40, size[1] - 30);
+              } else {
+                const window = '[data-window-id=' + JSON.stringify(String(animation.wid)) + ']';
+                await main.click(window + ' .web-window-system-action[title-str="604"]');
+              }
+              await surface.waitFor(size => innerWidth !== size[0] || innerHeight !== size[1],
+                'the real stopped animation figure resizes', 5000, size);
+              await surface.waitFor(scale => {
+                const scene = plot.plot_cont?._fullLayout?.scene;
+                return scene?.aspectmode === 'manual' && Math.abs(scene.aspectratio?.x - scale) < 1e-6;
+              }, 'resizing retains the Simulate camera zoom after workspace clear', 5000, scale);
+              await surface.scroll('#figure-content .plot-cont', -120);
+              await surface.waitFor(scale => plot.plot_cont?._fullLayout?.scene?.aspectratio?.x > scale * 1.01,
+                'the camera still zooms after workspace clear', 5000, scale);
+            } finally {
+              if(globalThis.gui_desktop) await surface.restoreViewport();
+            }
+          });
+        } finally {
+          await editor.waitFor(() => !win_simulate.automation_request, 'the script finishes its Simulate request', 10000);
         }
       });
-      svg.remove();
-    }
-  });
+    }, { stop_time: 1, intervals: 30 });
+  }, { tags: ['gui', 'simulate', 'simulate-shared-compiler'],
+    gui_overrides: ['simulate-worker-reply', 'simulate-scene-delivery'], timeout_ms: 450000 });
 
-guiTest(tests, 'simulate', 'Simulate redraws translated icon labels in the diagram and library without moving the view',
-  ['#simulate-library-search'], async function(assert, fixture) {
-    fixture.window.editor.setValue('model ModelName\n Modelica.Electrical.Digital.Delay.InertialDelay delay1 annotation(Placement(transformation(origin={0,0},extent={{-10,-10},{10,10}})));\nend ModelName;');
-    function drawingText() {
-      return Array.from(fixture.document.querySelectorAll('[data-component="delay1"] .component-icon text')).map(text => text.textContent).join(' ');
-    }
-    await fixture.waitFor(function() {
-      return drawingText().includes('Inertial');
-    }, 'English icon labels');
-    fixture.click('#simulate-diagram-fit');
-    var transform = fixture.query('#simulate-diagram-layer').getAttribute('transform');
-    for(const [code, inertial, delay] of [['rs', 'Inercijalno', 'Kašnjenje'], ['rsc', 'Инерцијално', 'Кашњење']]) {
-      fixture.emit('SimulateWindow', 'set-language', code);
-      assert.ok(drawingText().includes(inertial));
-      assert.ok(drawingText().includes(delay), code + ': ' + drawingText());
-      assert.equal(fixture.query('#simulate-diagram-layer').getAttribute('transform'), transform);
-    }
-    fixture.click('#simulate-library-open');
-    fixture.input('#simulate-library-search', 'InertialDelay', 'input');
-    var selector = '[data-library-type="Modelica.Electrical.Digital.Delay.InertialDelay"] svg';
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector(selector)?.textContent.includes('Кашњење');
-    }, 'Cyrillic library drawing');
-    fixture.input('#simulate-library-search', 'World', 'input');
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector('[data-library-type="Modelica.Mechanics.MultiBody.World"] .icon-world-gravity');
-    }, 'matching custom World icon in library');
-    assert.ok(fixture.query('#simulate-icon-style').textContent.includes('.icon-world-axis'));
-    assert.ok(fixture.window.editor.getValue().includes('delay1'));
-  });
-
-guiTest(tests, 'simulate', 'Simulate compiler controls publish workspace results and open animation',
-  ['#simulate-check', '#simulate-build', '#simulate-simulate', '#simulate-animation',
-    '#simulate-start-time', '#simulate-stop-time', '#simulate-intervals', '#simulate-tolerance', '#simulate-solver',
-    '#simulate-compiler-progress'], async function(assert, fixture) {
-    fixture.window.setCompilerStatus({ id: "omjsl-11", loaded: '40.0', total: '80.0', progress: 50 });
-    assert.equal(fixture.query('#simulate-compiler-progress').value, 50);
-    assert.equal(fixture.query('#simulate-compiler-progress').hidden, false);
-    fixture.window.setCompilerStatus('Preparing solver...');
-    assert.equal(fixture.query('#simulate-compiler-progress').hidden, true);
-    fixture.window.startCompilerActivity('simulate');
-    assert.equal(fixture.query('#simulate-compiler-progress').hidden, true);
-    assert.ok(fixture.query('#simulate-compiler-status').textContent.includes('0 s'));
-    assert.ok(fixture.query('#simulate-compiler-status').classList.contains('active'));
-    fixture.window.stopCompilerActivity();
-    assert.equal(fixture.query('#simulate-compiler-progress').hidden, true);
-    assert.ok(!fixture.query('#simulate-compiler-status').classList.contains('active'));
-    var compiler_selectors = ['#simulate-check', '#simulate-build', '#simulate-simulate'];
-    for(var compiler_index = 0; compiler_index < compiler_selectors.length; compiler_index++) {
-      var selector = compiler_selectors[compiler_index];
-      fixture.click(selector);
-      assert.ok(!fixture.query('#simulate-console').classList.contains('collapsed'));
-      await fixture.waitFor(function() {
-        return fixture.calls.filter(function(call) {
-          return call[0] === 'JSLAB_OPENMODELICA_WASM_COMPILE';
-        }).length > compiler_index;
-      }, selector + ' compiler response');
-      await fixture.waitFor(function() {
-        return !fixture.query('#simulate-compiler-status').classList.contains('active');
-      }, selector + ' compiler completion');
-    }
-    var actions = fixture.calls.filter(function(call) {
-      return call[0] === 'JSLAB_OPENMODELICA_WASM_COMPILE';
-    })
-      .map(function(call) {
-        return call[1].action;
-      });
-    assert.deepEqual(actions, ['check', 'build', 'simulate']);
-    var results = fixture.calls.filter(function(call) {
-      return call[0] === 'JSLAB_SIMULATE_RESULT';
-    });
-    assert.equal(results.length, 1);
-    assert.deepEqual(results[0][1].result.columns,
-      ['time', 'body.frame_a.r_0[1]', 'body.frame_a.r_0[2]', 'body.frame_a.r_0[3]']);
-    fixture.click('#simulate-animation');
-    await fixture.waitFor(() => fixture.calls.some(call => call[0] === 'JSLAB_SIMULATE_ANIMATION'),
-      'animation request');
-    assert.equal(fixture.calls.filter(function(call) {
-      return call[0] === 'JSLAB_SIMULATE_ANIMATION';
-    }).length, 1);
-    fixture.window.setBusy(true);
-    assert.equal(fixture.query('#simulate-simulate str').textContent, 'Stop');
-    assert.ok(!fixture.query('#simulate-simulate').classList.contains('disabled'));
-    fixture.click('#simulate-simulate');
-    assert.equal(fixture.calls.filter(function(call) {
-      return call[0] === 'JSLAB_OPENMODELICA_WASM_CLOSE';
-    }).length, 1);
-    fixture.window.setBusy(false);
-  });
-
-guiTest(tests, 'simulate', 'Simulate scripts can change parameters, run and start looped animation',
-  ['#simulate-simulate'], async function(assert, fixture) {
-    fixture.emit('SimulateWindow', 'automation', { id: 17, request_id: 'script-request-17', filepath: '', options: {
-      parameters: { gain: 5 }, run: true, animation: { loop: true, interval_ms: 20 }
-    } });
-    await fixture.waitFor(function() {
-      return fixture.calls.some(function(call) {
-        return call[0] === 'JSLAB_SIMULATE_AUTOMATION_RESULT' && call[1].id === 17;
-      });
-    }, 'scripted Simulate operation');
-    var response = fixture.calls.find(function(call) {
-      return call[0] === 'JSLAB_SIMULATE_AUTOMATION_RESULT' && call[1].id === 17;
-    });
-    assert.equal(response[1].success, true);
-    const published = fixture.calls.find(call => call[0] === 'JSLAB_SIMULATE_RESULT');
-    assert.equal(published[1].request_id, 'script-request-17');
-    assert.equal(fixture.window.parameter_bindings.get('gain'), '5');
-    var animation = fixture.calls.find(function(call) {
-      return call[0] === 'JSLAB_SIMULATE_ANIMATION';
-    });
-    assert.equal(animation[1].options.loop, true);
-    assert.equal(animation[1].request_id, 'script-request-17');
-  });
-
-guiTest(tests, 'simulate', 'Simulate diagram supports block, wire, pan and zoom interactions',
-  ['#simulate-diagram-svg', '#simulate-diagram-zoom-in',
-    '#simulate-diagram-zoom-out', '#simulate-diagram-fit'], async function(assert, fixture) {
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-port').length >= 4;
-    }, 'diagram ports');
-    var component = fixture.query('.simulate-component');
-    var untouched_wire = fixture.document.querySelectorAll('.simulate-connection')[1];
-    var untouched_path = untouched_wire.getAttribute('d');
-    fixture.pointer(component, 'pointerdown', 100, 100);
-    fixture.pointer(fixture.window, 'pointermove', 125, 115);
-    fixture.pointer(fixture.window, 'pointerup', 125, 115);
-    assert.equal(fixture.document.querySelectorAll('.simulate-connection')[1].getAttribute('d'), untouched_path);
-    var second_component = fixture.document.querySelectorAll('.simulate-component')[1];
-    var first_transform = component.getAttribute('transform');
-    var second_transform = second_component.getAttribute('transform');
-    fixture.pointer(second_component, 'pointerdown', 140, 100, { shiftKey: true });
-    fixture.pointer(fixture.window, 'pointermove', 160, 110, { shiftKey: true });
-    fixture.pointer(fixture.window, 'pointerup', 160, 110, { shiftKey: true });
-    assert.notEqual(component.getAttribute('transform'), first_transform);
-    assert.notEqual(second_component.getAttribute('transform'), second_transform);
-    assert.equal(fixture.document.querySelectorAll('.simulate-component.selected').length, 2);
-    var wire_hit = fixture.document.querySelectorAll('.simulate-connection-hit')[1];
-    var wire_before = fixture.document.querySelectorAll('.simulate-connection')[1].getAttribute('d');
-    fixture.pointer(wire_hit, 'pointerdown', 200, 200);
-    fixture.pointer(fixture.query('.simulate-wire-segment'), 'pointerdown', 200, 200);
-    fixture.pointer(fixture.window, 'pointermove', 200, 225);
-    var wire_after = fixture.document.querySelectorAll('.simulate-connection')[1].getAttribute('d');
-    assert.notEqual(wire_after, wire_before);
-    assert.ok(wire_after.includes('Q'));
-    fixture.pointer(fixture.window, 'pointerup', 200, 225);
-    var svg = fixture.query('#simulate-diagram-svg');
-    fixture.pointer(svg, 'pointerdown', 300, 300);
-    fixture.pointer(fixture.window, 'pointermove', 320, 330);
-    assert.ok(fixture.document.querySelector('.simulate-selection-box'));
-    fixture.pointer(fixture.window, 'pointerup', 320, 330);
-    assert.equal(fixture.document.querySelector('.simulate-selection-box'), null);
-    fixture.pointer(svg, 'pointerdown', 300, 300, { button: 1, buttons: 4 });
-    fixture.pointer(fixture.window, 'pointermove', 320, 330, { button: 1, buttons: 4 });
-    fixture.pointer(fixture.window, 'pointerup', 320, 330, { button: 1, buttons: 0 });
-    svg.dispatchEvent(new fixture.window.WheelEvent('wheel', { deltaY: -100, clientX: 200, clientY: 200, bubbles: true, cancelable: true }));
-    var transform = fixture.query('#simulate-diagram-layer').getAttribute('transform');
-    fixture.click('#simulate-diagram-zoom-in');
-    assert.notEqual(fixture.query('#simulate-diagram-layer').getAttribute('transform'), transform);
-    fixture.click('#simulate-diagram-zoom-out');
-    var resize_transform = fixture.query('#simulate-diagram-layer').getAttribute('transform');
-    fixture.window.adaptDiagramView(
-      { width: 600, height: 400, center_x: 300, center_y: 200 },
-      { width: 900, height: 600, center_x: 450, center_y: 300 });
-    assert.notEqual(fixture.query('#simulate-diagram-layer').getAttribute('transform'), resize_transform);
-    var ports = fixture.document.querySelectorAll('.simulate-port');
-    fixture.document.elementFromPoint = function() {
-      return ports[1];
-    };
-    fixture.pointer(ports[0], 'pointerdown', 100, 100);
-    fixture.pointer(fixture.window, 'pointermove', 150, 100);
-    fixture.pointer(fixture.window, 'pointerup', 150, 100);
-    assert.ok(component.getAttribute('transform').includes('translate'));
-  });
-
-guiTest(tests, 'simulate', 'Simulate context actions insert at the pointer, edit blocks and delete their connections',
-  ['#simulate-diagram-svg', '#simulate-tree'], async function(assert, fixture) {
-    const controller = fixture.window.win_simulate;
-    await fixture.waitFor(() => fixture.document.querySelectorAll('.simulate-component').length == 4, 'initial diagram');
-    fixture.window.editor.setValue('model ModelName\n parameter Real gain = 1;\n' +
-      ' Modelica.Blocks.Sources.TimeTable source annotation(Placement(transformation(origin={-30,0},extent={{-10,-10},{10,10}})));\n' +
-      ' Modelica.Blocks.Math.Gain sink annotation(Placement(transformation(origin={30,0},extent={{-10,-10},{10,10}})));\n' +
-      'equation\n connect(source.y, sink.u);\nend ModelName;');
-    await fixture.waitFor(() => controller.model?.name == 'ModelName', 'parsed editable diagram');
-    const svg = fixture.query('#simulate-diagram-svg');
-    const bounds = svg.getBoundingClientRect();
-    const x = bounds.left + bounds.width / 2;
-    const y = bounds.top + bounds.height / 2;
-    const point = controller.diagramPoint(x, y);
-    svg.dispatchEvent(new fixture.window.MouseEvent('contextmenu', { bubbles: true, clientX: x, clientY: y }));
-    assert.equal(fixture.query('#simulate-context-menu').style.display, 'block');
-    fixture.click('#simulate-context-menu [data-action="add-block"]');
-    fixture.query('#simulate-library-items button').click();
-    await fixture.waitFor(() => controller.model.components.some(item => item.name == 'timeTable'), 'inserted context block');
-    const inserted = controller.model.components.find(item => item.name == 'timeTable');
-    assert.ok(inserted);
-    assert.ok(Math.abs(inserted.placement.x - point.x) < 1);
-    assert.ok(Math.abs(inserted.placement.y + point.y) < 1);
-    fixture.query('[data-component="source"]').dispatchEvent(new fixture.window.MouseEvent('contextmenu', { bubbles: true }));
-    assert.equal(controller.selected_components.has('source'), true);
-    fixture.click('#simulate-context-menu [data-action="properties"]');
-    await fixture.waitFor(() => !fixture.query('#simulate-component-dialog').hidden, 'context block properties');
-    fixture.click('#simulate-component-cancel');
-    controller.component_bindings.set('source\u0000gain', 'gain');
-    fixture.query('[data-component="source"]').dispatchEvent(new fixture.window.MouseEvent('contextmenu', { bubbles: true }));
-    fixture.click('#simulate-context-menu [data-action="delete"]');
-    await fixture.waitFor(() => !controller.model.components.some(item => item.name == 'source'), 'deleted context block');
-    assert.equal(controller.model.connections.some(item => item.from.startsWith('source.') || item.to.startsWith('source.')), false);
-    assert.equal(controller.component_bindings.has('source\u0000gain'), false);
-    svg.dispatchEvent(new fixture.window.MouseEvent('contextmenu', { bubbles: true }));
-    fixture.key('#simulate-context-menu button', 'Escape');
-    assert.equal(fixture.query('#simulate-context-menu').style.display, 'none');
-    svg.dispatchEvent(new fixture.window.MouseEvent('contextmenu', { bubbles: true }));
-    svg.dispatchEvent(new fixture.window.WheelEvent('wheel', { bubbles: true, deltaY: 10 }));
-    assert.equal(fixture.query('#simulate-context-menu').style.display, 'none');
-    for(const event of ['blur', 'resize']) {
-      svg.dispatchEvent(new fixture.window.MouseEvent('contextmenu', { bubbles: true }));
-      assert.equal(fixture.query('#simulate-context-menu').style.display, 'block');
-      fixture.window.dispatchEvent(new fixture.window.Event(event));
-      assert.equal(fixture.query('#simulate-context-menu').style.display, 'none');
-    }
-    controller.setBusy(true);
-    svg.dispatchEvent(new fixture.window.MouseEvent('contextmenu', { bubbles: true }));
-    assert.equal(fixture.query('#simulate-context-menu').style.display, 'none');
-    controller.setBusy(false);
-  });
-
-guiTest(tests, 'simulate', 'Simulate browses nested categories separately from blocks and keeps search independent',
-  ['#simulate-library-categories'], async function(assert, fixture) {
-    const controller = fixture.window.win_simulate;
-    fixture.click('#simulate-library-open');
-    const tree = fixture.query('#simulate-library-categories');
-    assert.equal(tree.getAttribute('role'), 'tree');
-    for(const category of tree.querySelectorAll('[data-library-type]')) {
-      if(category.dataset.libraryType.includes('.')) {
-        assert.ok(Number(category.getAttribute('aria-level')) > 1, category.dataset.libraryType);
+  tests.add('Simulate builds and solves a model from the library, diagram and property controls', async function(assert) {
+    const source = 'model ExistingDiagram\nequation\nend ExistingDiagram;\n';
+    await withSimulateProject(assert, 'ExistingDiagram', source, (open, file) => open(async editor => {
+      assert.equal(await editor.evaluate(() => win_simulate.file_path), file);
+      await editor.click('#simulate-new');
+      await editor.waitFor(() => win_simulate.file_path === '' && win_simulate.model?.name === 'ModelName' &&
+        win_simulate.model.components.length === 0, 'New opens an empty project with no saved path', 30000);
+      await editor.waitVisible('#simulate-diagram-empty');
+      for(const [type, name, value, offset] of [
+        ['Modelica.Blocks.Sources.Constant', 'constant1', '3', -165],
+        ['Modelica.Blocks.Math.Gain', 'gain', '2', 130]
+      ]) {
+        await editor.click('#simulate-library-open');
+        await editor.fill('#simulate-library-search', type);
+        await editor.click('[data-library-type="' + type + '"]');
+        const component = '.simulate-component[data-component="' + name + '"]';
+        const icon = component + ' .component-icon';
+        const hit = component + ' .component-background';
+        await editor.waitVisible(icon);
+        assert.ok(await editor.evaluate(icon => document.querySelector(icon).getBoundingClientRect().width >= 60, icon));
+        const before = await editor.evaluate(component => document.querySelector(component).getAttribute('transform'), component);
+        await editor.withPointerDrag(hit, move => move(offset, 0));
+        await editor.waitFor((selector, before) => document.querySelector(selector)?.getAttribute('transform') !== before,
+          'dragging moves ' + name, 5000, component, before);
+        await editor.doubleClick(hit);
+        await editor.fill('[data-property="k"] input', value);
+        await editor.click('#simulate-component-apply');
+        await editor.waitVisible('#simulate-component-dialog', false);
       }
-    }
-    assert.ok(tree.querySelector('[data-library-type="Modelica.Blocks"]'));
-    assert.equal(tree.querySelector('[data-library-type="Modelica.Blocks.Sources"]'), null);
-    fixture.click('#simulate-library-categories [data-library-type="Modelica.Blocks"]');
-    await fixture.waitFor(() => controller.library_parent == 'Modelica.Blocks', 'selected category');
-    assert.ok(tree.querySelector('[data-library-type="Modelica.Blocks.Sources"]'));
-    assert.equal(fixture.query('#simulate-library-items').querySelector('[data-library-type="Modelica.Blocks.Sources"]'), null);
-    assert.ok(fixture.query('#simulate-library-items [data-library-type="Modelica.Blocks.Discrete.FirstOrderHold"]'));
-    assert.ok(tree.querySelector('[data-library-type="Modelica.Blocks.Interfaces"]'));
-    assert.equal(tree.querySelector('[data-library-type="Modelica.Icons"]'), null);
-    fixture.click('#simulate-library-categories [data-library-type="Modelica.Blocks.Sources"]');
-    await fixture.waitFor(() => controller.library_parent == 'Modelica.Blocks.Sources', 'source blocks');
-    assert.ok(fixture.query('#simulate-library-items [data-library-type="Modelica.Blocks.Sources.TimeTable"]'));
-    assert.equal(tree.querySelector('[data-library-type="Modelica.Blocks.Sources"]').getAttribute('aria-selected'), 'true');
-    assert.deepEqual(Array.from(fixture.query('#simulate-library-category-name').querySelectorAll('button'))
-      .map(button => button.dataset.categoryPath), ['', 'Modelica', 'Modelica.Blocks', 'Modelica.Blocks.Sources']);
-    fixture.click('#simulate-library-category-name [data-category-path="Modelica.Blocks"]');
-    await fixture.waitFor(() => controller.library_parent == 'Modelica.Blocks', 'breadcrumb parent');
-    assert.ok(fixture.query('#simulate-library-items [data-library-type="Modelica.Blocks.Discrete.FirstOrderHold"]'));
-    fixture.click('#simulate-library-categories [data-library-type="Modelica.Blocks.Sources"]');
-    await fixture.waitFor(() => controller.library_parent == 'Modelica.Blocks.Sources', 'breadcrumb return');
-    const category = tree.querySelector('[data-library-type="Modelica.Blocks"]');
-    category.focus();
-    fixture.key('#simulate-library-categories [data-library-type="Modelica.Blocks"]', 'ArrowLeft');
-    assert.equal(tree.querySelector('[data-library-type="Modelica.Blocks.Sources"]'), null);
-    assert.ok(fixture.query('#simulate-library-items [data-library-type="Modelica.Blocks.Sources.TimeTable"]'));
-    fixture.key('#simulate-library-categories [data-library-type="Modelica.Blocks"]', 'ArrowRight');
-    assert.ok(tree.querySelector('[data-library-type="Modelica.Blocks.Sources"]'));
-    const selector = '[data-library-type="Modelica.Blocks"]';
-    tree.querySelector(selector).previousElementSibling.click();
-    assert.equal(tree.querySelector('[data-library-type="Modelica.Blocks.Sources"]'), null);
-    tree.querySelector(selector).previousElementSibling.click();
-    assert.ok(tree.querySelector('[data-library-type="Modelica.Blocks.Sources"]'));
-    fixture.input('#simulate-library-search', 'BodyShape', 'input');
-    assert.equal(fixture.document.querySelectorAll('#simulate-library-items [data-library-type]').length, 1);
-    assert.ok(fixture.query('#simulate-library-items [data-library-type="Modelica.Mechanics.MultiBody.Parts.BodyShape"]'));
-    fixture.input('#simulate-library-search', 'no-matching-library-block', 'input');
-    assert.equal(fixture.query('#simulate-library-items').textContent, fixture.window.language.currentString(693));
-    fixture.input('#simulate-library-search', '', 'input');
-    assert.ok(fixture.query('#simulate-library-items [data-library-type="Modelica.Blocks.Sources.TimeTable"]'));
-    fixture.click('#simulate-library-categories [data-library-type=""]');
-    assert.equal(fixture.document.querySelectorAll('#simulate-library-items button').length, 10);
-    const browse = controller.compiler.libraryClasses;
-    let finish;
-    controller.compiler.libraryClasses = () => new Promise(resolve => {
-      finish = resolve;
-    });
-    fixture.click('#simulate-library-categories [data-library-type="Modelica"]');
-    fixture.click('#simulate-library-categories [data-library-type=""]');
-    finish([]);
-    await fixture.tick();
-    assert.equal(controller.library_parent, '');
-    assert.equal(fixture.document.querySelectorAll('#simulate-library-items button').length, 10);
-    controller.compiler.libraryClasses = browse;
-  });
-
-guiTest(tests, 'simulate', 'Simulate creates models from library blocks with editable units',
-  ['#simulate-library-open'], async function(assert, fixture) {
-    fixture.click('#simulate-new');
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-component').length === 0;
-    }, 'empty model');
-    await new Promise(function(resolve) {
-      fixture.window.setTimeout(resolve, 300);
-    });
-    fixture.click('#simulate-library-open');
-    assert.equal(fixture.query('#simulate-library-dialog').hidden, false);
-    assert.equal(fixture.document.querySelectorAll('#simulate-library-items button').length, 10);
-    fixture.document.querySelector('#simulate-library-items button').click();
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-component').length === 1;
-    }, 'inserted source');
-    assert.ok(fixture.window.editor.getValue().includes('TimeTable timeTable'));
-    assert.ok(fixture.document.querySelector('[data-reference="timeTable.y"]'));
-    fixture.click('#simulate-library-open');
-    fixture.input('#simulate-library-search', 'BodyShape', 'input');
-    assert.equal(fixture.document.querySelectorAll('#simulate-library-items button').length, 1);
-    fixture.document.querySelector('#simulate-library-items button').click();
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-component').length === 2;
-    }, 'inserted body');
-    fixture.query('[data-component="bodyShape"]').dispatchEvent(new fixture.window.MouseEvent('dblclick', { bubbles: true }));
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector('.simulate-property-type select');
-    }, 'unit selector');
-    var unit = fixture.query('.simulate-property-type select');
-    unit.value = 'mm';
-    unit.dispatchEvent(new fixture.window.Event('change'));
-    var value = fixture.query('.simulate-property-row input');
-    assert.ok(value.placeholder.includes('1000'));
-    value.value = '50';
-    value.dispatchEvent(new fixture.window.Event('input'));
-    fixture.click('#simulate-properties-advanced');
-    unit = fixture.query('.simulate-property-type select');
-    assert.equal(unit.value, 'mm');
-    assert.equal(fixture.query('.simulate-property-row input').value, '50');
-    unit.value = 'm';
-    unit.dispatchEvent(new fixture.window.Event('change'));
-    fixture.emit('SimulateWindow', 'set-language', 'rs');
-    assert.equal(fixture.query('.simulate-property-name span').textContent, 'Dužina oblika');
-    assert.equal(fixture.query('.simulate-property-name span').title, 'Dužina oblika');
-    fixture.emit('SimulateWindow', 'set-language', 'rsc');
-    assert.equal(fixture.query('.simulate-property-name span').textContent, 'Дужина облика');
-    fixture.click('#simulate-component-apply');
-    assert.equal(fixture.window.component_bindings.get('bodyShape\u0000length'), '0.05');
-    await new Promise(function(resolve) {
-      fixture.window.setTimeout(resolve, 300);
-    });
-    fixture.click('[data-component="bodyShape"]');
-    fixture.key(null, 'Delete');
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-component').length === 1;
-    }, 'removed body');
-    assert.ok(!fixture.window.editor.getValue().includes('BodyShape bodyShape'));
-  });
-
-guiTest(tests, 'simulate', 'Simulate displays translated library categories and medium property types in every language',
-  ['#simulate-library-categories'], async function(assert, fixture) {
-    fixture.click('#simulate-new');
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-component').length === 0;
-    }, 'empty model');
-    fixture.click('#simulate-library-open');
-    fixture.click('#simulate-library-categories [data-library-type="Modelica"]');
-    await fixture.waitFor(function() {
-      return Array.from(fixture.document.querySelectorAll('#simulate-library-categories button')).some(function(button) {
-        return button.textContent.includes('Complex Blocks');
+      await editor.waitFor(() => [...document.querySelectorAll('.simulate-component[data-component="gain"] .component-icon text')]
+        .some(text => text.textContent === 'k=2'), 'the diagram reflects the applied gain', 30000);
+      const captions = await editor.evaluate(() => {
+        const block = document.querySelector('.simulate-component[data-component="gain"]');
+        const label = block.querySelector('.component-name').getBoundingClientRect();
+        return [...block.querySelectorAll('.component-icon text')].filter(text => text.textContent.trim()).map(text => {
+          const bounds = text.getBoundingClientRect();
+          return { text: text.textContent, overlaps: label.left < bounds.right && label.right > bounds.left &&
+            label.top < bounds.bottom && label.bottom > bounds.top };
+        });
       });
-    }, 'standard library folders');
-    fixture.emit('SimulateWindow', 'set-language', 'rs');
-    assert.ok(fixture.query('#simulate-library-categories').textContent.includes('Kompleksni blokovi'));
-    var complexFolder = Array.from(fixture.document.querySelectorAll('#simulate-library-categories button')).find(function(button) {
-      return button.textContent.includes('Kompleksni blokovi');
-    });
-    assert.ok(complexFolder.title.includes('kompleksnim signalima'));
-    fixture.emit('SimulateWindow', 'set-language', 'rsc');
-    assert.ok(fixture.query('#simulate-library-categories').textContent.includes('Комплексни блокови'));
-    fixture.input('#simulate-library-search', 'DynamicPipe', 'input');
-    fixture.document.querySelector('#simulate-library-items button').click();
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector('[data-component="dynamicPipe"]');
-    }, 'inserted pipe');
-    fixture.query('[data-component="dynamicPipe"]').dispatchEvent(new fixture.window.MouseEvent('dblclick', { bubbles: true }));
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector('.simulate-property-row');
-    }, 'pipe properties');
-    fixture.click('#simulate-properties-advanced');
-    function pressureRow() {
-      return Array.from(fixture.document.querySelectorAll('.simulate-property-row')).find(function(row) {
-        return row.querySelector('strong').textContent == 'p_a_start';
+      assert.ok(captions.some(caption => caption.text === 'k=2') && captions.every(caption => !caption.overlaps), JSON.stringify(captions));
+      await editor.dragTo('.simulate-port[data-reference="constant1.y"]', '.simulate-port[data-reference="gain.u"]');
+      await editor.waitVisible('.simulate-connection');
+      assert.ok(await editor.evaluate(() => win_simulate.editor.getValue().includes('connect(constant1.y, gain.u)')));
+
+      await editor.click('#simulate-simulate');
+      await editor.waitFor(() => !win_simulate.busy && (win_simulate.result || win_simulate.output.querySelector('.error')),
+        'the Modelica solver finishes', 120000);
+      const result = await editor.evaluate(() => ({
+        values: Array.from(win_simulate.result?.data['gain.y'] || []),
+        output: win_simulate.output.textContent
+      }));
+      assert.ok(result.values.length > 1 && result.values.every(value => value === 6), result.output);
+      assert.ok(result.output.trim().length > 0);
+      const collapsed = '#simulate-console.collapsed';
+      await editor.waitVisible(collapsed, false);
+      await editor.click('#simulate-output-toggle');
+      await editor.waitVisible(collapsed);
+      await editor.click('#simulate-output-toggle');
+      await editor.waitVisible(collapsed, false);
+      await editor.click('#simulate-output-clear');
+      await editor.waitFor(() => !document.querySelector('#simulate-output').childElementCount,
+        'clearing the Messages panel removes the compiler output');
+    }));
+  }, { tags: ['gui', 'simulate', 'simulate-shared-diagram'], timeout_ms: 210000 });
+
+  tests.add('Simulate opens a workspace project and saves, cancels or discards edits on close', async function(assert) {
+    const source = 'model CloseChoices\nequation\nend CloseChoices;\n';
+    await withSimulateProject(assert, 'CloseChoices', source, async (open, file) => {
+      const readStopTime = () => PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'read the saved Simulate project', return_value: true,
+        fun: function(assert, file) {
+          const project = JSON.parse(readFile(file, 'utf8'));
+          assert.ok(project.source.includes('model CloseChoices'));
+          return String(project.simulation.stop_time);
+        }
+      }, assert, file);
+      const changeStopTime = async (editor, requestClose, existing, replacement) => {
+        await editor.click('#simulate-simulation-settings');
+        assert.equal(await editor.evaluate(() => document.querySelector('#simulate-stop-time').value), existing);
+        await editor.fill('#simulate-stop-time', replacement);
+        await editor.click('#simulate-simulation-done');
+        await requestClose();
+        await editor.waitVisible('#close-dialog-cont');
+      };
+      await open(async (editor, { requestClose, confirmClose }) => {
+        const params = '#simulate-parameters-dialog';
+        const settings = '#simulate-simulation-dialog';
+        await editor.click('#simulate-parameters-menu');
+        await editor.waitVisible(params);
+        await editor.click('#simulate-simulation-settings');
+        await editor.waitVisible(params, false);
+        await editor.waitVisible(settings);
+        await editor.click('#simulate-simulation-close');
+        await editor.waitVisible(settings, false);
+        for(const button of ['#simulate-parameters-close', '#simulate-parameters-cancel']) {
+          await editor.click('#simulate-parameters-menu');
+          await editor.waitVisible(params);
+          await editor.click(button);
+          await editor.waitVisible(params, false);
+        }
+        await changeStopTime(editor, requestClose, '1', '42');
+        await editor.click('#close-dialog-cancel');
+        await editor.waitVisible('#close-dialog-cont', false);
+        assert.equal(await readStopTime(), '1');
+        await requestClose();
+        await confirmClose('save');
       });
-    }
-    for(const [language, type, help] of [
-      ['en', 'Absolute Pressure', 'Start value of pressure at port a'],
-      ['rs', 'Apsolutni pritisak', 'Početna vrednost pritiska na priključku a'],
-      ['rsc', 'Апсолутни притисак', 'Почетна вредност притиска на прикључку a']
-    ]) {
-      fixture.emit('SimulateWindow', 'set-language', language);
-      assert.equal(pressureRow().querySelector('.simulate-property-type').textContent, type);
-      assert.equal(pressureRow().querySelector('.simulate-property-name span').textContent, help);
-    }
-    assert.equal(fixture.window.simulateTypeLabel('External.Ground'), 'Ground');
-    assert.equal(fixture.window.simulateTypeLabel('External.AbsolutePressure'), 'AbsolutePressure');
-  });
+      assert.equal(await readStopTime(), '42');
+      await open(async (editor, { requestClose, confirmClose }) => {
+        await changeStopTime(editor, requestClose, '42', '77');
+        await confirmClose('discard');
+      });
+      assert.equal(await readStopTime(), '42');
+    }, { stop_time: '1' });
+  }, { tags: ['gui', 'simulate', 'simulate-shared-project'], timeout_ms: 85000 });
 
-guiTest(tests, 'simulate', 'Simulate library search loads further results and inserts World with the required scope',
-  ['#simulate-library-open'], async function(assert, fixture) {
-    fixture.click('#simulate-new');
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-component').length === 0;
-    }, 'empty model');
-    fixture.click('#simulate-library-open');
-    fixture.input('#simulate-library-search', 'Modelica.', 'input');
-    assert.equal(fixture.document.querySelectorAll('#simulate-library-items [data-library-type]').length, 150);
-    fixture.click('.simulate-library-more');
-    assert.equal(fixture.document.querySelectorAll('#simulate-library-items [data-library-type]').length, 300);
-    fixture.input('#simulate-library-search', 'World', 'input');
-    fixture.document.querySelector('#simulate-library-items [data-library-type]').click();
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector('[data-component="world"]');
-    }, 'inserted world');
-    assert.ok(fixture.window.editor.getValue().includes('inner Modelica.Mechanics.MultiBody.World world'));
-  });
+  tests.add('Simulate edits one parameter binding and preserves the other Modelica declarations through save and solve', async function(assert) {
+    const source = `model ParameterBindings
+  parameter Real mass=150;
+  parameter Real vector[2]={mass,mass^2};
+  parameter Real weights[2]={i for i in 1:2};
+  parameter String label="Keep {x}; deg2rad(30)";
+  Real observed;
+equation
+  observed = vector[2] + weights[2];
+end ParameterBindings;
+`;
+    await withSimulateProject(assert, 'ParameterBindings', source, async (open, file) => {
+      await open(async editor => {
+        const rows = '#simulate-parameters .simulate-parameter:not(.simulate-parameter-head)';
+        const value = index => rows + ':nth-child(' + (index + 2) + ') [data-field="value"]';
+        await editor.doubleClick('.simulate-tree-root');
+        await editor.waitVisible('#simulate-parameters-dialog');
+        const defaults = await editor.evaluate(rows => [...document.querySelectorAll(rows)].map(row => {
+          const value = row.querySelector('[data-field="value"]');
+          return [row.querySelector('[data-field="name"]').value, value.value, Boolean(value.placeholder)];
+        }), rows);
+        assert.deepEqual(defaults, [['mass', '150', true], ['vector', '[mass, (mass ** 2)]', true],
+          ['weights', '', true], ['label', '"Keep {x}; deg2rad(30)"', true]]);
+        await editor.fill(value(0), '200');
 
-guiTest(tests, 'simulate', 'Simulate imports and inserts a standalone external block without a package wrapper',
-  ['#simulate-library-import-file'], async function(assert, fixture) {
-    fixture.click('#simulate-new');
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-component').length === 0;
-    }, 'empty model');
-    fixture.click('#simulate-library-open');
-    var input = fixture.query('#simulate-library-file');
-    Object.defineProperty(input, 'files', { configurable: true, value: [{ name: 'External.mo',
-      arrayBuffer: async function() {
-        return Buffer.from('block External parameter Real gain=2; end External;');
-      } }] });
-    input.dispatchEvent(new fixture.window.Event('change'));
-    await fixture.waitFor(function() {
-      var button = fixture.document.querySelector('[data-library-type="External"]');
-      return button && !button.disabled;
-    }, 'standalone external root');
-    fixture.emit('SimulateWindow', 'set-language', 'rsc');
-    fixture.input('#simulate-library-search', 'External', 'input');
-    var button = fixture.query('[data-library-type="External"]');
-    assert.equal(button.textContent, 'External');
-    assert.equal(button.title, 'External description');
-    fixture.input('#simulate-library-search', '', 'input');
-    fixture.window.win_simulate.library_classes = null;
-    fixture.window.win_simulate.renderBlockLibrary();
-    fixture.query('[data-library-type="External"]').click();
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector('[data-component="external1"]');
-    }, 'inserted external block');
-    assert.ok(fixture.window.editor.getValue().includes('External external1'));
-  });
+        await editor.click('#simulate-parameter-add');
+        await editor.fill(rows + ':last-child [data-field="name"]', 'payload');
+        await editor.selectOption(rows + ':last-child [data-field="type"]', 'Integer');
+        await editor.fill(rows + ':last-child [data-field="value"]', '5');
+        await editor.click('#simulate-parameter-add');
+        await editor.waitFor(rows => document.querySelectorAll(rows).length === 6, 'the parameter dialog adds a draft row', 5000, rows);
+        await editor.click(rows + ':last-child .simulate-parameter-remove');
+        await editor.click('#simulate-parameters-apply');
+        await editor.waitVisible('#simulate-parameters-dialog', false);
+        await editor.waitFor(() => win_simulate.model.parameters.some(parameter => parameter.name === 'payload'),
+          'the new declaration is parsed');
+        await editor.click('#simulate-save');
+        await editor.waitFor(() => !win_simulate.hasUnsavedProjectChanges(), 'the project saves its updated bindings');
+        await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+          name: 'verify the saved parameter bindings and preserved Modelica declarations',
+          fun: function(assert, file, original) {
+            const project = JSON.parse(readFile(file, 'utf8'));
+            assert.deepEqual(new Map(project.parameter_bindings), new Map([['mass', '200'], ['payload', '5']]));
+            assert.equal(project.source, original.replace('model ParameterBindings\n', 'model ParameterBindings\n  parameter Integer payload = 0;\n'));
+          }
+        }, assert, file, source);
 
-guiTest(tests, 'simulate', 'Simulate preserves external block labels and property help inside a Modelica namespace',
-  [], async function(assert, fixture) {
-    fixture.emit('SimulateWindow', 'set-language', 'rsc');
-    fixture.window.editor.setValue('model ModelName\n Modelica.External.Gain42 custom annotation(Placement(transformation(origin={0,0},extent={{-10,-10},{10,10}})));\nend ModelName;');
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector('[data-component="custom"]');
-    }, 'external block');
-    assert.equal(fixture.query('.simulate-tree-type').textContent, 'Gain42');
-    fixture.query('.simulate-component').dispatchEvent(new fixture.window.MouseEvent('dblclick', { bubbles: true }));
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-property-row').length === 2;
-    }, 'external property schema');
-    assert.equal(fixture.query('.simulate-property-name span').textContent, 'Block gain');
-    assert.equal(fixture.query('#simulate-component-summary strong').textContent, 'Gain42');
-    assert.ok(fixture.query('#simulate-component-summary').textContent.includes('Test block'));
-  });
+        await editor.click('#simulate-simulate');
+        const result = await editor.waitFor(() => {
+          if(!win_simulate.busy && (win_simulate.result || win_simulate.output.querySelector('.error'))) {
+            return { observed: win_simulate.result?.data.observed?.at(-1), messages: win_simulate.output.textContent };
+          }
+        }, 'the solver applies the edited mass and preserves the vector expression', 120000);
+        assert.equal(result.observed, 40002, result.messages);
+      });
+    }, { stop_time: '0.1', intervals: '2' });
+  }, { tags: ['gui', 'simulate', 'simulate-parameter-bindings'], timeout_ms: 185000 });
 
-guiTest(tests, 'simulate', 'Simulate honors declared numeric units, preferred display units and final fields',
-  [], async function(assert, fixture) {
-    fixture.window.editor.setValue('model ModelName\n External.UnitGain custom(distance=1000) annotation(Placement(transformation(origin={0,0},extent={{-10,-10},{10,10}})));\nend ModelName;');
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector('[data-component="custom"]');
-    }, 'unit-aware external block');
-    fixture.query('.simulate-component').dispatchEvent(new fixture.window.MouseEvent('dblclick', { bubbles: true }));
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-property-row').length === 2;
-    }, 'unit-aware settings');
-    var distance = fixture.query('[data-property="distance"]');
-    var unit = distance.querySelector('.simulate-property-type select');
-    var value = distance.querySelector('input');
-    assert.equal(unit.value, 'm');
-    assert.equal(fixture.window.eval(value.value), 1);
-    var fixed = fixture.query('[data-property="fixedGain"]');
-    assert.equal(fixed.querySelector('input').disabled, true);
-    assert.equal(fixed.querySelector('.simulate-property-reset').disabled, true);
-    value.value = '2';
-    value.dispatchEvent(new fixture.window.Event('input'));
-    fixture.click('#simulate-component-apply');
-    assert.equal(fixture.window.component_bindings.get('custom\u0000distance'), '2000');
-  });
+  tests.add('Simulate protects inherited model elements and edits local declarations independently', async function(assert) {
+    const source = `model InheritedFixture
+  model Base
+    parameter Real scale=2;
+    Modelica.Blocks.Math.Gain inheritedGain(k=scale) annotation(Placement(transformation(extent={{-10,-10},{10,10}})));
+    Modelica.Blocks.Math.Gain inheritedTarget annotation(Placement(transformation(extent={{50,-10},{70,10}})));
+  equation
+    connect(inheritedGain.y,inheritedTarget.u) annotation(Line(points={{10,0},{50,0}}));
+  end Base;
+  extends Base(scale=3);
+  Modelica.Blocks.Math.Gain localFirst, localSecond;
+  parameter Real a=1 "A", b=2 "B", c=3;
+end InheritedFixture;
+`;
+    await withSimulateProject(assert, 'InheritedFixture', source, async open => {
+      await open(async editor => {
+        const tree = name => '.simulate-tree-item[data-component="' + name + '"]';
+        const block = name => '.simulate-component[data-component="' + name + '"]';
+        const sourceText = () => editor.evaluate(() => win_simulate.editor.getValue());
+        await editor.waitFor(selector => document.querySelector(selector)?.getClientRects().length,
+          'the inherited block is drawn', 35000, block('inheritedGain'));
+        await editor.waitVisible('.simulate-connection');
+        await editor.waitVisible(tree('localFirst'));
+        await editor.waitVisible(tree('localSecond'));
+        await editor.waitVisible(block('localSecond'), false);
+        assert.equal(await editor.evaluate(() => document.querySelector('.simulate-tree-status')), null);
+        const original = await sourceText();
+        const inherited = await editor.evaluate(() => {
+          const item = win_simulate.model.components.find(item => item.name === 'inheritedGain');
+          return { inherited: item.inherited, type: item.type, x: item.placement.x };
+        });
+        assert.deepEqual(inherited, { inherited: true, type: 'Modelica.Blocks.Math.Gain', x: 0 });
 
-guiTest(tests, 'simulate', 'Simulate rejects reserved or colliding names before changing model source',
-  ['#simulate-component-apply', '#simulate-parameters-apply'], async function(assert, fixture) {
-    fixture.window.editor.setValue('model ModelName\n parameter Real gain=2;\nequation\nend ModelName;');
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-component').length === 0 &&
-        fixture.document.querySelectorAll('#simulate-parameters input[data-field="name"]').length === 1;
-    }, 'editable model');
-    fixture.click('#simulate-library-open');
-    fixture.document.querySelector('#simulate-library-items button').click();
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector('[data-component="timeTable"]');
-    }, 'inserted source');
-    fixture.query('[data-component="timeTable"]').dispatchEvent(new fixture.window.MouseEvent('dblclick', { bubbles: true }));
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector('#simulate-component-name');
-    }, 'component settings');
-    var source = fixture.window.editor.getValue();
-    for(const name of ['gain', 'equation', 'external']) {
-      fixture.input('#simulate-component-name', name, 'input');
-      fixture.click('#simulate-component-apply');
-      assert.equal(fixture.window.editor.getValue(), source);
-      assert.equal(fixture.query('#simulate-component-dialog').hidden, false);
-      assert.ok(fixture.query('#simulate-component-dialog [role="alert"]').textContent.length > 0);
-      assert.equal(fixture.query('#simulate-component-name').value, name);
-      assert.equal(fixture.query('#simulate-console').classList.contains('collapsed'), false);
-    }
-    fixture.input('#simulate-component-name', 'sourceData', 'input');
-    fixture.click('#simulate-component-apply');
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector('[data-component="sourceData"]');
-    }, 'renamed source');
-    fixture.click('#simulate-parameters-menu');
-    source = fixture.window.editor.getValue();
-    for(const name of ['sourceData', 'constant']) {
-      fixture.input('#simulate-parameters input[data-field="name"]', name, 'input');
-      fixture.click('#simulate-parameters-apply');
-      assert.equal(fixture.window.editor.getValue(), source);
-      assert.equal(fixture.query('#simulate-parameters-dialog').hidden, false);
-      assert.ok(fixture.query('#simulate-parameters-dialog [role="alert"]').textContent.length > 0);
-      assert.equal(fixture.query('#simulate-parameters input[data-field="name"]').value, name);
-    }
-  });
+        await editor.click('.simulate-connection-hit');
+        await editor.press('Delete');
+        await editor.waitVisible('.simulate-wire-segment', false);
+        await editor.waitVisible('.simulate-connection');
+        await editor.click(tree('inheritedGain'));
+        await editor.press('Delete');
+        assert.equal(await sourceText(), original);
+        await editor.doubleClick(tree('inheritedGain'));
+        await editor.waitVisible('#simulate-component-dialog');
+        assert.equal(await editor.evaluate(() => ['simulate-component-name', 'simulate-component-apply']
+          .every(id => document.getElementById(id).disabled)), true);
+        await editor.click('#simulate-component-cancel');
 
-guiTest(tests, 'simulate', 'Simulate record fields bind expressions, protect final fields and reset one field independently',
-  ['#simulate-component-apply', '#simulate-build'], async function(assert, fixture) {
-    fixture.click('#simulate-new');
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-component').length === 0;
-    }, 'empty model');
-    fixture.click('#simulate-library-open');
-    fixture.input('#simulate-library-search', 'AIM_SquirrelCage', 'input');
-    fixture.query('[data-library-type="Modelica.Electrical.Machines.BasicMachines.AsynchronousInductionMachines.AIM_SquirrelCage"]').click();
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector('.simulate-component');
-    }, 'inserted machine');
-    async function openFields() {
-      fixture.query('.simulate-component').dispatchEvent(new fixture.window.MouseEvent('dblclick', { bubbles: true }));
-      await fixture.waitFor(function() {
-        return fixture.document.querySelector('.simulate-property-row');
-      }, 'block settings');
-      fixture.click('#simulate-properties-advanced');
-      await fixture.waitFor(function() {
-        return fixture.document.querySelector('[data-property="frictionParameters"] .simulate-property-fields');
-      }, 'record settings');
-      assert.equal(fixture.query('[data-property="frictionParameters"] .simulate-property-fields').textContent, 'Fields');
-      fixture.query('[data-property="frictionParameters"] .simulate-property-fields').click();
-    }
-    await openFields();
-    var fixed = fixture.query('[data-property="frictionParameters.tauRef"] input');
-    assert.equal(fixed.disabled, true);
-    for(const [language, help] of [['rs', 'Referentni gubici trenja pri wRef'], ['rsc', 'Референтни губици трења при wRef']]) {
-      fixture.emit('SimulateWindow', 'set-language', language);
-      assert.equal(fixture.query('[data-property="frictionParameters.PRef"] .simulate-property-name span').textContent, help);
-    }
-    fixture.emit('SimulateWindow', 'set-language', 'en');
-    fixture.input('[data-property="frictionParameters.PRef"] input', 'lossPower', 'input');
-    fixture.input('[data-property="frictionParameters.wRef"] input', '100', 'input');
-    fixture.data.set('simulate-resolve:lossPower', '25');
-    fixture.data.set('simulate-resolve:100', '100');
-    fixture.click('#simulate-component-apply');
-    await new Promise(resolve => fixture.window.setTimeout(resolve, 300));
-    fixture.click('#simulate-build');
-    await fixture.waitFor(function() {
-      return fixture.calls.some(call => call[0] == 'JSLAB_OPENMODELICA_WASM_COMPILE');
-    }, 'record expression compilation');
-    var compiled = fixture.calls.filter(call => call[0] == 'JSLAB_OPENMODELICA_WASM_COMPILE');
-    assert.ok(compiled[0][1].source.includes('frictionParameters(PRef = 25,wRef = 100)'));
-    await openFields();
-    fixture.query('[data-property="frictionParameters.PRef"] .simulate-property-reset').click();
-    fixture.click('#simulate-component-apply');
-    await new Promise(resolve => fixture.window.setTimeout(resolve, 300));
-    fixture.click('#simulate-build');
-    await fixture.waitFor(function() {
-      return fixture.calls.filter(call => call[0] == 'JSLAB_OPENMODELICA_WASM_COMPILE').length === 2;
-    }, 'record field reset');
-    compiled = fixture.calls.filter(call => call[0] == 'JSLAB_OPENMODELICA_WASM_COMPILE');
-    assert.ok(compiled[1][1].source.includes('frictionParameters(wRef = 100)'));
-    await openFields();
-    fixture.input('[data-property="frictionParameters"] input', 'frictionData', 'input');
-    fixture.data.set('simulate-value:frictionData', { PRef: 40 });
-    fixture.click('#simulate-component-apply');
-    await new Promise(resolve => fixture.window.setTimeout(resolve, 300));
-    fixture.click('#simulate-build');
-    await fixture.waitFor(function() {
-      return fixture.calls.filter(call => call[0] == 'JSLAB_OPENMODELICA_WASM_COMPILE').length === 3;
-    }, 'record object compilation');
-    compiled = fixture.calls.filter(call => call[0] == 'JSLAB_OPENMODELICA_WASM_COMPILE');
-    assert.ok(compiled[2][1].source.includes('frictionParameters(wRef = 100,PRef = 40)'));
-    fixture.data.set('simulate-value:frictionData', { tauRef: 2 });
-    fixture.emit('SimulateWindow', 'set-language', 'rs');
-    await new Promise(resolve => fixture.window.setTimeout(resolve, 100));
-    fixture.click('#simulate-build');
-    await fixture.waitFor(function() {
-      return fixture.query('#simulate-output').textContent.includes('samo za čitanje');
-    }, 'translated final-field validation');
-    assert.equal(fixture.calls.filter(call => call[0] == 'JSLAB_OPENMODELICA_WASM_COMPILE').length, 3);
-    assert.ok(!compiled[1][1].source.includes('PRef = 25'));
-  });
-
-guiTest(tests, 'simulate', 'Simulate initialization edits preserve bindings and final property controls',
-  ['#simulate-component-apply', '#simulate-build'], async function(assert, fixture) {
-    fixture.window.editor.setValue('model ModelName\n Modelica.Fluid.Pipes.DynamicPipe pipe(final nNodes=2, m_flows(each start=1,each fixed=true)={3,3,3}) annotation(Placement(transformation(origin={0,0},extent={{-10,-10},{10,10}})));\nend ModelName;');
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector('[data-component="pipe"]');
-    }, 'pipe diagram');
-    async function openProperties() {
-      fixture.query('[data-component="pipe"]').dispatchEvent(new fixture.window.MouseEvent('dblclick', { bubbles: true }));
-      await fixture.waitFor(function() {
-        return fixture.document.querySelector('.simulate-property-row');
-      }, 'pipe settings');
-      fixture.click('#simulate-properties-advanced');
-    }
-    await openProperties();
-    assert.equal(fixture.query('[data-property="nNodes"] input').disabled, true);
-    assert.equal(fixture.query('[data-property="nNodes"] .simulate-property-reset').disabled, true);
-    assert.equal(fixture.query('[data-property="m_flows"] input').value, '1');
-    fixture.input('[data-property="m_flows"] input', 'flowStart', 'input');
-    fixture.data.set('simulate-value:flowStart', 2);
-    fixture.click('#simulate-component-apply');
-    await new Promise(resolve => fixture.window.setTimeout(resolve, 300));
-    fixture.click('#simulate-build');
-    await fixture.waitFor(function() {
-      return fixture.calls.some(call => call[0] == 'JSLAB_OPENMODELICA_WASM_COMPILE');
-    }, 'initial-value compilation');
-    var compiled = fixture.calls.filter(call => call[0] == 'JSLAB_OPENMODELICA_WASM_COMPILE');
-    assert.ok(compiled[0][1].source.includes('m_flows(each start= 2,each fixed=true)={3,3,3}'));
-    await openProperties();
-    fixture.query('[data-property="m_flows"] .simulate-property-reset').click();
-    fixture.click('#simulate-component-apply');
-    await new Promise(resolve => fixture.window.setTimeout(resolve, 300));
-    assert.ok(fixture.window.editor.getValue().includes('m_flows(each fixed=true)={3,3,3}'));
-    assert.ok(fixture.window.editor.getValue().includes('final nNodes=2'));
-  });
-
-guiTest(tests, 'simulate', 'Simulate parameter editing changes only the selected workspace binding',
-  ['#simulate-parameters-apply', '#simulate-build'], async function(assert, fixture) {
-    fixture.window.editor.setValue('model ModelName\n parameter Real mass=150;\n parameter Real vector[2]={mass,mass^2};\n parameter Real weights[2]={i for i in 1:2};\n parameter String label="Keep {x}; deg2rad(30)";\nend ModelName;');
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-parameter input[data-field="value"]').length === 4;
-    }, 'real imported parameters');
-    fixture.click('#simulate-parameters-menu');
-    var values = fixture.document.querySelectorAll('.simulate-parameter input[data-field="value"]');
-    assert.equal(values[0].value, '150');
-    assert.equal(values[1].value, '[mass, (mass ** 2)]');
-    assert.equal(values[2].placeholder, 'Default value');
-    assert.equal(values[3].value, '"Keep {x}; deg2rad(30)"');
-    fixture.input('.simulate-parameter input[data-field="value"]', '200', 'input');
-    fixture.click('#simulate-parameters-apply');
-    assert.equal(fixture.query('#simulate-parameters-dialog').hidden, true);
-    assert.equal(fixture.window.parameter_bindings.get('mass'), '200');
-    for(const name of ['vector', 'weights', 'label']) {
-      assert.equal(fixture.window.parameter_bindings.has(name), false);
-    }
-    await new Promise(resolve => fixture.window.setTimeout(resolve, 300));
-    fixture.data.set('simulate-value:200', 200);
-    fixture.click('#simulate-build');
-    await fixture.waitFor(function() {
-      return fixture.calls.some(call => call[0] == 'JSLAB_OPENMODELICA_WASM_COMPILE');
-    }, 'one parameter binding compilation');
-    var source = fixture.calls.find(call => call[0] == 'JSLAB_OPENMODELICA_WASM_COMPILE')[1].source;
-    assert.ok(source.includes('mass=200'));
-    assert.ok(source.includes('vector[2]={mass,mass^2}'));
-    assert.ok(source.includes('weights[2]={i for i in 1:2}'));
-    assert.ok(source.includes('label="Keep {x}; deg2rad(30)"'));
-  });
-
-guiTest(tests, 'simulate', 'Simulate imports external sources and includes them in project saves',
-  ['#simulate-library-import-file'], async function(assert, fixture) {
-    fixture.emit('SimulateWindow', 'set-language', 'rs');
-    assert.equal(fixture.window.propertyLabel({ name: 'm', description: 'Number of phases' }), 'Broj faza');
-    assert.equal(fixture.window.propertyLabel({ name: 'm', description: 'An unrelated vendor field' }), '');
-    assert.equal(fixture.window.propertyChoiceLabel({ type: 'External.GravityTypes' }, 'NoGravity'), 'NoGravity');
-    assert.equal(fixture.window.simulateTypeLabel('External.Gain'), 'Gain');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.External.Gain42'), 'Gain42');
-    assert.equal(fixture.window.simulateClassDescription('External.Gain', 'Original vendor description'),
-      'Original vendor description');
-    assert.notEqual(fixture.window.simulateTypeLabel('Modelica.Blocks.Math.Gain'), 'Gain');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.StateGraph.Step'), 'Običan korak');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.ComplexBlocks.ComplexMath.Gain'), 'Kompleksno pojačanje');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Electrical.Analog.Basic.Ground'), 'Uzemljenje');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Electrical.Analog.Sensors.PotentialSensor'), 'Senzor električnog potencijala');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Electrical.Analog.Semiconductors.NMOS'), 'NMOS tranzistor');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Electrical.Digital.Sources.Clock'), 'Digitalni takt');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Electrical.MultiPhase.Basic.Star'), 'Veza zvezda');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Electrical.MultiPhase.Basic.Delta'), 'Veza trougao');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Electrical.PowerConverters.DCDC.ChopperStepUp'), 'Podižući čoper');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Fluid.Pipes.DynamicPipe'), 'Dinamička cev');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Fluid.Sensors.MassFlowRate'), 'Senzor masenog protoka');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.SIunits.Voltage'), 'Napon');
-    assert.equal(fixture.window.simulateTypeLabel('StateSelect'), 'Izbor promenljivih stanja');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Mechanics.MultiBody.Types.GravityTypes'), 'Gravitaciono polje');
-    assert.equal(fixture.window.simulateTypeLabel('.Modelica.SIunits.AngularVelocity'), 'Ugaona brzina');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Electrical.QuasiStationary.SinglePhase.Basic.Admittance'),
-      'Jednofazna admitansa');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Electrical.Machines.BasicMachines.Transformers.Dy.Dy11'),
-      'Transformator Dy11');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Magnetic.FluxTubes.Basic.Ground'), 'Referentni magnetni potencijal');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Magnetic.FundamentalWave.BasicMachines.AsynchronousInductionMachines.AIM_SlipRing'),
-      'Asinhrona mašina sa kliznim prstenovima');
-    fixture.emit('SimulateWindow', 'set-language', 'rsc');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Magnetic.QuasiStatic.FluxTubes.Basic.ConstantReluctance'),
-      'Стална магнетна отпорност');
-    assert.equal(fixture.window.simulateTypeLabel('External.Ground'), 'Ground');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.External.Ground'), 'Ground');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Electrical.Machines.BasicMachines.Transformers.Dy.Dy11'),
-      'Трансформатор Dy11');
-    assert.equal(fixture.window.simulateTypeLabel('Modelica.Electrical.Spice3.Semiconductors.M_NMOS2'),
-      'NMOS транзистор нивоа 2');
-    fixture.emit('SimulateWindow', 'set-language', 'en');
-    fixture.click('#simulate-library-open');
-    var input = fixture.query('#simulate-library-file');
-    Object.defineProperty(input, 'files', { configurable: true, value: [{ name: 'External.mo',
-      arrayBuffer: async function() {
-        return Buffer.from('package External end External;');
-      } }] });
-    input.dispatchEvent(new fixture.window.Event('change'));
-    await fixture.waitFor(function() {
-      return fixture.window.win_simulate.project_libraries.some(library => library.roots.includes('External'));
-    }, 'imported library root');
-    fixture.click('#simulate-library-close');
-    fixture.click('#simulate-save');
-    var save = fixture.calls.find(function(call) {
-      return call[0] == 'JSLAB_SIMULATE_SAVE';
+        await editor.click(tree('localFirst'));
+        await editor.press('Delete');
+        await editor.waitVisible(tree('localFirst'), false);
+        await editor.waitVisible(tree('localSecond'));
+        await editor.click('#simulate-parameters-menu');
+        const row = name => editor.evaluate(name => {
+          const rows = Array.from(document.querySelector('#simulate-parameters').children);
+          const index = rows.findIndex(row => row.querySelector('[data-field="name"]')?.value === name);
+          if(index < 0) throw Error('Missing parameter ' + name);
+          return '#simulate-parameters > :nth-child(' + (index + 1) + ') ';
+        }, name);
+        const scale = await row('scale');
+        assert.deepEqual(await editor.evaluate(selector => {
+          const value = document.querySelector(selector);
+          return { value: value.value, disabled: value.disabled };
+        }, scale + '[data-field="value"]'), { value: '3', disabled: true });
+        const b = await row('b');
+        await editor.selectOption(b + '[data-field="type"]', 'Integer');
+        await editor.fill(b + '[data-field="description"]', 'Changed');
+        await editor.click(await row('a') + '.simulate-parameter-remove');
+        await editor.click('#simulate-parameters-apply');
+        await editor.waitVisible('#simulate-parameters-dialog', false);
+        await editor.waitFor(() => win_simulate.model.parameters.some(item => item.name === 'b' && item.type === 'Integer'),
+          'the edited parameter is parsed', 15000);
+        const model = await editor.evaluate(() => ({
+          components: win_simulate.model.components.filter(item => !item.parameter).map(item => item.name).sort(),
+          parameters: win_simulate.model.parameters.filter(item => !item.inherited)
+            .map(({ name, type, value, description }) => ({ name, type, value, description }))
+        }));
+        assert.deepEqual(model.components, ['inheritedGain', 'inheritedTarget', 'localSecond']);
+        assert.deepEqual(model.parameters.map(({ name, type, value }) => [name, type, value]), [['b', 'Integer', '2'], ['c', 'Real', '3']]);
+        assert.equal(model.parameters[0].description, 'Changed');
+        await editor.waitVisible('.simulate-connection');
+      });
     });
-    assert.equal(save[1].libraries[0].entry, 'External.mo');
-    assert.equal(Buffer.from(save[1].libraries[0].files[0].data, 'base64').toString(),
-      'package External end External;');
-  });
+  }, { tags: ['gui', 'simulate', 'simulate-shared-inheritance'], timeout_ms: 95000 });
 
-guiTest(tests, 'simulate', 'Simulate new, save and window controls are connected',
-  ['#simulate-new', '#simulate-open', '#simulate-save', '#simulate-output-clear',
-    '#simulate-parameters-menu', '#simulate-parameters-close', '#simulate-parameters-cancel', '#simulate-parameters-apply',
-    '#simulate-simulation-settings', '#simulate-simulation-close', '#simulate-simulation-done',
-    '#simulate-output-toggle',
-    '#win-minimize', '#win-restore', '#win-close'], async function(assert, fixture) {
-    fixture.click('#simulate-parameters-menu');
-    assert.equal(fixture.query('#simulate-parameters-dialog').hidden, false);
-    fixture.click('#simulate-simulation-settings');
-    assert.equal(fixture.query('#simulate-parameters-dialog').hidden, true);
-    assert.equal(fixture.query('#simulate-simulation-dialog').hidden, false);
-    fixture.click('#simulate-simulation-close');
-    fixture.click('#simulate-parameters-menu');
-    fixture.click('#simulate-parameters-close');
-    fixture.click('#simulate-parameters-menu');
-    fixture.click('#simulate-parameters-cancel');
-    assert.equal(fixture.query('#simulate-parameters-dialog').hidden, true);
-    fixture.click('#simulate-parameters-menu');
-    fixture.input('#simulate-parameters input[data-field="name"]', 'payload', 'input');
-    fixture.input('#simulate-parameters select[data-field="type"]', 'Integer', 'input');
-    fixture.input('#simulate-parameters input[data-field="value"]', '5', 'input');
-    fixture.click('#simulate-parameter-add');
-    assert.equal(fixture.document.querySelectorAll('.simulate-parameter input[data-field="value"]').length, 2);
-    fixture.document.querySelectorAll('.simulate-parameter-remove')[1].click();
-    fixture.click('#simulate-parameters-apply');
-    assert.ok(fixture.window.editor.getValue().includes('parameter Integer payload'));
-    assert.ok(!fixture.window.editor.getValue().includes('parameter Real parameter1 = 0;'));
-    fixture.click('#simulate-simulation-settings');
-    assert.equal(fixture.query('#simulate-simulation-dialog').hidden, false);
-    fixture.click('#simulate-simulation-close');
-    fixture.click('#simulate-simulation-settings');
-    fixture.click('#simulate-simulation-done');
-    assert.equal(fixture.query('#simulate-simulation-dialog').hidden, true);
-    assert.ok(fixture.query('#simulate-console').classList.contains('collapsed'));
-    fixture.click('#simulate-output-toggle');
-    assert.ok(!fixture.query('#simulate-console').classList.contains('collapsed'));
-    fixture.click('#simulate-output-toggle');
-    assert.ok(fixture.query('#simulate-console').classList.contains('collapsed'));
-    fixture.click('#simulate-new');
-    assert.ok(fixture.window.editor.getValue().includes('model ModelName'));
-    fixture.click('#simulate-save');
-    fixture.click('#simulate-open');
-    fixture.click('#simulate-output-clear');
-    fixture.click('#win-minimize');
-    fixture.click('#win-restore');
-    fixture.click('#win-close');
-    assert.ok(fixture.calls.some(function(call) {
-      return call[0] === 'JSLAB_SIMULATE_SAVE';
+  tests.add('Simulate keeps hidden visual components editable without drawing their blocks or wires', async function(assert) {
+    const source = `model HiddenDiagram
+  Modelica.Blocks.Sources.Constant source(k=2) annotation(Placement(transformation(extent={{-70,-10},{-50,10}})));
+  Modelica.Blocks.Math.Gain hiddenGain(k=3) annotation(Placement(visible=false, transformation(extent={{-10,30},{10,50}})));
+  Modelica.Blocks.Math.Gain shownGain(k=4) annotation(Placement(transformation(extent={{50,-10},{70,10}})));
+equation
+  connect(source.y, hiddenGain.u) annotation(Line(points={{-50,0},{-10,40}}));
+  connect(source.y, shownGain.u) annotation(Line(points={{-50,0},{50,0}}));
+end HiddenDiagram;
+`;
+    await withSimulateProject(assert, 'HiddenDiagram', source, async (open, file) => {
+      await open(async editor => {
+        const hidden = '.simulate-tree-item[data-component="hiddenGain"]';
+        const gain = '[data-property="k"] input';
+        const readDiagram = () => editor.evaluate(() => ({
+          blocks: [...document.querySelectorAll('.simulate-component')].map(block => block.dataset.component).sort(),
+          wires: document.querySelectorAll('.simulate-connection').length,
+          connections: win_simulate.model.connections.length
+        }));
+        const expected = { blocks: ['shownGain', 'source'], wires: 1, connections: 2 };
+        await editor.waitVisible(hidden);
+        await editor.waitVisible('.simulate-connection');
+        assert.deepEqual(await readDiagram(), expected);
+        await editor.doubleClick(hidden);
+        await editor.waitVisible(gain);
+        assert.equal(await editor.evaluate(gain => document.querySelector(gain).value, gain), '3');
+        await editor.fill(gain, '7');
+        await editor.click('#simulate-component-apply');
+        await editor.waitVisible('#simulate-component-dialog', false);
+        await editor.click('#simulate-save');
+        await editor.waitFor(() => !win_simulate.busy && !win_simulate.hasUnsavedProjectChanges(), 'the hidden block edit is saved');
+        assert.deepEqual(await readDiagram(), expected);
+      });
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'read the saved hidden block and its connections',
+        fun: function(assert, file) {
+          const project = JSON.parse(readFile(file, 'utf8'));
+          assert.ok(project.source.includes('Placement(visible=false'));
+          assert.ok(project.source.includes('connect(source.y, hiddenGain.u)'));
+          assert.equal(new Map(project.component_bindings).get('hiddenGain\u0000k'), '7');
+        }
+      }, assert, file);
+    });
+  }, { tags: ['gui', 'simulate', 'simulate-hidden-component'], timeout_ms: 85000 });
+
+  tests.add('Simulate pans, moves selected blocks, and keeps edited wire bends through save and reopen', async function(assert) {
+    const source = `model RoutedDiagram
+  parameter Real gain(min=0) = 2 "Gain";
+  Modelica.Blocks.Math.Gain a(k=gain,origin={8,9}) annotation(Placement(transformation(origin={-40,0},extent={{-10,-10},{10,10}})));
+  Modelica.Blocks.Math.Gain b annotation(Placement(transformation(origin={40,0},extent={{-10,-10},{10,10}})));
+  Modelica.Blocks.Math.Gain obstacle annotation(Placement(transformation(origin={0,-20},extent={{-10,-10},{10,10}})));
+equation
+  connect(a.y,b.u) annotation(Line(points={{-28,0},{-20,0},{-20,-20},{20,-20},{20,0},{30,0}},color={0,0,127}), __Test=3);
+end RoutedDiagram;
+`;
+    await withSimulateProject(assert, 'RoutedDiagram', source, async open => {
+      const route = editor => editor.evaluate(() => {
+        const wire = document.querySelector('.simulate-connection');
+        const start = wire.getPointAtLength(0);
+        const end = wire.getPointAtLength(wire.getTotalLength());
+        return {
+          source: win_simulate.editor.getValue(),
+          points: win_simulate.model.connections[0].points,
+          path: wire.getAttribute('d'),
+          endpoints: [[start.x, start.y], [end.x, end.y]],
+          color: getComputedStyle(wire).stroke
+        };
+      });
+      let saved;
+      await open(async (editor, { requestClose, waitClosed }) => {
+        const svg = '#simulate-diagram-svg';
+        const block = name => '.simulate-component[data-component="' + name + '"] .component-background';
+        await editor.waitVisible('.simulate-connection');
+        const before = await route(editor);
+        assert.deepEqual(before.points, [[-28, 0], [-20, 0], [-20, -20], [20, -20], [20, 0], [30, 0]]);
+        assert.deepEqual(before.endpoints, [[-28, 0], [30, 0]]);
+        const declarations = await editor.evaluate(() => {
+          const { name, parameters: [gain], components } = win_simulate.model;
+          const block = components.find(item => item.name === 'a');
+          const coefficient = block.modifiers.find(item => item.name === 'k');
+          return { name, parameter: win_simulate.editor.getValue().slice(gain.source_start, gain.source_end),
+            value: gain.value, description: gain.description, rotation: block.placement.rotation,
+            coefficient: block.declaration.slice(coefficient.value_start, coefficient.value_end) };
+        });
+        assert.deepEqual(declarations, { name: 'RoutedDiagram', parameter: '  parameter Real gain(min=0) = 2 "Gain";',
+          value: '2', description: 'Gain', rotation: 0, coefficient: 'gain' });
+        const transform = () => editor.evaluate(() => document.querySelector('#simulate-diagram-layer').getAttribute('transform'));
+        await editor.click('#simulate-diagram-fit');
+        await editor.waitFocused('#simulate-diagram-fit');
+        await editor.waitFor(() => win_simulate.diagram_fitted, 'the workspace displays the fitted diagram');
+        const fitted = await transform();
+        await editor.withKeyHeld(' ', async () => {
+          await editor.waitFor(() => win_simulate.diagram_space_pressed, 'the focused diagram receives the pan shortcut');
+          await editor.withPointerDrag(svg, async move => {
+            await move(40, 30);
+            await editor.waitVisible(svg + '.panning');
+          }, { background: true });
+          assert.notEqual(await transform(), fitted);
+        });
+        await editor.withPointerDrag(svg, async move => {
+          await move(24, 24);
+          await editor.waitVisible('.simulate-selection-box');
+        }, { background: true });
+        await editor.waitVisible('.simulate-selection-box', false);
+        await editor.click('#simulate-diagram-zoom-in');
+        assert.notEqual(await transform(), fitted);
+        await editor.click('#simulate-diagram-zoom-out');
+        await editor.doubleClick('#simulate-diagram-fit');
+        await editor.waitFor(() => win_simulate.diagram_fitted, 'repeated fit restores the diagram viewport');
+        assert.equal(await transform(), fitted);
+        assert.deepEqual(await route(editor), before);
+
+        await editor.withPointerDrag(block('a'), move => move(-35, -24));
+        await editor.waitFor(previous => !win_simulate.busy &&
+          win_simulate.editor.getValue() !== previous,
+        'moving the block updates its connected route', 15000, before.source);
+        const moved = await route(editor);
+        assert.notEqual(moved.path, before.path);
+        assert.ok(moved.source.includes('a(k=gain,origin={8,9})'), moved.source);
+        assert.deepEqual(moved.points.slice(2), before.points.slice(2));
+
+        await editor.click(block('a'));
+        await editor.shiftClick(block('b'));
+        const placement = () => editor.evaluate(() => [...document.querySelectorAll('.simulate-component.selected')]
+          .map(component => [component.dataset.component, component.getAttribute('transform')]));
+        const selected = await placement();
+        assert.deepEqual(selected.map(([name]) => name), ['a', 'b']);
+        await editor.withPointerDrag(block('a'), move => move(30, 18));
+        await assert.waitFor(async () => {
+          const next = await placement();
+          return next.length === 2 && next.every(([, transform], index) => transform !== selected[index][1]);
+        }, 'the grouped drag moves both selected blocks');
+        await editor.waitFor(previous => win_simulate.editor.getValue() !== previous && !win_simulate.busy,
+          'the grouped move updates the project source', 15000, moved.source);
+
+        const grouped = await route(editor);
+        await editor.click('.simulate-connection-hit');
+        const segment = await editor.evaluate(() => {
+          const segments = [...document.querySelectorAll('.simulate-wire-segment')];
+          const horizontal = segments.filter(element => element.classList.contains('horizontal'))
+            .sort((first, second) => second.getTotalLength() - first.getTotalLength())[0];
+          return '.simulate-wire-segment:nth-of-type(' + (segments.indexOf(horizontal) + 1) + ')';
+        });
+        await editor.withPointerDrag(segment, move => move(0, 42));
+        await editor.waitFor(previous => win_simulate.editor.getValue() !== previous && !win_simulate.busy,
+          'dragging the selected wire segment updates the source', 15000, grouped.source);
+        await editor.waitFor(() => win_simulate.parsed_model_source === win_simulate.editor.getValue(),
+          'the parser accepts the wire edit', 10000);
+        saved = await route(editor);
+        assert.notEqual(saved.path, grouped.path);
+        assert.deepEqual(saved.points[0], grouped.points[0]);
+        assert.deepEqual(saved.points.at(-1), grouped.points.at(-1));
+        assert.equal(saved.color, 'rgb(0, 0, 127)');
+        assert.ok(saved.source.includes('__Test=3'));
+        await editor.click('#simulate-save');
+        await editor.waitFor(() => !win_simulate.hasUnsavedProjectChanges(), 'the edited diagram is saved');
+        await requestClose();
+        await waitClosed();
+      });
+      await open(async editor => {
+        await editor.waitVisible('.simulate-connection');
+        assert.deepEqual(await route(editor), saved);
+      });
+    });
+  }, { tags: ['gui', 'simulate', 'simulate-shared-routing'], timeout_ms: 90000 });
+
+  tests.add('Simulate positions component labels away from connector exits and wires', async function(assert) {
+    const source = `model WireLabels
+  Modelica.Mechanics.MultiBody.Joints.Assemblies.JointSSR leg annotation(Placement(transformation(extent={{-10,-10},{10,10}})));
+  Modelica.Mechanics.MultiBody.Parts.Body lowerRod annotation(Placement(transformation(origin={0,-40},extent={{-5,-5},{5,5}})));
+  inner Modelica.Mechanics.MultiBody.World world annotation(Placement(transformation(origin={60,0},extent={{-10,-10},{10,10}})));
+  Modelica.Blocks.Sources.TimeTable table annotation(Placement(transformation(origin={60,-30},extent={{-10,-10},{10,10}})));
+  Modelica.Mechanics.MultiBody.Joints.Revolute pivot annotation(Placement(transformation(origin={60,-60},extent={{-10,-10},{10,10}})));
+equation
+  connect(leg.frame_ib, lowerRod.frame_a) annotation(Line(points={{0,-10},{0,-35}},color={30,60,90}));
+end WireLabels;
+`;
+    await withSimulateProject(assert, 'WireLabels', source, open => open(async editor => {
+      const label = '.simulate-component[data-component="leg"] .component-name';
+      await editor.waitVisible(label);
+      await editor.waitVisible('.simulate-connection');
+      await editor.waitVisible('.simulate-component[data-component="table"] .icon-table-paper');
+      await editor.waitVisible('.simulate-component[data-component="pivot"] .icon-steel');
+      const readAppearance = () => editor.evaluate(() => {
+        const world = document.querySelector('.simulate-component[data-component="world"]');
+        const port = reference => {
+          const element = document.querySelector('.simulate-port[data-reference="' + reference + '"]');
+          const { x, y, width, height } = element.getBBox();
+          return [Math.round(x + width / 2), Math.round(y + height / 2)];
+        };
+        return {
+          axes: world.querySelectorAll('.icon-axis-label').length,
+          gravity: world.querySelector('.icon-gravity-label')?.textContent,
+          bundledIcons: document.querySelectorAll('.simulate-component .component-icon').length,
+          fallbackIcons: document.querySelectorAll('.simulate-component .icon-block').length,
+          color: getComputedStyle(document.querySelector('.simulate-connection')).stroke,
+          connectors: ['leg.frame_a', 'leg.frame_b', 'leg.frame_ib', 'leg.axis', 'lowerRod.frame_a'].map(port)
+        };
+      });
+      const appearance = await readAppearance();
+      assert.deepEqual(appearance, { axes: 2, gravity: 'g', bundledIcons: 5, fallbackIcons: 0,
+        color: 'rgb(30, 60, 90)', connectors: [[10, 0], [-10, 0], [0, 10], [0, -10], [0, -5]] });
+      const type = 'Modelica.Mechanics.MultiBody.Joints.Assemblies.JointSSR';
+      await editor.click('#simulate-library-open');
+      await editor.fill('#simulate-library-search', 'JointSSR');
+      await editor.waitVisible('#simulate-library-items [data-library-type=' + JSON.stringify(type) + ']');
+      await editor.waitFor(type => Boolean(win_simulate.component_graphics.get(type)),
+        'the real compiler supplies the built-in icon metadata', 15000, type);
+      await editor.click('#simulate-library-close');
+      assert.deepEqual(await readAppearance(), appearance);
+      const readLayout = () => editor.evaluate(label => {
+        const node = win_simulate.diagram_nodes.get('leg');
+        const text = document.querySelector(label);
+        const wire = document.querySelector('.simulate-connection');
+        const point = position => wire.getPointAtLength(position).matrixTransform(wire.getScreenCTM());
+        const start = point(0);
+        const end = point(wire.getTotalLength());
+        const textBox = text.getBoundingClientRect();
+        return {
+          x: Number(text.getAttribute('x')), y: Number(text.getAttribute('y')),
+          labelHasBackground: Boolean(document.querySelector('.component-name-background')),
+          labelOverlapsConnector: win_simulate.boxesOverlap(node.label_bounds,
+            { left: -1.5, right: 1.5, top: 8.5, bottom: 19.5 }, .3),
+          labelOverlapsWire: start.x >= textBox.left && start.x <= textBox.right &&
+            Math.min(start.y, end.y) <= textBox.bottom && Math.max(start.y, end.y) >= textBox.top,
+          source: win_simulate.editor.getValue(), path: wire.getAttribute('d')
+        };
+      }, label);
+      const before = await readLayout();
+      assert.ok(Math.abs(before.x) > 0 && Math.abs(before.y) <= 14, JSON.stringify(before));
+      assert.equal(before.labelHasBackground, false);
+      assert.equal(before.labelOverlapsConnector, false);
+      assert.equal(before.labelOverlapsWire, false);
+      await editor.click('#simulate-diagram-zoom-in');
+      await editor.click('#simulate-diagram-fit');
+      const fitted = await readLayout();
+      assert.equal(fitted.labelOverlapsConnector, false);
+      assert.equal(fitted.labelOverlapsWire, false);
+      assert.equal(fitted.path, before.path);
+      assert.equal(fitted.source, before.source);
     }));
-    assert.ok(fixture.calls.some(function(call) {
-      return call[0] === 'MainProcess' && call[1] === 'minimize-win';
+  }, { tags: ['gui', 'simulate', 'simulate-wire-labels'], timeout_ms: 85000 });
+
+  tests.add('Simulate fits bundled icon labels at different component sizes and zoom levels', async function(assert) {
+    const types = ['Modelica.Blocks.Continuous.LowpassButterworth', 'Modelica.Electrical.Digital.Delay.InertialDelaySensitiveVector'];
+    const sizes = [20, 60, 200];
+    const blocks = types.flatMap((type, column) => sizes.map((size, row) => ({
+      type, name: `icon${column}_${size}`, size, x: column * 240, y: row * 150
+    })));
+    const declarations = blocks.map(({ type, name, size, x, y }) => {
+      const radius = size / 2;
+      return `  ${type} ${name} annotation(Placement(transformation(origin={${x},${y}},extent={{${-radius},${-radius}},{${radius},${radius}}})));`;
+    });
+    const source = ['model SizedIcons', ...declarations, 'end SizedIcons;'].join('\n');
+    await withSimulateProject(assert, 'SizedIcons', source, open => open(async editor => {
+      await editor.waitFor(names => names.every(name => document.querySelector(
+        '.simulate-component[data-component="' + name + '"] .component-icon')),
+      'each authored component renders its bundled icon', 10000, blocks.map(block => block.name));
+      await editor.evaluate(async () => { await document.fonts.ready; });
+      const measure = () => editor.evaluate(() => [...document.querySelectorAll('.simulate-component')].map(block => ({
+        name: block.dataset.component,
+        labels: [...block.querySelectorAll('text[data-text-extent]')].map(text => {
+          const [width, height] = JSON.parse(text.dataset.textExtent);
+          const bounds = text.getBBox();
+          return { text: text.textContent, width, height, renderedWidth: bounds.width, renderedHeight: bounds.height };
+        })
+      })));
+      for(const zoom of ['fit', 'zoom-in', 'zoom-out']) {
+        await editor.click('#simulate-diagram-' + zoom);
+        const icons = await measure();
+        for(const size of sizes) {
+          const labels = icons.filter(icon => icon.name.endsWith('_' + size)).flatMap(icon => icon.labels);
+          assert.ok(labels.length > 1, `Both bundled icons should provide fitted labels at size ${size}.`);
+          for(const label of labels) {
+            const description = `${label.text} fits the ${size}-unit icon after ${zoom}`;
+            if(label.width > 0) assert.ok(label.renderedWidth <= label.width + 1, description);
+            if(label.height > 0) assert.ok(label.renderedHeight <= label.height + 1, description);
+          }
+        }
+      }
     }));
-    assert.ok(fixture.calls.some(function(call) {
-      return call[0] === 'MainProcess' && call[1] === 'toggle-maximize-win';
+  }, { tags: ['gui', 'simulate', 'simulate-icon-labels'], timeout_ms: 85000 });
+
+  tests.add('Simulate browses and searches the block library before inserting a scoped World', async function(assert) {
+    const request_start = globalThis.gui_requests?.length;
+    await withSimulateEditor(assert, async editor => {
+      const search = '#simulate-library-search';
+      const tree = '#simulate-library-categories';
+      const results = '#simulate-library-items';
+      const category = type => tree + ' [data-library-type="' + type + '"]';
+      const block = type => results + ' [data-library-type="' + type + '"]';
+      const sources = 'Modelica.Blocks.Sources';
+      const comparison = sources + '.BooleanConstant';
+      await editor.click('#simulate-new');
+      await editor.click('#simulate-library-open');
+      await editor.waitVisible(category('Modelica.Blocks'));
+      await editor.waitVisible(category(sources), false);
+      await editor.click(category('Modelica.Blocks'));
+      await editor.waitVisible(category(sources));
+      await editor.waitVisible(category('Modelica.Blocks.Interfaces'));
+      await editor.waitVisible(category('Modelica.Icons'), false);
+      await editor.waitVisible(block(sources), false);
+      await editor.waitVisible(block('Modelica.Blocks.Discrete.FirstOrderHold'));
+      await editor.click(category(sources));
+      await editor.waitVisible(block(comparison) + ' svg');
+      await editor.waitVisible(category(sources) + '[aria-selected="true"]');
+
+      const browse = await editor.evaluate(({ tree, results, selector }) => {
+        const categories = document.querySelector(tree);
+        const library = document.querySelector(results);
+        const button = document.querySelector(selector);
+        return { role: categories.getAttribute('role'),
+          populated: categories.querySelectorAll('[role="treeitem"]').length > 15,
+          depth: Number(categories.querySelector('[aria-selected="true"]').getAttribute('aria-level')),
+          breadcrumb: [...document.querySelectorAll('#simulate-library-category-name button')].map(item => item.dataset.categoryPath),
+          layout: categories.getBoundingClientRect().right < library.getBoundingClientRect().left && library.clientHeight > 100,
+          described: button.title.length > 10 && !button.disabled, compiler: Boolean(win_simulate.compiler.worker),
+          implementationFolder: Boolean(library.querySelector('[data-library-type="Modelica.Blocks.Interfaces"]')) };
+      }, { tree, results, selector: block(comparison) });
+      assert.deepEqual(browse, { role: 'tree', populated: true, depth: 3, breadcrumb: ['', 'Modelica', 'Modelica.Blocks', sources],
+        layout: true, described: true, compiler: false, implementationFolder: false });
+      const original = await editor.evaluate(() => language.lang);
+      try {
+        for(const [lang, label] of [['en', 'Boolean constant'], ['rs', 'Logička konstanta'], ['rsc', 'Логичка константа']]) {
+          await setSimulateLanguage(editor, lang);
+          await editor.waitFor((selector, label) => {
+            const button = document.querySelector(selector);
+            return button?.textContent.includes(label) && !button.disabled && button.title.length > 10 &&
+              !win_simulate.compiler.worker;
+          }, 'the concrete library block is localized without loading the compiler', 5000, block(comparison), label);
+        }
+      } finally {
+        await setSimulateLanguage(editor, original);
+      }
+      await editor.click('#simulate-library-category-name [data-category-path="Modelica.Blocks"]');
+      await editor.waitVisible(block('Modelica.Blocks.Discrete.FirstOrderHold'));
+      await editor.click(category(sources));
+      await editor.evaluate(selector => document.querySelector(selector).focus(), category('Modelica.Blocks'));
+      await editor.press('ArrowLeft');
+      await editor.waitVisible(category(sources), false);
+      await editor.waitVisible(block(comparison));
+      await editor.press('ArrowRight');
+      await editor.waitVisible(category(sources));
+
+      await editor.fill(search, 'BodyShape');
+      await editor.waitFor(selector => document.querySelectorAll(selector + ' [data-library-type]').length === 1 &&
+        document.querySelector(selector + ' [data-library-type="Modelica.Mechanics.MultiBody.Parts.BodyShape"]'),
+      'search finds the concrete block outside the current category', 5000, results);
+      await editor.fill(search, 'no-matching-library-block');
+      await editor.waitFor(selector => document.querySelector(selector).textContent === language.currentString(693),
+        'the library shows its empty-search message', 5000, results);
+      await editor.fill(search, '');
+      await editor.waitVisible(block(comparison));
+      await editor.click(category(''));
+      await editor.waitFor(selector => document.querySelectorAll(selector + ' button').length === 10,
+        'the recommended blocks are restored', 5000, results);
+      await editor.fill(search, 'Modelica.');
+      await editor.waitVisible('.simulate-library-more');
+      assert.equal(await editor.evaluate(selector => document.querySelectorAll(selector).length, results + ' [data-library-type]'), 150);
+      await editor.click('.simulate-library-more');
+      await editor.waitFor(selector => document.querySelectorAll(selector).length === 300,
+        'showing more results extends the list', 5000, results + ' [data-library-type]');
+
+      const graphics = await editor.evaluate(async () => {
+        const compiler = win_simulate.compiler;
+        const gain = await compiler.componentGraphics('Modelica.Blocks.Math.Gain');
+        const bitmap = await compiler.componentGraphics('Modelica.Mechanics.Rotational.Examples.Utilities.SpringDamper');
+        return { gainIcon: gain.icons.length > 0, bitmapAssets: Object.keys(bitmap.assets).length > 0,
+          workerStarted: Boolean(compiler.worker) };
+      });
+      assert.deepEqual(graphics, { gainIcon: true, bitmapAssets: true, workerStarted: false });
+      if(request_start !== undefined) {
+        assert.deepEqual(gui_requests.slice(request_start).filter(url => /OpenModelicaCompiler_bg\.wasm|\/packages\/[^/?]+\.zip/.test(url)), []);
+      }
+      await editor.fill(search, 'World');
+      const world = block('Modelica.Mechanics.MultiBody.World');
+      await editor.waitVisible(world + ' .icon-world-gravity');
+      await editor.click(world);
+      await editor.waitVisible('.simulate-tree-item[data-component="world"]');
+      await editor.waitVisible('.simulate-component[data-component="world"] .icon-world-axis');
+      assert.ok(await editor.evaluate(() => win_simulate.editor.getValue().includes('inner Modelica.Mechanics.MultiBody.World world')));
+      await editor.click('#simulate-library-open');
+      const revolute = 'Modelica.Mechanics.MultiBody.Joints.Revolute';
+      await editor.fill(search, revolute);
+      await editor.click(block(revolute));
+      const joint = '.simulate-tree-item[data-component="revolute"]';
+      await editor.waitVisible(joint);
+      await editor.doubleClick(joint);
+      await editor.waitVisible('#simulate-component-dialog');
+      await editor.waitFor(() => win_simulate.property_component?.name === 'revolute' &&
+        win_simulate.property_schema?.properties?.length > 0, 'the Revolute property schema loads');
+      const properties = await editor.evaluate(() => {
+        const { compiler, property_schema: schema } = win_simulate;
+        return { axis: schema.properties.some(item => item.name === 'n'),
+          animation: schema.properties.some(item => item.name === 'animation'), workerStarted: Boolean(compiler.worker) };
+      });
+      assert.deepEqual(properties, { axis: true, animation: true, workerStarted: false });
+      await editor.click('#simulate-component-cancel');
+      await editor.waitVisible('#simulate-component-dialog', false);
+    });
+  }, { tags: ['gui', 'simulate', 'simulate-shared-library'], timeout_ms: 95000 });
+
+  tests.add('Simulate inserts blocks at the pointer or in free space and removes a block with its wire', async function(assert) {
+    const source = `model ContextPlacement
+  Modelica.Blocks.Math.Gain a annotation(Placement(transformation(origin={-50,20},extent={{-10,-10},{10,10}})));
+  Modelica.Blocks.Math.Gain b annotation(Placement(transformation(origin={50,-20},extent={{-10,-10},{10,10}})));
+equation
+  connect(a.y,b.u) annotation(Line(points={{-40,20},{-25,20},{-25,42},{20,42},{20,-20},{40,-20}}));
+end ContextPlacement;
+`;
+    await withSimulateProject(assert, 'ContextPlacement', source, open => open(async editor => {
+      const diagram = '#simulate-diagram-svg';
+      const menu = '#simulate-context-menu';
+      const block = name => '.simulate-component[data-component="' + name + '"] .component-background';
+      const wire = '.simulate-connection';
+      await editor.waitVisible(wire);
+      const insertGain = async name => {
+        const item = '#simulate-library-items [data-library-type="Modelica.Blocks.Math.Gain"]';
+        await editor.fill('#simulate-library-search', 'Modelica.Blocks.Math.Gain');
+        await editor.click(item);
+        await editor.waitVisible(block(name));
+        return editor.evaluate(name => {
+          const item = win_simulate.model.components.find(component => component.name === name);
+          return [item.placement.x, item.placement.y];
+        }, name);
+      };
+      const backgroundMenu = async () => {
+        await editor.rightClick(diagram);
+        await editor.waitVisible(menu + ' [data-action="add-block"]');
+      };
+      await backgroundMenu();
+      await editor.press('Escape');
+      await editor.waitVisible(menu, false);
+      await backgroundMenu();
+      await editor.scroll(block('a'), 120);
+      await editor.waitVisible(menu, false);
+      await editor.click('#simulate-diagram-fit');
+      await editor.waitFor(() => win_simulate.diagram_fitted, 'the diagram returns to the fitted viewport');
+      await backgroundMenu();
+      const cursor = await editor.evaluate(() => {
+        const { left, top, width, height } = document.querySelector('#simulate-diagram-svg').getBoundingClientRect();
+        return win_simulate.diagramPoint(left + width / 2, top + height / 2);
+      });
+      await editor.click(menu + ' [data-action="add-block"]');
+      const [x, y] = await insertGain('gain');
+      assert.approx(x, cursor.x, 1);
+      assert.approx(y, -cursor.y, 1);
+
+      const original = await editor.evaluate(() => win_simulate.model.connections[0].points);
+      await editor.click('#simulate-library-open');
+      await insertGain('gain1');
+      const free = await editor.evaluate(selector => {
+        const bounds = element => element.getBoundingClientRect();
+        const placed = bounds(document.querySelector(selector));
+        const inside = ({ x, y }) => x > placed.left && x < placed.right && y > placed.top && y < placed.bottom;
+        const intersects = other => placed.left < other.right && placed.right > other.left &&
+          placed.top < other.bottom && placed.bottom > other.top;
+        const others = [...document.querySelectorAll('.simulate-component:not([data-component="gain1"]) .component-background')];
+        const wire = document.querySelector('.simulate-connection');
+        const matrix = wire.getScreenCTM();
+        for(let length = 0; length <= wire.getTotalLength(); length += 1) {
+          if(inside(wire.getPointAtLength(length).matrixTransform(matrix))) return false;
+        }
+        return others.every(element => !intersects(bounds(element)));
+      }, block('gain1'));
+      assert.equal(free, true, 'automatic placement avoids existing blocks and the routed wire');
+      assert.deepEqual(await editor.evaluate(() => win_simulate.model.connections[0].points), original);
+
+      await editor.rightClick(block('a'));
+      await editor.click(menu + ' [data-action="properties"]');
+      await editor.waitVisible('#simulate-component-dialog');
+      assert.equal(await editor.evaluate(() => document.querySelector('#simulate-component-name').value), 'a');
+      await editor.click('#simulate-properties-advanced');
+      await editor.waitVisible('#simulate-properties-advanced.active');
+      await editor.click('#simulate-properties-basic');
+      await editor.waitVisible('#simulate-properties-basic.active');
+      await editor.fill('[data-property="k"] input', '2 * 3');
+      await editor.click('#simulate-component-apply');
+      await editor.waitVisible('#simulate-component-dialog', false);
+      assert.equal(await editor.evaluate(() => win_simulate.component_bindings.get('a\u0000k')), '2 * 3');
+      await editor.rightClick(block('a'));
+      await editor.click(menu + ' [data-action="delete"]');
+      await editor.waitVisible(block('a'), false);
+      await editor.waitVisible(wire, false);
+      await editor.waitVisible(block('b'));
+      assert.deepEqual(await editor.evaluate(() => win_simulate.model.connections), []);
+      assert.equal(await editor.evaluate(() => win_simulate.component_bindings.has('a\u0000k')), false);
+
+      await editor.click('#simulate-library-open');
+      await editor.chooseFiles('#simulate-library-import-file', []);
+      await editor.chooseFiles('#simulate-library-import-folder', []);
+      await editor.waitVisible('#simulate-library-dialog');
+      assert.deepEqual(await editor.evaluate(() => ({ busy: win_simulate.busy, libraries: win_simulate.project_libraries })),
+        { busy: false, libraries: [] });
+      await editor.click('#simulate-library-close');
     }));
-    assert.ok(fixture.calls.some(function(call) {
-      return call[0] === 'MainProcess' && call[1] === 'close-simulate';
+  }, { tags: ['gui', 'simulate', 'simulate-context-placement'], timeout_ms: 75000 });
+
+  tests.add('Simulate applies localized choices, resolves workspace expressions, and resets a property', async function(assert) {
+    const { main } = gui_test_app;
+    const tester = PRDC_JSLAB_GUI_TESTER;
+    const source = `model GravityChoices
+  inner Modelica.Mechanics.MultiBody.World world annotation(Placement(transformation(extent={{-10,-10},{10,10}})));
+end GravityChoices;
+`;
+    await tester.runCommand(main, 'var gui_simulate_gravity_mode = "PointGravity";', 'simulate-gravity-mode-ready');
+    try {
+      await withSimulateProject(assert, 'GravityChoices', source, open => open(async editor => {
+        const original = await editor.evaluate(() => language.lang);
+        const row = '[data-property="gravityType"]';
+        const choice = row + ' .simulate-property-choice';
+        const apply = async () => {
+          await editor.click('#simulate-component-apply');
+          await editor.waitVisible('#simulate-component-dialog', false);
+        };
+        const show = async () => {
+          await editor.waitFor(() => !win_simulate.busy, 'the model is ready for another property edit');
+          await editor.doubleClick('.simulate-tree-item[data-component="world"]');
+          await editor.waitVisible(choice);
+        };
+        const current = () => editor.evaluate(choice => document.querySelector(choice).value, choice);
+        try {
+          await setSimulateLanguage(editor, 'rs');
+          await show();
+          assert.equal(await editor.evaluate(choice => document.querySelector(choice + ' option[value="NoGravity"]').textContent, choice),
+            'Bez gravitacije');
+          await editor.selectOption(choice, 'NoGravity');
+          await apply();
+          await editor.waitFor(() => win_simulate.model?.components.find(component => component.name === 'world')
+            ?.modifiers.some(modifier => modifier.name === 'gravityType' && modifier.value.endsWith('.NoGravity')),
+          'the modified Modelica document is parsed before reopening the property');
+          await show();
+          assert.equal(await current(), 'NoGravity');
+          await editor.selectOption(choice, '__expression__');
+          await editor.fill(row + ' input', 'gui_simulate_gravity_mode');
+          await apply();
+          await editor.waitFor(() => win_simulate.component_bindings.get('world\u0000gravityType') === 'gui_simulate_gravity_mode',
+            'the property stores the workspace expression');
+          const resolved = await editor.evaluate(() => win_simulate.resolvedCompilerSource());
+          assert.ok(/gravityType\s*=\s*Modelica\.Mechanics\.MultiBody\.Types\.GravityTypes\.PointGravity/.test(resolved), resolved);
+          await editor.click('#simulate-build');
+          await editor.waitFor(() => !win_simulate.busy && win_simulate.output.querySelector('.simulate-output-message'),
+            'OpenModelica finishes building the resolved model', 120000);
+          const output = await editor.evaluate(() => ({ error: !!win_simulate.output.querySelector('.error'),
+            text: win_simulate.output.textContent }));
+          assert.equal(output.error, false, output.text);
+          await show();
+          assert.equal(await current(), '__expression__');
+          await editor.click(row + ' .simulate-property-reset');
+          await apply();
+          await editor.waitFor(() => !win_simulate.component_bindings.has('world\u0000gravityType') &&
+            !win_simulate.editor.getValue().includes('gravityType ='), 'reset removes the expression and the modifier');
+        } finally {
+          await setSimulateLanguage(editor, original);
+        }
+      }));
+    } finally {
+      await tester.runCommand(main, 'delete globalThis.gui_simulate_gravity_mode;', 'simulate-gravity-mode-removed');
+    }
+  }, { tags: ['gui', 'simulate', 'simulate-choice-fields'], timeout_ms: 185000 });
+
+  tests.add('Simulate validates Modelica names and persists a dimension edited in millimetres', async function(assert) {
+    const source = 'model BlockProperties\n parameter Real gain=2;\nequation\nend BlockProperties;\n';
+    await withSimulateProject(assert, 'BlockProperties', source, async (open, file) => {
+      await open(async editor => {
+        const tree = name => '.simulate-tree-item[data-component="' + name + '"]';
+        const insert = async (type, name) => {
+          await editor.click('#simulate-library-open');
+          await editor.fill('#simulate-library-search', type);
+          await editor.click('#simulate-library-items [data-library-type="' + type + '"]');
+          await editor.waitVisible(tree(name));
+        };
+        const sourceText = () => editor.evaluate(() => win_simulate.editor.getValue());
+        const rejectNames = async (input, dialog, apply, names) => {
+          const original = await sourceText();
+          for(const name of names) {
+            await editor.fill(input, name);
+            await editor.click(apply);
+            await editor.waitFor(dialog => {
+              const panel = document.querySelector(dialog);
+              return !panel.hidden && panel.querySelector('[role="alert"]')?.textContent.length > 0;
+            }, 'the editor displays the invalid Modelica name', 5000, dialog);
+            assert.equal(await sourceText(), original);
+            assert.equal(await editor.evaluate(input => document.querySelector(input).value, input), name);
+          }
+        };
+        await insert('Modelica.Blocks.Sources.TimeTable', 'timeTable');
+        await editor.waitVisible('.simulate-port[data-reference="timeTable.y"]');
+        await editor.doubleClick(tree('timeTable'));
+        const componentName = '#simulate-component-name';
+        const applyComponent = '#simulate-component-apply';
+        await rejectNames(componentName, '#simulate-component-dialog', applyComponent, ['gain', 'equation', 'external']);
+        await editor.fill(componentName, 'sourceData');
+        await editor.click(applyComponent);
+        await editor.waitVisible(tree('sourceData'));
+
+        await editor.click('#simulate-parameters-menu');
+        await rejectNames('#simulate-parameters input[data-field="name"]', '#simulate-parameters-dialog',
+          '#simulate-parameters-apply', ['sourceData', 'constant']);
+        await editor.click('#simulate-parameters-cancel');
+
+        await insert('Modelica.Mechanics.MultiBody.Parts.BodyShape', 'bodyShape');
+        await editor.doubleClick(tree('bodyShape'));
+        const propertySearch = '#simulate-property-search';
+        const length = '[data-property="length"]';
+        const unit = length + ' .simulate-property-type select';
+        const value = length + ' input.jslab-binding';
+        await editor.fill(propertySearch, 'length');
+        await editor.selectOption(unit, 'mm');
+        await editor.fill(value, '50');
+        await editor.click('#simulate-properties-advanced');
+        await editor.fill(propertySearch, '');
+        assert.equal(await editor.evaluate(unit => document.querySelector(unit).value, unit), 'mm');
+        assert.equal(await editor.evaluate(value => document.querySelector(value).value, value), '50');
+        await editor.selectOption(unit, 'm');
+        assert.equal(await editor.evaluate(value => document.querySelector(value).value, value), '0.05');
+        await editor.click(applyComponent);
+        await editor.waitVisible('#simulate-component-dialog', false);
+        await editor.click('#simulate-save');
+        await editor.waitFor(() => !win_simulate.hasUnsavedProjectChanges(), 'the property change is saved');
+      });
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'verify the written model source and unit binding',
+        fun: function(assert, file) {
+          const project = JSON.parse(readFile(file, 'utf8'));
+          assert.ok(project.source.includes('parameter Real gain=2'));
+          assert.ok(project.source.includes('TimeTable sourceData'));
+          assert.equal(new Map(project.component_bindings).get('bodyShape\u0000length'), '0.05');
+        }
+      }, assert, file);
+    });
+  }, { tags: ['gui', 'simulate', 'simulate-shared-properties'], timeout_ms: 95000 });
+
+  tests.add('Simulate applies and resets individual record and initialization expressions while protecting final fields', async function(assert) {
+    const { main } = gui_test_app;
+    const tester = PRDC_JSLAB_GUI_TESTER;
+    const source = `model PropertyExpressions
+  Modelica.Electrical.Machines.BasicMachines.AsynchronousInductionMachines.AIM_SquirrelCage drive
+    annotation(Placement(transformation(origin={-35,0},extent={{-10,-10},{10,10}})));
+  Modelica.Fluid.Pipes.DynamicPipe pipe(final nNodes=2, m_flows(each start=1,each fixed=true)={3,3,3})
+    annotation(Placement(transformation(origin={35,0},extent={{-10,-10},{10,10}})));
+end PropertyExpressions;
+`;
+    await tester.runCommand(main, 'var gui_sim_loss = 25, gui_sim_friction = { PRef: 40 }, gui_sim_flow_start = 2;',
+      'simulate-property-expressions-ready');
+    try {
+      await withSimulateProject(assert, 'PropertyExpressions', source, open => open(async editor => {
+        const originalLanguage = await editor.evaluate(() => language.lang);
+        const record = '[data-property="frictionParameters"]';
+        const loss = '[data-property="frictionParameters.PRef"]';
+        const speed = '[data-property="frictionParameters.wRef"]';
+        const flow = '[data-property="m_flows"]';
+        const resolved = () => editor.evaluate(() => win_simulate.resolvedCompilerSource());
+        const apply = async () => {
+          await editor.click('#simulate-component-apply');
+          const outcome = await editor.waitFor(() => {
+            if(document.querySelector('#simulate-component-dialog').hidden) return { applied: true };
+            const error = win_simulate.output.querySelector('.error');
+            if(error) return { applied: false, text: error.textContent,
+              component: win_simulate.property_component?.name,
+              parsedComponent: win_simulate.model?.components.includes(win_simulate.property_component) };
+          }, 'Simulate applies the property draft or reports a validation error');
+          assert.ok(outcome.applied, JSON.stringify(outcome));
+        };
+        const openProperties = async (name, row) => {
+          await editor.doubleClick('.simulate-tree-item[data-component="' + name + '"]');
+          await editor.waitVisible('#simulate-component-dialog');
+          await editor.click('#simulate-properties-advanced');
+          await editor.waitVisible(row);
+        };
+        const fields = async () => {
+          await openProperties('drive', record + ' .simulate-property-fields');
+          await editor.click(record + ' .simulate-property-fields');
+          await editor.waitVisible(loss + ' input');
+        };
+        try {
+          await setSimulateLanguage(editor, 'rs');
+          await fields();
+          assert.equal(await editor.evaluate(() =>
+            document.querySelector('[data-property="frictionParameters.tauRef"] input').disabled), true);
+          assert.equal(await editor.evaluate(loss => document.querySelector(loss + ' .simulate-property-name span').textContent, loss),
+            'Referentni gubici trenja pri wRef');
+          await editor.fill(loss + ' input', 'gui_sim_loss');
+          await editor.fill(speed + ' input', '100');
+          await apply();
+          assert.ok(/frictionParameters\(PRef\s*=\s*25,\s*wRef\s*=\s*100\)/.test(await resolved()));
+
+          await fields();
+          await editor.click(loss + ' .simulate-property-reset');
+          await apply();
+          assert.ok(/frictionParameters\(wRef\s*=\s*100\)/.test(await resolved()));
+          await openProperties('drive', record + ' input');
+          await editor.fill(record + ' input', 'gui_sim_friction');
+          await apply();
+          const combined = await resolved();
+          assert.ok(combined.includes('PRef = 40') && combined.includes('wRef = 100'), combined);
+          await tester.runCommand(main, 'gui_sim_friction = { tauRef: 2 };', 'simulate-invalid-final-field');
+          const validation = await editor.evaluate(async () => {
+            try { await win_simulate.resolvedCompilerSource(); }
+            catch(error) { return error.message; }
+          });
+          assert.ok(validation?.includes('samo za čitanje'), validation);
+          await tester.runCommand(main, 'gui_sim_friction = { PRef: 40 };', 'simulate-restore-valid-record');
+
+          await openProperties('pipe', flow + ' input');
+          assert.deepEqual(await editor.evaluate(flow => ({
+            start: document.querySelector(flow + ' input').value,
+            finalDisabled: document.querySelector('[data-property="nNodes"] input').disabled,
+            resetDisabled: document.querySelector('[data-property="nNodes"] .simulate-property-reset').disabled
+          }), flow), { start: '1', finalDisabled: true, resetDisabled: true });
+          await editor.fill(flow + ' input', 'gui_sim_flow_start');
+          await apply();
+          const initialized = await resolved();
+          assert.ok(/m_flows\(each start=\s*2,each fixed=true\)=\{3,3,3\}/.test(initialized), initialized);
+          await openProperties('pipe', flow + ' .simulate-property-reset');
+          await editor.click(flow + ' .simulate-property-reset');
+          await apply();
+          const reset = await resolved();
+          assert.ok(reset.includes('m_flows(each fixed=true)={3,3,3}') && reset.includes('final nNodes=2'), reset);
+        } finally {
+          await setSimulateLanguage(editor, originalLanguage);
+        }
+      }));
+    } finally {
+      await tester.runCommand(main, 'delete globalThis.gui_sim_loss; delete globalThis.gui_sim_friction; delete globalThis.gui_sim_flow_start;',
+        'simulate-property-expressions-cleaned');
+    }
+  }, { tags: ['gui', 'simulate', 'simulate-property-expressions'], timeout_ms: 130000 });
+
+  tests.add('Simulate opens a selected project, saves it and restores its window', async function(assert, fixtures) {
+    const { main } = gui_test_app;
+    const picker = (command, ...args) => filePickerHostCommand(main, fixtures['simulate-project-picker'], command, ...args);
+    const model = 'model SelectedSimulateProject\n  parameter Real gain=8;\nequation\nend SelectedSimulateProject;\n';
+    const project = JSON.stringify({ format: 'JSLAB Simulate', version: 1, source: model, simulation: { stop_time: 3 } });
+    await picker('seed', project);
+    const { open: [file], save: nativeSavePath } = await picker('paths');
+    let web_viewport;
+    if(!globalThis.gui_desktop) {
+      await main.resizeViewport(1680, 1020);
+      web_viewport = await main.nativeContentSize();
+    }
+    await withSimulateEditor(assert, async (editor, { requestClose, waitClosed }) => {
+      if(web_viewport) {
+        assert.deepEqual(await main.nativeContentSize(), web_viewport);
+        await main.waitFor(([width, height]) => innerWidth === width && innerHeight === height &&
+          ['main-menu-container', 'panels-container', 'status-container'].every(id =>
+            Math.abs(document.getElementById(id).getBoundingClientRect().right - width) < 1),
+        'opening Simulate preserves the wide Web viewport and the main layout fills it', 5000, web_viewport);
+      }
+      const selected = 'SelectedSimulateProject';
+      const modelIs = name => editor.waitFor(name => win_simulate.model?.name === name, 'Simulate shows ' + name, 15000, name);
+      const waitForPicker = kind => assert.waitFor(async () => (await picker('requests'))
+        .some(request => request.kind === kind && request.delivered !== false), 'Simulate receives the ' + kind + ' picker result');
+      const titles = await editor.evaluate(() => ({ open: language.currentString(11), save: language.currentString(12) }));
+      const readProject = () => editor.evaluate(() => ({ name: win_simulate.model?.name, source: win_simulate.editor.getValue(),
+        path: win_simulate.file_path }));
+      await editor.waitFor(() => win_simulate.model?.name, 'the initial model is parsed');
+      const initial = await readProject();
+      await picker('prepare', 'open', 'cancel', titles.open);
+      await editor.click('#simulate-open');
+      await waitForPicker('open');
+      assert.deepEqual(await readProject(), initial);
+      if(globalThis.gui_desktop) await picker('prepare-window', 'open', 'simulate', file);
+      else await picker('prepare', 'open', 'select');
+      await picker('seed', '{}');
+      await editor.click('#simulate-open');
+      await editor.waitFor(() => win_simulate.output.querySelector('.error')?.textContent.trim(), 'invalid project data is rejected');
+      assert.deepEqual(await readProject(), initial);
+      await picker('seed', project);
+      await editor.click('#simulate-open');
+      await modelIs(selected);
+      await editor.click('#simulate-simulation-settings');
+      await editor.fill('#simulate-stop-time', '5');
+      await editor.click('#simulate-simulation-done');
+      await editor.waitFor(() => win_simulate.hasUnsavedProjectChanges(), 'changing the stop time makes the project dirty');
+      await editor.click('#simulate-save');
+      await editor.waitFor(() => !win_simulate.hasUnsavedProjectChanges(), 'Save writes the changed project');
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'verify the selected file receives the updated settings',
+        fun: function(assert, file) {
+          assert.equal(Number(JSON.parse(readFile(file, 'utf8')).simulation.stop_time), 5);
+        }
+      }, assert, file);
+      await editor.click('#simulate-new');
+      await modelIs('ModelName');
+
+      await picker('prepare', 'save', 'cancel', titles.save);
+      await editor.click('#simulate-save');
+      await waitForPicker('save');
+      assert.equal(await editor.evaluate(() => win_simulate.file_path), '');
+      assert.equal(await picker('read-save', 'allow-missing'), globalThis.gui_desktop ? null : '');
+
+      if(globalThis.gui_desktop) await picker('prepare-window', 'save', 'simulate', nativeSavePath.slice(0, -'.jslmo'.length));
+      else await picker('prepare', 'save', 'select');
+      await editor.click('#simulate-save');
+      const saved = await editor.waitFor(() => win_simulate.file_path, 'Simulate finishes saving the new portable project');
+      if(globalThis.gui_desktop) assert.equal(saved, nativeSavePath);
+      else assert.ok(saved.endsWith('.jslmo'));
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'read the completed portable project from its actual host file',
+        fun: function(assert, saved) {
+          try {
+            const project = JSON.parse(readFile(saved, 'utf8'));
+            assert.equal(project.format, 'JSLAB Simulate');
+            assert.ok(project.source.includes('model ModelName'));
+          } finally {
+            if(existFile(saved)) deleteFile(saved);
+          }
+        }
+      }, assert, saved);
+
+      const windowSelector = '[data-window-id="simulate-window"]';
+      const nativeState = () => PRDC_JSLAB_GUI_TESTER.nativeWindowState(editor);
+      const state = async field => globalThis.gui_desktop ? (await nativeState())[field] : main.evaluate((selector, field) => {
+        return document.querySelector(selector)?.classList.contains(field);
+      }, windowSelector, field);
+      const dimensions = () => editor.evaluate(() => [innerWidth, innerHeight]);
+      const maximize = globalThis.gui_desktop ? () => editor.click('#win-restore') :
+        () => main.click(windowSelector + ' .web-window-system-action[title-str="604"]');
+      const minimize = globalThis.gui_desktop ? () => editor.click('#win-minimize') :
+        () => main.click(windowSelector + ' .web-window-system-action[title-str="603"]');
+      if(await state('maximized')) await maximize();
+      await assert.waitFor(async () => !await state('maximized'), 'the Simulate window can be resized');
+      const restoredSize = await dimensions();
+      await maximize();
+      await assert.waitFor(() => state('maximized'), 'the Simulate window maximizes from the title bar');
+      await assert.waitFor(async () => (await dimensions()).some((value, index) => value > restoredSize[index]),
+        'maximizing grows the visible Simulate content');
+      if(!globalThis.gui_desktop) {
+        const waitForFill = () => main.waitFor(selector => {
+          const surface = document.querySelector(selector);
+          const area = surface.parentElement.getBoundingClientRect();
+          const bounds = surface.getBoundingClientRect();
+          const content = surface.querySelector('iframe').getBoundingClientRect();
+          return ['top', 'left', 'right', 'bottom'].every(edge => Math.abs(bounds[edge] - area[edge]) < 1) &&
+            content.width >= bounds.width - 2 && content.bottom >= bounds.bottom - 2;
+        }, 'maximized Simulate and its content fill the Web window area', 5000, windowSelector);
+        await waitForFill();
+        const initialSize = await dimensions();
+        const viewport = await main.evaluate(() => [innerWidth, innerHeight]);
+        try {
+          await main.resizeViewport(Math.max(1920, viewport[0] + 160), 1040);
+          await waitForFill();
+          assert.ok((await dimensions())[0] > initialSize[0], 'Simulate grows with the visible Web window');
+          await main.waitFor(() => {
+            const right = id => document.getElementById(id).getBoundingClientRect().right;
+            return ['main-menu-container', 'panels-container', 'status-container']
+              .every(id => Math.abs(right(id) - innerWidth) < 1);
+          }, 'the app fills the viewport behind Simulate');
+        } finally {
+          await main.resizeViewport(...viewport);
+        }
+        await waitForFill();
+        await assert.waitFor(async () => (await dimensions()).every((value, index) => value === initialSize[index]),
+          'maximized Simulate returns to its initial viewport size');
+      }
+      await maximize();
+      await assert.waitFor(async () => !await state('maximized') &&
+        (await dimensions()).every((value, index) => value === restoredSize[index]),
+        'restoring returns Simulate to its previous content size');
+      await minimize();
+      await assert.waitFor(() => state('minimized'), 'the Simulate window minimizes from the title bar');
+      await main.click('#simulate-menu');
+      await assert.waitFor(async () => !await state('minimized'), 'the Simulate menu restores the minimized window');
+      await modelIs('ModelName');
+      await requestClose();
+      await waitClosed();
+    });
+  }, { tags: ['gui', 'simulate', 'simulate-shared-window-controls'], gui_overrides: ['simulate-project-picker'], timeout_ms: 100000 });
+
+  tests.add('Simulate keeps its translated toolbar reachable as the window resizes', async function(assert) {
+    const { main } = gui_test_app;
+    const original = await main.evaluate(() => ({ lang: language.lang, viewport: [innerWidth, innerHeight] }));
+    const managed = '[data-window-id="simulate-window"]';
+    const verifyToolbar = async (editor, lang) => {
+      await editor.waitFor(() => document.getElementById('simulate-menu-container').clientWidth > 0,
+        'the Simulate toolbar is laid out');
+      const layout = await editor.evaluate(() => {
+        const menu = document.getElementById('simulate-menu-container');
+        const run = document.getElementById('simulate-simulate');
+        return { viewport: innerWidth, language: language.lang, label: run.title, expected: language.currentString('omjsl-8419'),
+          content: menu.scrollWidth, available: menu.clientWidth, rawMarkup: document.body.textContent.includes('<lang class=') };
+      });
+      assert.equal(layout.language, lang, JSON.stringify(layout));
+      assert.equal(layout.label, layout.expected, JSON.stringify(layout));
+      assert.ok(layout.content <= layout.available && !layout.rawMarkup, JSON.stringify(layout));
+    };
+    const restoreLanguage = async () => {
+      if(await main.evaluate(() => language.lang) === original.lang) return;
+      if(globalThis.gui_desktop) {
+        await main.evaluate(() => win_main.platform.host.send('MainProcess', 'focus-win'));
+      }
+      await selectMainLanguage(main, original.lang);
+    };
+    try {
+      if(globalThis.gui_desktop) {
+        await withSimulateEditor(assert, async editor => {
+          try {
+            for(const width of [760, 900, 1400]) {
+              await editor.resizeViewport(width, 650);
+              for(const lang of ['en', 'rs', 'rsc']) {
+                await setSimulateLanguage(editor, lang);
+                await verifyToolbar(editor, lang);
+              }
+            }
+          } finally {
+            await editor.restoreViewport();
+          }
+        });
+      } else {
+        for(const width of [800, 1440]) {
+          await withSimulateEditor(assert, async editor => {
+            const bounds = await main.evaluate(selector => {
+              const area = jslab_web.window_manager.container.getBoundingClientRect();
+              const pane = document.querySelector(selector).getBoundingClientRect();
+              return { inside: pane.left >= area.left && pane.right <= area.right &&
+                pane.top >= area.top && pane.bottom <= area.bottom, width: pane.width };
+            }, managed);
+            assert.equal(bounds.inside, true, JSON.stringify(bounds));
+            assert.ok(width === 800 ? bounds.width < width : bounds.width >= 1000, JSON.stringify(bounds));
+            await main.withPointerDrag(managed + ' .web-window-resize-handle.se', move => move(-260, 0));
+            await main.waitFor((selector, before) => document.querySelector(selector).getBoundingClientRect().width < before,
+              'the Simulate frame follows its visible resize handle', 5000, managed, bounds.width);
+            for(const lang of ['en', 'rs', 'rsc']) {
+              await setSimulateLanguage(editor, lang);
+              await verifyToolbar(editor, lang);
+            }
+          }, async main => {
+            await main.resizeViewport(width, 650);
+            await main.click('#simulate-menu');
+          });
+        }
+      }
+    } finally {
+      if(!globalThis.gui_desktop) await main.resizeViewport(...original.viewport);
+      await restoreLanguage();
+    }
+  }, { tags: ['gui', 'simulate', 'simulate-responsive-window'], timeout_ms: 90000 });
+
+  tests.add('Native Simulate restores saved window bounds and recovers an offscreen position', async function(assert) {
+    const { main } = gui_test_app;
+    const key = 'simulateWinBounds';
+    const windowState = window => PRDC_JSLAB_GUI_TESTER.nativeWindowState(window);
+    const original = await main.evaluate(key => win_main.platform.store.get(key) ?? null, key);
+    const { workArea } = await windowState(main);
+    const width = Math.min(900, workArea.width);
+    const height = Math.min(550, workArea.height);
+    const bounds = { x: workArea.x + Math.floor((workArea.width - width) / 4),
+      y: workArea.y + Math.floor((workArea.height - height) / 4), width, height };
+    const save = value => main.evaluate((key, value) => {
+      const store = win_main.platform.store;
+      if(value === null) store.delete(key);
+      else store.set(key, value);
+    }, key, value);
+    try {
+      await save({ bounds, maximize: true });
+      await withSimulateEditor(assert, async (editor, { requestClose, waitClosed }) => {
+        await assert.waitFor(async () => (await windowState(editor)).maximized, 'Simulate opens maximized from saved settings');
+        assert.deepEqual((await windowState(editor)).normalBounds, bounds);
+        await requestClose();
+        await waitClosed();
+      });
+
+      await save({ bounds: { ...bounds, x: workArea.x + 100000, y: workArea.y + 100000 }, maximize: false });
+      await withSimulateEditor(assert, async (editor, { requestClose, waitClosed }) => {
+        const { normalBounds, workArea, maximized } = await windowState(editor);
+        assert.equal(maximized, false);
+        assert.deepEqual([normalBounds.width, normalBounds.height], [width, height]);
+        assert.ok(normalBounds.x >= workArea.x && normalBounds.y >= workArea.y &&
+          normalBounds.x + normalBounds.width <= workArea.x + workArea.width &&
+          normalBounds.y + normalBounds.height <= workArea.y + workArea.height, JSON.stringify(normalBounds));
+        await requestClose();
+        await waitClosed();
+      });
+    } finally {
+      await save(original);
+    }
+  }, { tags: ['gui', 'simulate', 'native-window-bounds'], gui_requires: ['native-main-window-controls'], timeout_ms: 65000 });
+
+  tests.add('Simulate keeps vendor labels and property help within the Modelica namespace', async function(assert, fixtures) {
+    const library = `within Modelica;
+package GuiVendor
+  block Gain42 "Vendor block description"
+    parameter Real gain=42 "Vendor gain help";
+  end Gain42;
+end GuiVendor;
+`;
+    const source = await fixtures['file-input-sources'].write('GuiVendor.mo', library);
+    const model = 'model GuiVendorProject\nequation\nend GuiVendorProject;\n';
+    await withSimulateProject(assert, 'GuiVendorProject', model, open => open(async editor => {
+      const original = await editor.evaluate(() => language.lang);
+      try {
+        await setSimulateLanguage(editor, 'rsc');
+        await editor.click('#simulate-library-open');
+        await editor.chooseFiles('#simulate-library-import-file', [source]);
+        await editor.waitFor(() => win_simulate.project_libraries.length || win_simulate.output.querySelector('.error'),
+          'the actual compiler imports the namespaced library', 30000);
+        const imported = await editor.evaluate(() => ({ roots: win_simulate.project_libraries[0]?.roots,
+          diagnostics: win_simulate.output.textContent }));
+        assert.deepEqual(imported.roots, ['Modelica.GuiVendor'], JSON.stringify(imported));
+        await editor.fill('#simulate-library-search', 'Modelica.GuiVendor.Gain42');
+        const card = '#simulate-library-items [data-library-type="Modelica.GuiVendor.Gain42"]';
+        await editor.waitFor(card => document.querySelector(card)?.getClientRects().length, 'the vendor block is visible', 15000, card);
+        assert.deepEqual(await editor.evaluate(card => {
+          const element = document.querySelector(card);
+          return [element.textContent, element.title];
+        }, card), ['Gain42', 'Vendor block description']);
+        await editor.click(card);
+        const component = '#simulate-tree .simulate-tree-item[data-component]';
+        await editor.waitVisible(component);
+        assert.equal(await editor.evaluate(component => document.querySelector(component + ' .simulate-tree-type').textContent,
+          component), 'Gain42');
+        await editor.doubleClick(component);
+        await editor.waitVisible('[data-property="gain"] .simulate-property-name span');
+        assert.deepEqual(await editor.evaluate(() => [document.querySelector('#simulate-component-summary strong').textContent,
+          document.querySelector('[data-property="gain"] .simulate-property-name span').textContent]), ['Gain42', 'Vendor gain help']);
+        assert.ok(await editor.evaluate(() => document.querySelector('#simulate-component-summary').textContent.includes('Vendor block description')));
+        await editor.click('#simulate-component-cancel');
+      } finally {
+        await setSimulateLanguage(editor, original);
+      }
     }));
-    fixture.key(null, 's', { ctrlKey: true });
-    fixture.key(null, 'o', { ctrlKey: true });
-    fixture.key(null, 'F5');
-    fixture.emit('SimulateWindow', 'focus');
-    fixture.emit('SimulateWindow', 'set-language', 'rs');
-    fixture.window.dispatchEvent(new fixture.window.Event('beforeunload'));
-    assert.ok(fixture.calls.some(function(call) {
-      return call[0] === 'JSLAB_OPENMODELICA_WASM_CLOSE';
-    }));
-  });
+  }, { tags: ['gui', 'simulate', 'simulate-shared-vendor-namespace'], gui_overrides: ['file-input-sources'], timeout_ms: 90000 });
+
+  tests.add('Simulate imports a standalone Modelica block and reopens it with its properties intact', async function(assert, fixtures) {
+    const model = 'model ExternalProject\nequation\nend ExternalProject;\n';
+    const library = `block External "External description"
+  parameter Real gain=2 "External gain";
+  parameter Real distance(unit="mm", displayUnit="m")=1000 "Vendor travel distance";
+  final parameter Real fixedGain=1 "Vendor fixed gain";
+  Real y;
+equation
+  y=gain;
+end External;
+`;
+    const source = await fixtures['file-input-sources'].write('External.mo', library);
+    await withSimulateProject(assert, 'ExternalProject', model, async (open, file) => {
+      const external = '#simulate-tree .simulate-tree-item[data-component="external1"]';
+      const block = '#simulate-library-items [data-library-type="External"]';
+      const gain = '[data-property="gain"] input.jslab-binding';
+      const distance = '[data-property="distance"]';
+      const inspectLibrary = async editor => {
+        await editor.fill('#simulate-library-search', 'External');
+        await editor.waitVisible(block);
+        assert.deepEqual(await editor.evaluate(block => {
+          const button = document.querySelector(block);
+          return { label: button.textContent, help: button.title, disabled: button.disabled };
+        }, block), { label: 'External', help: 'External description', disabled: false });
+      };
+      await open(async (editor, { requestClose, waitClosed }) => {
+        await editor.click('#simulate-library-open');
+        await editor.chooseFiles('#simulate-library-import-file', [source]);
+        await editor.waitVisible(block);
+        await inspectLibrary(editor);
+        await editor.click(block);
+        await editor.doubleClick(external);
+        await editor.waitVisible(gain);
+        assert.equal(await editor.evaluate(gain => document.querySelector(gain).placeholder, gain), '2');
+        const imported = await editor.waitFor(distance => {
+          const amount = document.querySelector(distance + ' input.jslab-binding');
+          const unit = document.querySelector(distance + ' select');
+          const locked = document.querySelector('[data-property="fixedGain"] input');
+          if(amount && unit && locked) return { unit: unit.value, defaultValue: amount.placeholder, disabled: locked.disabled,
+            resetDisabled: locked.closest('[data-property]').querySelector('.simulate-property-reset').disabled };
+        }, 'the imported block exposes its display units and final property', 10000, distance);
+        assert.deepEqual(imported, { unit: 'm', defaultValue: '1', disabled: true, resetDisabled: true });
+        await editor.fill(gain, '4');
+        await editor.fill(distance + ' input.jslab-binding', '2');
+        await editor.click('#simulate-component-apply');
+        await editor.waitVisible('#simulate-component-dialog', false);
+        await editor.click('#simulate-save');
+        await editor.waitFor(() => !win_simulate.hasUnsavedProjectChanges(), 'the external library and binding are saved');
+        await requestClose();
+        await waitClosed();
+      });
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'verify that the project contains the original external Modelica source',
+        fun: function(assert, file, data) {
+          const project = JSON.parse(readFile(file, 'utf8'));
+          assert.ok(project.source.includes('External external1'));
+          assert.deepEqual(project.libraries[0].files, [{ path: 'External.mo', data }]);
+          assert.equal(new Map(project.component_bindings).get('external1\u0000gain'), '4');
+          assert.equal(new Map(project.component_bindings).get('external1\u0000distance'), '2000');
+        }
+      }, assert, file, Buffer.from(library).toString('base64'));
+      await open(async editor => {
+        const original = await editor.evaluate(() => language.lang);
+        try {
+          await setSimulateLanguage(editor, 'rsc');
+          await editor.click('#simulate-library-open');
+          await inspectLibrary(editor);
+          await editor.click('#simulate-library-close');
+          await editor.doubleClick(external);
+          await editor.waitFor(selector => document.querySelector(selector)?.value === '4', 'the reopened external block has its saved binding',
+            15000, gain);
+          const displayed = await editor.evaluate(distance => {
+            const row = document.querySelector(distance);
+            return { value: row.querySelector('input.jslab-binding').value, unit: row.querySelector('select').value,
+              label: row.querySelector('.simulate-property-name span').textContent };
+          }, distance);
+          assert.deepEqual(displayed, { value: '2', unit: 'm', label: 'Vendor travel distance' });
+          await editor.click('#simulate-component-cancel');
+        } finally {
+          await setSimulateLanguage(editor, original);
+        }
+      });
+    });
+  }, { tags: ['gui', 'simulate', 'simulate-shared-import'], gui_overrides: ['file-input-sources'], timeout_ms: 130000 });
+
+  tests.add('Simulate selects a Modelica folder entry and reopens its model with the original resources', async function(assert, fixtures) {
+    const files = fixtures['file-input-sources'];
+    const model = 'model FolderProject\nequation\nend FolderProject;\n';
+    const source = `block ZProbe "External probe description"
+  output Real y;
+equation
+  y=5;
+  annotation(Icon(graphics={Bitmap(extent={{-100,-100},{100,100}},fileName="modelica://ZProbe/Resources/icon.svg")}));
+end ZProbe;
+`;
+    const assets = {
+      'AUnused.mo': 'block AUnused\nend AUnused;\n',
+      'ZProbe.mo': source,
+      'Resources/icon.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10" fill="#19a461"/></svg>',
+      'Resources/body.obj': 'mtllib colors.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl pink\nf 1 2 3\n',
+      'Resources/colors.mtl': 'newmtl pink\nKd 1 0.2 0.5\n',
+      'Resources/data.bin': Buffer.from(Array.from({ length: 256 }, (_, index) => index))
+    };
+    const folder = await writeLibraryInputFolder(files, 'LooseParts', assets);
+    await withSimulateProject(assert, 'FolderProject', model, async (open, file) => {
+      const entry = '#simulate-library-entry';
+      const choice = '#simulate-library-entry-choice';
+      const item = '#simulate-library-items [data-library-type="ZProbe"]';
+      const icon = '.simulate-component[data-component="zProbe"] image';
+      await open(async (editor, { requestClose, waitClosed }) => {
+        const folderInput = '#simulate-library-import-folder';
+        await editor.click('#simulate-library-open');
+        await files.withReadGate(editor, 'LooseParts/ZProbe.mo', async gate => {
+          await editor.chooseFiles(folderInput, [folder]);
+          await gate.waitForRead();
+          await editor.click('#simulate-library-close');
+          await editor.waitVisible('#simulate-library-dialog', false);
+          await gate.release();
+          await editor.waitFor(() => !win_simulate.busy && !document.querySelector('#simulate-library-folder').value,
+            'the real folder read completes after closing the library', 10000);
+          assert.deepEqual(await editor.evaluate(() => ({
+            imports: win_simulate.project_libraries.length,
+            pending: win_simulate.pending_library_import,
+            choiceHidden: document.querySelector('#simulate-library-entry-choice').hidden
+          })), { imports: 0, pending: null, choiceHidden: true });
+        });
+        await editor.click('#simulate-library-open');
+        const chooseFolder = async () => {
+          await editor.chooseFiles(folderInput, [folder]);
+          await editor.waitVisible(choice, true);
+          assert.deepEqual(await editor.evaluate(entry => [...document.querySelector(entry).options].map(option => option.value), entry),
+            ['AUnused.mo', 'ZProbe.mo']);
+          assert.equal(await editor.evaluate(() => win_simulate.project_libraries.length), 0);
+        };
+        await chooseFolder();
+        await editor.click('#simulate-library-entry-cancel');
+        await editor.waitVisible(choice, false);
+        assert.equal(await editor.evaluate(() => win_simulate.project_libraries.length), 0);
+        await chooseFolder();
+        const originalLanguage = await editor.evaluate(() => language.lang);
+        try {
+          for(const [language, label] of [['en', 'Source file'], ['rs', 'Izvorna datoteka'], ['rsc', 'Изворна датотека']]) {
+            await setSimulateLanguage(editor, language);
+            await editor.waitFor(label => document.querySelector('label[for="simulate-library-entry"]').innerText.trim() === label,
+              'the open entry selector uses the live interface language', 5000, label);
+            await editor.waitVisible(choice);
+          }
+          await editor.selectOption(entry, 'ZProbe.mo');
+          await editor.click('#simulate-library-entry-import');
+          await editor.waitVisible(choice, false);
+          await editor.waitFor(() => !win_simulate.busy && win_simulate.project_libraries.some(library => library.entry === 'ZProbe.mo'),
+            'the compiler finishes importing the selected folder entry', 90000);
+          await editor.fill('#simulate-library-search', 'ZProbe');
+          await editor.waitVisible(item);
+          assert.deepEqual(await editor.evaluate(item => {
+            const button = document.querySelector(item);
+            return [button.textContent, button.title];
+          }, item), ['ZProbe', 'External probe description']);
+        } finally {
+          await setSimulateLanguage(editor, originalLanguage);
+        }
+        await editor.click(item);
+        await editor.waitVisible(icon);
+        await editor.click('#simulate-save');
+        await editor.waitFor(() => !win_simulate.hasUnsavedProjectChanges(), 'the imported folder is saved with the model');
+        await requestClose();
+        await waitClosed();
+      });
+      const archived = Object.fromEntries(Object.entries(assets).map(([name, data]) => [name, Buffer.from(data).toString('base64')]));
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'verify the chosen entry and every byte of its archived resources',
+        fun: function(assert, file, archived) {
+          const project = JSON.parse(readFile(file, 'utf8'));
+          assert.equal(project.libraries.length, 1);
+          const library = project.libraries[0];
+          assert.equal(library.entry, 'ZProbe.mo');
+          assert.deepEqual(library.roots, ['ZProbe']);
+          assert.deepEqual(Object.fromEntries(library.files.map(({ path, data }) => [path, data])), archived);
+        }
+      }, assert, file, archived);
+      await open(async editor => {
+        await editor.waitVisible(icon);
+        await editor.click('#simulate-simulate');
+        await editor.waitFor(() => !win_simulate.busy && (win_simulate.result || win_simulate.output.querySelector('.error')),
+          'the reopened project finishes solving', 120000);
+        const result = await editor.evaluate(() => ({ values: Array.from(win_simulate.result?.data['zProbe.y'] || []),
+          diagnostics: win_simulate.output.textContent }));
+        assert.ok(result.values.length > 1 && result.values.every(value => value === 5), result.diagnostics);
+      });
+    });
+  }, { tags: ['gui', 'simulate', 'simulate-shared-folder-import'], gui_overrides: ['file-input-sources'], timeout_ms: 225000 });
+
+  tests.add('Simulate imports a packaged library and solves its inherited block after reopening', async function(assert, fixtures) {
+    const project = 'model PackagedProject\nequation\nend PackagedProject;\n';
+    const source = `package LocalPackage "External package description"
+  partial block Base
+    parameter Real gain=4 "Inherited external gain";
+  end Base;
+  block Probe "External probe description"
+    extends Base;
+    output Real y;
+  equation
+    y=gain;
+    annotation(Icon(graphics={Bitmap(extent={{-100,-100},{100,100}},fileName="modelica://LocalPackage/Resources/icon.svg")}));
+  end Probe;
+end LocalPackage;
+`;
+    const binary = Buffer.from(Array.from({ length: 256 }, (_, index) => index));
+    const folder = await writeLibraryInputFolder(fixtures['file-input-sources'], 'LocalPackage', {
+      'package.mo': source,
+      'Resources/icon.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="#128ac4"/></svg>',
+      'Resources/data.bin': binary
+    });
+    await withSimulateProject(assert, 'PackagedProject', project, async (open, file) => {
+      const item = '#simulate-library-items [data-library-type="LocalPackage.Probe"]';
+      const icon = '.simulate-component[data-component="probe"] image';
+      await open(async (editor, { requestClose, waitClosed }) => {
+        await editor.click('#simulate-library-open');
+        await editor.chooseFiles('#simulate-library-import-folder', [folder]);
+        const original = await editor.evaluate(() => language.lang);
+        try {
+          await editor.waitFor(() => !win_simulate.busy && win_simulate.project_libraries.some(library => library.entry === 'package.mo'),
+            'the compiler finishes importing the package', 90000);
+          const categories = '#simulate-library-categories';
+          const recommended = categories + ' [data-library-type=""]';
+          const packageCategory = categories + ' [data-library-type="LocalPackage"]';
+          const cards = () => editor.evaluate(() => [...document.querySelectorAll('#simulate-library-items button')]
+            .map(button => button.querySelector('span')?.textContent ?? button.textContent));
+          await editor.click(recommended);
+          const initial = await cards();
+          assert.equal(initial.length, 10);
+          await fixtures['simulate-worker-reply'](editor, { command: 'library-classes', request: { parent: 'LocalPackage' } }, async gate => {
+            await editor.click(packageCategory);
+            const reply = await assert.waitFor(gate.ready, 'the actual compiler returns the imported package category', 30000);
+            assert.ok(reply.success && reply.count > 0, JSON.stringify(reply));
+            await editor.click(recommended);
+            await editor.waitVisible(recommended + '[aria-selected="true"]');
+            assert.deepEqual(await cards(), initial);
+            const request = await gate.release();
+            await editor.waitFor(id => !win_simulate.compiler.pending.has(id), 'the delayed compiler reply reaches the editor', 5000, request);
+            await editor.waitVisible(recommended + '[aria-selected="true"]');
+            assert.deepEqual(await cards(), initial);
+          });
+          await setSimulateLanguage(editor, 'rs');
+          await editor.fill('#simulate-library-search', 'LocalPackage.Probe');
+          await editor.waitVisible(item);
+          assert.deepEqual(await editor.evaluate(item => {
+            const button = document.querySelector(item);
+            return [button.textContent, button.title];
+          }, item), ['Probe', 'External probe description']);
+        } finally {
+          await setSimulateLanguage(editor, original);
+        }
+        await editor.waitVisible('#simulate-library-entry-choice', false);
+        await editor.click(item);
+        await editor.waitVisible(icon);
+        await editor.click('#simulate-save');
+        await editor.waitFor(() => !win_simulate.hasUnsavedProjectChanges(), 'the package and its resources are saved');
+        await requestClose();
+        await waitClosed();
+      });
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'verify the packaged project keeps its complete binary resource',
+        fun: function(assert, file, binary) {
+          const library = JSON.parse(readFile(file, 'utf8')).libraries[0];
+          assert.equal(library.entry, 'package.mo');
+          assert.deepEqual(library.roots, ['LocalPackage']);
+          assert.equal(library.files.length, 3);
+          assert.equal(library.files.find(file => file.path === 'Resources/data.bin').data, binary);
+        }
+      }, assert, file, binary.toString('base64'));
+      await open(async editor => {
+        await editor.waitVisible(icon);
+        await editor.click('#simulate-simulate');
+        await editor.waitFor(() => !win_simulate.busy && (win_simulate.result || win_simulate.output.querySelector('.error')),
+          'the inherited block solves after reopening the package', 120000);
+        const result = await editor.evaluate(() => {
+          const data = win_simulate.result?.data || {};
+          return { samples: data.time?.length, values: Array.from(data['probe.y'] || []), diagnostics: win_simulate.output.textContent };
+        });
+        assert.ok(result.samples > 1 && result.values.length && result.values.every(value => value === 4), result.diagnostics);
+      });
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'verify the inherited result published to the Command Window workspace',
+        fun: function(assert) { assert.equal(simulation.get('probe.y').at(-1), 4); }
+      }, assert);
+    });
+  }, { tags: ['gui', 'simulate', 'simulate-shared-folder-package'],
+    gui_overrides: ['file-input-sources', 'simulate-worker-reply'], timeout_ms: 225000 });
+
+  tests.add('Simulate updates diagram icons, library labels and property help when the interface language changes', async function(assert) {
+    const source = `model LocalizedModel
+  Modelica.Electrical.Digital.Delay.InertialDelay delay1 annotation(Placement(transformation(origin={-40,0},extent={{-10,-10},{10,10}})));
+  Modelica.Fluid.Pipes.DynamicPipe pipe1 annotation(Placement(transformation(origin={0,0},extent={{-10,-10},{10,10}})));
+  Modelica.Mechanics.MultiBody.Parts.BodyShape body1 annotation(Placement(transformation(origin={40,0},extent={{-10,-10},{10,10}})));
+end LocalizedModel;
+`;
+    await withSimulateProject(assert, 'LocalizedModel', source, async open => {
+      await open(async editor => {
+        const original = await editor.evaluate(() => language.lang);
+        const drawing = '.simulate-component[data-component="delay1"] .component-icon';
+        const library = '#simulate-library-items';
+        const tree = '#simulate-library-categories';
+        const search = '#simulate-library-search';
+        const pressure = '[data-property="p_a_start"]';
+        const length = '[data-property="length"] .simulate-property-name span';
+        const transform = () => editor.evaluate(() => document.querySelector('#simulate-diagram-layer').getAttribute('transform'));
+        const visibleLabel = (selector, expected) => editor.waitFor((selector, expected) =>
+          [...document.querySelectorAll(selector)].some(element => element.textContent.includes(expected)),
+        'the visible label includes ' + expected, 10000, selector, expected);
+        await editor.waitVisible(drawing + ' text');
+        await editor.click('#simulate-diagram-fit');
+        const fitted = await transform();
+        try {
+          for(const [code, inertial, delay, category, pressureType, pressureHelp, lengthHelp] of [
+            ['en', 'Inertial', 'Delay', 'Complex Blocks', 'Absolute Pressure', 'Start value of pressure at port a', 'Length of shape'],
+            ['rs', 'Inercijalno', 'Kašnjenje', 'Kompleksni blokovi', 'Apsolutni pritisak', 'Početna vrednost pritiska na priključku a', 'Dužina oblika'],
+            ['rsc', 'Инерцијално', 'Кашњење', 'Комплексни блокови', 'Апсолутни притисак', 'Почетна вредност притиска на прикључку a', 'Дужина облика']
+          ]) {
+            await setSimulateLanguage(editor, code);
+            await visibleLabel(drawing, inertial);
+            await visibleLabel(drawing, delay);
+            assert.equal(await transform(), fitted);
+            await editor.click('#simulate-library-open');
+            await editor.click(tree + ' [data-library-type="Modelica"]');
+            const complex = tree + ' [data-library-type="Modelica.ComplexBlocks"]';
+            await visibleLabel(complex, category);
+            if(code === 'rs') assert.ok(await editor.evaluate(complex => document.querySelector(complex).title.includes('kompleksnim signalima'), complex));
+            await editor.fill(search, 'InertialDelay');
+            await visibleLabel(library + ' [data-library-type="Modelica.Electrical.Digital.Delay.InertialDelay"] svg', delay);
+            await editor.click('#simulate-library-close');
+
+            await editor.doubleClick('.simulate-tree-item[data-component="pipe1"]');
+            await editor.fill('#simulate-property-search', 'p_a_start');
+            await visibleLabel(pressure + ' .simulate-property-name span', pressureHelp);
+            assert.equal(await editor.evaluate(pressure => document.querySelector(pressure + ' .simulate-property-type').title, pressure), pressureType);
+            await editor.click('#simulate-component-cancel');
+            await editor.doubleClick('.simulate-tree-item[data-component="body1"]');
+            await editor.fill('#simulate-property-search', 'length');
+            await visibleLabel(length, lengthHelp);
+            assert.equal(await editor.evaluate(length => document.querySelector(length).title, length), lengthHelp);
+            await editor.click('#simulate-component-cancel');
+          }
+        } finally {
+          await setSimulateLanguage(editor, original);
+        }
+      });
+    });
+  }, { tags: ['gui', 'simulate', 'simulate-shared-localization'], timeout_ms: 135000 });
+}
 
 exports.MODULE_TESTS = tests;
-
-guiTest(tests, 'simulate', 'Simulate selects standalone folder entries and discards canceled imports',
-  ['#simulate-library-entry-import', '#simulate-library-entry-cancel', '#simulate-library-close'], async function(assert, fixture) {
-    var controller = fixture.window.win_simulate;
-    function file(path, source) {
-      return { name: path.split('/').pop(), webkitRelativePath: 'Assets/' + path,
-        arrayBuffer: async function() {
-          return new TextEncoder().encode(source).buffer;
-        } };
-    }
-    var files = [file('A.mo', 'block A\nend A;'), file('B.mo', 'block B\nend B;'),
-      file('Resources/body.obj', 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n')];
-    fixture.click('#simulate-library-open');
-    await controller.importProjectLibrary(files, true);
-    assert.equal(fixture.query('#simulate-library-entry-choice').hidden, false, fixture.query('#simulate-library-items').textContent);
-    assert.deepEqual(Array.from(fixture.query('#simulate-library-entry').options, option => option.value), ['A.mo', 'B.mo']);
-    fixture.emit('SimulateWindow', 'set-language', 'rs');
-    assert.ok(fixture.query('#simulate-library-entry-choice').textContent.includes('Izvorna datoteka'));
-    fixture.click('#simulate-library-entry-cancel');
-    assert.equal(controller.pending_library_import, null);
-    assert.equal(fixture.calls.some(call => call[0] == 'JSLAB_IMPORT_LIBRARY'), false);
-    await controller.importProjectLibrary(files, true);
-    fixture.query('#simulate-library-entry').value = 'B.mo';
-    fixture.click('#simulate-library-entry-import');
-    await fixture.waitFor(function() {
-      return !controller.busy && controller.project_libraries.length;
-    }, 'selected library import');
-    var imported = fixture.calls.find(call => call[0] == 'JSLAB_IMPORT_LIBRARY')[1];
-    assert.equal(imported.entry, 'B.mo');
-    assert.equal(imported.files.length, 3);
-    assert.equal(new TextDecoder().decode(imported.files[2].data), 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n');
-    var read;
-    var pending = file('Late.mo', 'block Late\nend Late;');
-    pending.arrayBuffer = function() {
-      return new Promise(resolve => {
-        read = resolve;
-      });
-    };
-    var request = controller.importProjectLibrary([pending], true);
-    fixture.click('#simulate-library-close');
-    read(new TextEncoder().encode('block Late\nend Late;').buffer);
-    await request;
-    assert.equal(controller.project_libraries.length, 1);
-    assert.equal(controller.pending_library_import, null);
-    assert.equal(fixture.query('#simulate-library-entry-choice').hidden, true);
-  });
-
-guiTest(tests, 'simulate', 'Simulate choice fields support localized selections, workspace expressions and reset',
-  ['#simulate-component-apply', '.simulate-property-choice'], async function(assert, fixture) {
-    fixture.click('#simulate-new');
-    await fixture.waitFor(function() {
-      return fixture.document.querySelectorAll('.simulate-component').length === 0;
-    }, 'empty model');
-    await new Promise(function(resolve) {
-      fixture.window.setTimeout(resolve, 300);
-    });
-    fixture.click('#simulate-library-open');
-    fixture.input('#simulate-library-search', 'World', 'input');
-    fixture.document.querySelector('#simulate-library-items button').click();
-    await fixture.waitFor(function() {
-      return fixture.document.querySelector('[data-component="world"]');
-    }, 'inserted world');
-    function row() {
-      return Array.from(fixture.document.querySelectorAll('.simulate-property-row')).find(function(item) {
-        return item.querySelector('strong').textContent == 'gravityType';
-      });
-    }
-    async function open() {
-      fixture.query('[data-component="world"]').dispatchEvent(new fixture.window.MouseEvent('dblclick', { bubbles: true }));
-      await fixture.waitFor(function() {
-        return row();
-      }, 'gravity choice');
-    }
-    function select(value) {
-      var control = row().querySelector('.simulate-property-choice');
-      control.value = value;
-      control.dispatchEvent(new fixture.window.Event('change'));
-    }
-    await open();
-    fixture.emit('SimulateWindow', 'set-language', 'rs');
-    assert.ok(row().querySelector('select').textContent.includes('Bez gravitacije'));
-    select('NoGravity');
-    fixture.click('#simulate-component-apply');
-    assert.ok(fixture.window.editor.getValue().includes('gravityType = Modelica.Mechanics.MultiBody.Types.GravityTypes.NoGravity'));
-    assert.equal(fixture.window.component_bindings.has('world\u0000gravityType'), false);
-    await new Promise(function(resolve) {
-      fixture.window.setTimeout(resolve, 300);
-    });
-    await open();
-    assert.equal(row().querySelector('select').value, 'NoGravity');
-    select('__expression__');
-    var expression = row().querySelector('input');
-    assert.equal(expression.hidden, false);
-    expression.value = 'gravityMode';
-    expression.dispatchEvent(new fixture.window.Event('input'));
-    fixture.click('#simulate-component-apply');
-    assert.equal(fixture.window.component_bindings.get('world\u0000gravityType'), 'gravityMode');
-    fixture.data.set('simulate-resolve:gravityMode', '"PointGravity"');
-    await new Promise(function(resolve) {
-      fixture.window.setTimeout(resolve, 300);
-    });
-    fixture.click('#simulate-build');
-    await fixture.waitFor(function() {
-      return fixture.calls.some(function(call) {
-        return call[0] == 'JSLAB_OPENMODELICA_WASM_COMPILE';
-      });
-    }, 'compiled expression');
-    var compiled = fixture.calls.find(function(call) {
-      return call[0] == 'JSLAB_OPENMODELICA_WASM_COMPILE';
-    });
-    assert.ok(compiled[1].source.includes('gravityType = Modelica.Mechanics.MultiBody.Types.GravityTypes.PointGravity'));
-    await open();
-    row().querySelector('.simulate-property-reset').click();
-    fixture.click('#simulate-component-apply');
-    assert.equal(fixture.window.component_bindings.has('world\u0000gravityType'), false);
-    assert.equal(fixture.window.editor.getValue().includes('gravityType ='), false);
-  });
-
-
-guiTest(tests, 'simulate', 'Simulate releases pan mode, switches basic properties and handles canceled library selection',
-  ['#simulate-properties-basic', '#simulate-library-import-file', '#simulate-library-import-folder'], async function(assert, fixture) {
-    const controller = fixture.window.win_simulate;
-    controller.diagram_space_pressed = true;
-    fixture.window.dispatchEvent(new fixture.window.KeyboardEvent('keyup', { code: 'Space' }));
-    assert.equal(controller.diagram_space_pressed, false);
-    controller.property_advanced = true;
-    fixture.click('#simulate-properties-basic');
-    assert.equal(controller.property_advanced, false);
-    assert.equal(fixture.query('#simulate-properties-basic').classList.contains('active'), true);
-    fixture.click('#simulate-library-open');
-    for(const kind of ['file', 'folder']) {
-      const input = fixture.query('#simulate-library-' + kind);
-      let opened = false;
-      input.click = () => {
-        opened = true;
-      };
-      fixture.click('#simulate-library-import-' + kind);
-      assert.equal(opened, true);
-      Object.defineProperty(input, 'files', { configurable: true, value: [] });
-      input.dispatchEvent(new fixture.window.Event('change'));
-    }
-    await fixture.tick();
-    assert.equal(controller.busy, false);
-    fixture.click('#simulate-library-categories [data-library-type="Modelica"]');
-    await fixture.waitFor(() => controller.library_parent == 'Modelica', 'library root');
-    fixture.click('#simulate-library-categories [data-library-type=""]');
-    assert.equal(controller.library_parent, '');
-    fixture.click('#simulate-library-dialog');
-    assert.equal(fixture.query('#simulate-library-dialog').hidden, true);
-  });
-
-guiTest(tests, 'simulate', 'Simulate lists unplaced and inherited components and protects inherited source',
-  [], async function(assert, fixture) {
-    var controller = fixture.window.win_simulate;
-    await fixture.waitFor(() => !!controller.model, 'initial model');
-    controller.compiler.modelSources = async function() {
-      return [{ type: 'Base', source: 'model ModelName\n parameter Real inheritedValue=2;\n Gain inheritedGain annotation(Placement(transformation(origin={10,20})));\n Gain inheritedTarget annotation(Placement(transformation(origin={50,20})));\nequation\n connect(inheritedGain.y,inheritedTarget.u);\nend ModelName;',
-        components: [{ name: 'inheritedGain', type: 'Modelica.Blocks.Math.Gain' }] }];
-    };
-    controller.editor.setValue('model ModelName\n extends Base;\n Gain unplaced;\nend ModelName;');
-    clearTimeout(controller.parse_timer);
-    await controller.parseModel();
-    assert.equal(controller.model.components.length, 4);
-    var inherited = controller.model.components.find(item => item.name == 'inheritedGain');
-    assert.equal(inherited.inherited, true);
-    assert.ok(fixture.query('.simulate-component[data-component="inheritedGain"]'));
-    assert.equal(fixture.document.querySelector('.simulate-component[data-component="unplaced"]'), null);
-    assert.ok(fixture.query('.simulate-tree-item[data-component="unplaced"]'));
-    assert.equal(fixture.document.querySelector('.simulate-tree-status'), null);
-    var source = controller.editor.getValue();
-    var wire = controller.model.connections[0];
-    assert.equal(wire.inherited, true);
-    controller.removeConnectionSource(wire);
-    fixture.query('.simulate-connection-hit').dispatchEvent(new fixture.window.MouseEvent('pointerdown',
-      { bubbles: true, button: 0, clientX: 30, clientY: 30 }));
-    assert.ok(!controller.wire_drag);
-    assert.equal(fixture.document.querySelector('.simulate-wire-segment'), null);
-    assert.equal(controller.editor.getValue(), source);
-    controller.selected_components = new Set(['inheritedGain']);
-    controller.deleteDiagramSelection();
-    assert.equal(controller.editor.getValue(), source);
-    await controller.showComponentProperties(inherited);
-    assert.equal(fixture.query('#simulate-component-name').disabled, true);
-    assert.equal(fixture.query('#simulate-component-apply').disabled, true);
-    controller.hideComponentProperties();
-    controller.showParameters();
-    assert.equal(fixture.query('#simulate-parameters input[data-field="name"]').disabled, true);
-    controller.applyParameters();
-    assert.equal(controller.editor.getValue(), source);
-  });
-
-guiTest(tests, 'simulate', 'Parameter editing preserves sibling declarations when changing or deleting a shared member',
-  [], async function(assert, fixture) {
-    var controller = fixture.window.win_simulate;
-    await fixture.waitFor(() => !!controller.model, 'initial model');
-    controller.editor.setValue('model ModelName\n parameter Real a=1 "A", b=2 "B", c=3; Real keep;\nend ModelName;');
-    clearTimeout(controller.parse_timer);
-    await controller.parseModel();
-    controller.showParameters();
-    controller.parameter_draft[1].description = 'Changed';
-    controller.parameter_draft[1].type = 'Integer';
-    controller.parameter_draft.splice(0, 1);
-    controller.applyParameters();
-    clearTimeout(controller.parse_timer);
-    await controller.parseModel();
-    assert.deepEqual(Array.from(controller.model.parameters, item => item.name), ['b', 'c']);
-    assert.equal(controller.model.parameters[0].description, 'Changed');
-    assert.equal(controller.model.parameters[0].type, 'Integer');
-    assert.equal(controller.model.parameters[1].value, '3');
-    assert.ok(controller.model.components.some(item => item.name == 'keep'));
-  });
-
-guiTest(tests, 'simulate', 'Simulate preserves authored bends across redraws and persists routes after a user block move',
-  [], async function(assert, fixture) {
-    var controller = fixture.window.win_simulate;
-    await fixture.waitFor(() => !!controller.model, 'initial model');
-    var source = 'model ModelName\n Modelica.Blocks.Math.Gain a annotation(Placement(transformation(origin={-40,0},extent={{-10,-10},{10,10}})));\n Modelica.Blocks.Math.Gain b annotation(Placement(transformation(origin={40,0},extent={{-10,-10},{10,10}})));\n Modelica.Blocks.Math.Gain obstacle annotation(Placement(transformation(origin={0,-20},extent={{-10,-10},{10,10}})));\nequation\n connect(a.y,b.u) annotation(Line(points={{-30,0},{-20,0},{-20,-20},{20,-20},{20,0},{30,0}}));\nend ModelName;';
-    controller.editor.setValue(source);
-    clearTimeout(controller.parse_timer);
-    await controller.parseModel();
-    await fixture.waitFor(() => controller.diagram_nodes.has('a') && controller.diagram_nodes.has('b'), 'authored diagram');
-    var original = Array.from(controller.model.connections[0].points, point => Array.from(point));
-    var path = fixture.query('.simulate-connection').getAttribute('d');
-    controller.renderDiagram();
-    controller.diagram_fitted = false;
-    controller.fitDiagram();
-    assert.equal(fixture.query('.simulate-connection').getAttribute('d'), path);
-    assert.equal(controller.editor.getValue(), source);
-    assert.deepEqual(Array.from(controller.model.connections[0].points, point => Array.from(point)), original);
-    fixture.pointer(fixture.query('.simulate-component[data-component="a"]'), 'pointerdown', 100, 100);
-    fixture.pointer(fixture.window, 'pointermove', 120, 110);
-    fixture.pointer(fixture.window, 'pointerup', 120, 110);
-    var edited = controller.editor.getValue();
-    assert.notEqual(edited, source);
-    var persisted = Array.from(controller.model.connections[0].points, point => Array.from(point));
-    clearTimeout(controller.parse_timer);
-    await controller.parseModel();
-    assert.deepEqual(Array.from(controller.model.connections[0].points, point => Array.from(point)), persisted);
-    assert.deepEqual(persisted.slice(2), original.slice(2));
-    var restored_path = fixture.query('.simulate-connection').getAttribute('d');
-    controller.renderDiagram();
-    assert.equal(fixture.query('.simulate-connection').getAttribute('d'), restored_path);
-  });
-
-guiTest(tests, 'simulate', 'Simulate labels stay near icons, clear connector exits and never mask wires',
-  [], async function(assert, fixture) {
-    var controller = fixture.window.win_simulate;
-    await fixture.waitFor(() => !!controller.model, 'initial model');
-    var source = 'model ModelName\n Modelica.Mechanics.MultiBody.Joints.Assemblies.JointSSR leg annotation(Placement(transformation(origin={0,0},extent={{-10,-10},{10,10}})));\n Modelica.Mechanics.MultiBody.Parts.Body lowerRod annotation(Placement(transformation(origin={0,-40},extent={{-5,-5},{5,5}})));\nequation\n connect(leg.frame_ib,lowerRod.frame_a) annotation(Line(points={{0,-10},{0,-35}}));\nend ModelName;';
-    controller.editor.setValue(source);
-    clearTimeout(controller.parse_timer);
-    await controller.parseModel();
-    var node = controller.diagram_nodes.get('leg');
-    var wire = fixture.query('.simulate-connection').getAttribute('d');
-    var box = node.label_bounds;
-    assert.equal(fixture.document.querySelector('.component-name-background'), null);
-    assert.ok(Math.abs(Number(node.name_text.getAttribute('x'))) > 0);
-    assert.ok(Math.abs(Number(node.name_text.getAttribute('y'))) <= 14);
-    assert.equal(controller.segmentIntersectsBox({ x: 0, y: 10 }, { x: 0, y: 35 }, box, .4), false);
-    assert.equal(controller.boxesOverlap(box, { left: -1.5, right: 1.5, top: 8.5, bottom: 19.5 }, .3), false);
-    controller.positionComponentLabels([[{ x: 0, y: 10 }, { x: 0, y: 35 }]]);
-    assert.equal(fixture.query('.simulate-connection').getAttribute('d'), wire);
-    assert.equal(controller.editor.getValue(), source);
-  });
-
-guiTest(tests, 'simulate', 'Library insertion finds free space while context insertion honors the clicked position',
-  [], async function(assert, fixture) {
-    var controller = fixture.window.win_simulate;
-    await fixture.waitFor(() => !!controller.model, 'initial model');
-    var source = 'model ModelName\n Modelica.Blocks.Math.Gain a annotation(Placement(transformation(origin={0,0},extent={{-10,-10},{10,10}})));\n Modelica.Blocks.Math.Gain b annotation(Placement(transformation(origin={40,0},extent={{-10,-10},{10,10}})));\nequation\n connect(a.y,b.u) annotation(Line(points={{10,0},{16,0},{16,38},{-100,38},{-100,0},{30,0}}));\nend ModelName;';
-    controller.editor.setValue(source);
-    clearTimeout(controller.parse_timer);
-    await controller.parseModel();
-    var bounds = fixture.query('#simulate-diagram-svg').getBoundingClientRect();
-    controller.diagram_view = { x: bounds.width / 2, y: bounds.height / 2, scale: 2 };
-    controller.updateDiagramTransform();
-    controller.diagram_fitted = true;
-    var old_points = JSON.stringify(controller.model.connections[0].points);
-    controller.showBlockLibrary();
-    controller.addLibraryBlock(['Modelica.Blocks.Math.Gain', 0, []]);
-    clearTimeout(controller.parse_timer);
-    await controller.parseModel();
-    var inserted = controller.model.components.find(item => item.name == 'gain');
-    assert.ok(inserted);
-    var box = { left: inserted.placement.x - 10, right: inserted.placement.x + 10,
-      top: -inserted.placement.y - 10, bottom: -inserted.placement.y + 10 };
-    for(const name of ['a', 'b']) {
-      var component = controller.model.components.find(item => item.name == name);
-      assert.equal(controller.boxesOverlap(box, { left: component.placement.x - 10,
-        right: component.placement.x + 10, top: -10, bottom: 10 }, 2), false);
-    }
-    var points = controller.model.connections[0].points.map(point => ({ x: point[0], y: -point[1] }));
-    assert.ok(points.every((point, index) => !index || !controller.segmentIntersectsBox(points[index - 1], point, box, 2)));
-    assert.equal(JSON.stringify(controller.model.connections[0].points), old_points);
-    controller.showBlockLibrary({ x: 13, y: 57 });
-    controller.addLibraryBlock(['Modelica.Blocks.Math.Gain', 0, []]);
-    clearTimeout(controller.parse_timer);
-    await controller.parseModel();
-    var clicked = controller.model.components.find(item => item.name == 'gain1');
-    assert.equal(clicked.placement.x, 13);
-    assert.equal(clicked.placement.y, -57);
-    assert.equal(controller._library_insert_point, null);
-  });

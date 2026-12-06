@@ -129,8 +129,9 @@ class PRDC_JSLAB_VIDEOCALL {
       this._media_wait = undefined;
     }
     if(this._ended) return;
+    await preview.setTitle(this.jsl.inter.lang.currentString(532));
+    if(this._ended) return;
     this.win = preview.context;
-    this.win.setTitle(this.jsl.inter.lang.currentString(532));
     this.win.document.body.innerHTML += '<video id="video"></video>';
     this.dom = this.win.document.getElementById('video');
     Object.assign(this.dom.style, {

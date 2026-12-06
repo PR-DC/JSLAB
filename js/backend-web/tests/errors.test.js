@@ -5,7 +5,7 @@
  * info@pr-dc.com
  */
 const { PRDC_JSLAB_TEST, PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { PRDC_JSLAB_GUI_TESTER } = require('../../dev/gui-test-lifecycle');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 const { webTest, webTestWithCommandErrors } = require('./browser-test-utils');
 var tests = new PRDC_JSLAB_TESTS();
 exports.MODULE_TESTS = tests;
@@ -57,40 +57,51 @@ webTestWithCommandErrors(tests, 'normal browser primitive and async errors have 
   return true;
 });
 
-webTest(tests, 'browser module reloads reuse source maps and preserve locations for edited versions', async function() {
-  const app = GUI.app;
-  const path = '/workspace/source-map-reload-fixture.js';
+tests.add('browser module reloads reuse source maps and preserve locations for edited versions', async function(assert) {
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const { main } = gui_test_app;
   const source = 'module.exports = () => {\n  return null.fixture;\n};';
-  const request = JSON.stringify(path);
-  app.fs.writeTextFileSync(path, source);
   try {
-    const reloaded = await app.sandbox_api.evaluate(`
-      var source_map_fixture_first = require(${request});
-      for(let i = 0; i < 20; i++) {
-        unrequire(${request});
-        require(${request});
-      }
-      [...jsl.inter.eval.debug_sources.values()].filter(source => source.path === ${request}).length;
-    `);
-    GUI.eq(reloaded.value, 1);
-
-    app.fs.writeTextFileSync(path, '// edited\n' + source);
-    const mapped = await app.sandbox_api.evaluate(`await (async () => {
-      const locations = [];
-      for(const invoke of [source_map_fixture_first, require(${request})]) {
-        try { invoke(); } catch(error) {
-          const details = await jsl.inter.eval.source_errors.describe(error);
-          locations.push([details.location.path, details.location.line]);
+    await command.withWorkspaceDirectory({
+      name: 'reload an unchanged workspace module',
+      fun: function(assert, directory, source) {
+        const file = pathJoin(directory, 'source-map-reload-fixture.js');
+        assert.equal(writeFile(file, source), true);
+        globalThis.gui_source_map_first = require(file);
+        for(let index = 0; index < 20; index++) {
+          unrequire(file);
+          require(file);
+        }
+        const maps = [...jsl.inter.eval.debug_sources.values()].filter(entry => entry.path === file);
+        assert.equal(maps.length, 1);
+        return file;
+      },
+      workspace_directory: {
+        args: [source],
+        async verify(assert, file) {
+          await main.evaluate((file, edited) => jslab_web.fs.writeTextFile(file, edited), file, '// edited\n' + source);
+          await command.runWorkspaceTest({
+            name: 'map errors from both versions after the file changes outside the worker',
+            fun: async function(assert, file) {
+              const locations = [];
+              for(const invoke of [globalThis.gui_source_map_first, require(file)]) {
+                try {
+                  invoke();
+                } catch(error) {
+                  const { location } = await jsl.inter.eval.source_errors.describe(error);
+                  locations.push([location.path, location.line]);
+                }
+              }
+              assert.deepEqual(locations, [[file, 2], [file, 3]]);
+            }
+          }, assert, file);
         }
       }
-      return JSON.stringify(locations);
-    })();`);
-    GUI.eq(mapped.value, JSON.stringify([[path, 2], [path, 3]]));
+    }, assert);
   } finally {
-    app.fs.removeSync(path);
-    await app.sandbox_api.evaluate('delete jsl.context.source_map_fixture_first;');
+    await command.runCommand(main, 'delete globalThis.gui_source_map_first;', 'gui-source-map-reload-cleaned');
   }
-});
+}, { tags: ['gui', 'web', 'source-diagnostics'], timeout_ms: 35000 });
 
 tests.add('GUI runner fails on sandbox errors even when the scenario passed and the Command Window was cleared', async function(assert) {
   const expected = /^Error: sandbox cleanup error probe\n/;

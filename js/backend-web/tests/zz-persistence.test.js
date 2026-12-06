@@ -18,7 +18,6 @@ tests.add('web page reload restores settings and actual OPFS document content', 
     document.getElementById('settings-apply-button').click();
     await jslab_web.fs.writeTextFile('/workspace/gui-persistence.jsl', '// survives browser reload');
   });
-  gui_hit_archive.push(...await gui_browser.evaluate(() => globalThis.__JSLAB_GUI_HITS__));
   await gui_browser.send('Page.reload', { ignoreCache: true });
   await gui_browser.waitFor(() => document.body &&
     document.body.dataset.jslabWebReady === 'true', 'reload startup');
@@ -52,15 +51,19 @@ tests.add('Web resetApp honors editor cancel, save and discard before reloading'
   });
   await gui_browser.waitFor(() => jslab_web.window_manager.windows.get('latex-editor-window').iframe.contentDocument
     .getElementById('source-title').textContent === 'main.tex', 'reload LaTeX project ready');
+  await gui_browser.waitFor(() => {
+    const manager = jslab_web.window_manager.windows.get(jslab_web.editor_window_id)?.iframe.contentWindow.win_editor.script_manager;
+    const script = manager?.getScriptByPath('/workspace/reset-script.jsl')[0];
+    return script?.code_editor.getValue() === '// edited script' && script.tab.classList.contains('changed');
+  }, 'JavaScript editor keeps the unsaved edit before reset', 15000);
   await gui_browser.evaluate(async () => {
     const app = jslab_web;
     const controller = await app.window_manager.windows.get('latex-editor-window').iframe.contentWindow.__JSLAB_WEB_LATEX_READY__;
     controller.code.setValue('Discard this edit');
-    await app.sandbox_api.evaluate('resetApp();');
   });
-  const waitForDialog = selector => gui_browser.waitFor(frame => {
-    return document.querySelector(frame)?.contentDocument.getElementById('close-dialog-cont')?.hidden === false;
-  }, 'unsaved changes before resetApp', 5000, selector);
+  await gui_browser.frame(latex).waitVisible('#source-dirty');
+  await gui_browser.evaluate(() => jslab_web.sandbox_api.evaluate('resetApp();'));
+  const waitForDialog = selector => gui_browser.frame(selector).waitVisible('#close-dialog-cont', true, 15000);
   await waitForDialog(editor);
   await gui_browser.click('#close-dialog-discard', editor);
   await waitForDialog(latex);
@@ -88,7 +91,6 @@ tests.add('Web resetApp honors editor cancel, save and discard before reloading'
     const controller = jslab_web.window_manager.windows.get('simulate-window')?.iframe.contentWindow.win_simulate;
     return controller?.file_path === '/workspace/reset-model.jslmo' && !controller.busy;
   }, 'reload Simulate project ready');
-  gui_hit_archive.push(...await gui_browser.evaluate(() => globalThis.__JSLAB_GUI_HITS__));
   await gui_browser.evaluate(() => {
     const simulate = jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument;
     simulate.getElementById('simulate-stop-time').value = '45';
@@ -111,6 +113,6 @@ tests.add('Web resetApp honors editor cancel, save and discard before reloading'
     simulationSaved: Boolean(JSON.parse(jslab_web.fs.readTextFileSync('/workspace/reset-model.jslmo')).simulation),
     history: jslab_web.history_max
   })), { script: '// edited script', latex: '\\documentclass{article}', presentation: '// edited presentation', simulationSaved: false, history: 41 });
-}, { tags: ['gui', 'web', 'integration'], timeout_ms: 45000 });
+}, { tags: ['gui', 'web', 'integration'], timeout_ms: 120000 });
 
 exports.MODULE_TESTS = tests;

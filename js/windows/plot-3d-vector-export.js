@@ -3672,9 +3672,37 @@ class PRDC_JSLAB_PLOT_3D_VECTOR_EXPORT {
       return await this._exportSnapshot(snapshot, snapshot, width, height, false, line_periods, legend_markers);
     } finally {
       try {
-        Plotly.purge(snapshot);
+        this.purgePlot(snapshot);
       } finally {
         snapshot.remove();
+      }
+    }
+  }
+
+  /**
+   * Releases the individual WebGL contexts owned by a retired Plotly graph.
+   * @param {Element} graph Plotly graph that will no longer render.
+   * @returns {void}
+   */
+  static purgePlot(graph) {
+    const layout = graph._fullLayout;
+    const contexts = new Set();
+    // Plotly's static 3D exports can share its scratch canvas with other plots.
+    if(!graph._context?.staticPlot) {
+      for(const id of layout?._subplots?.gl3d || []) {
+        const context = layout[id]?._scene?.glplot?.gl;
+        if(context) contexts.add(context);
+      }
+    }
+    layout?._glcanvas?.each(layer => {
+      const context = layer.regl?._gl;
+      if(context) contexts.add(context);
+    });
+    try {
+      Plotly.purge?.(graph);
+    } finally {
+      for(const context of contexts) {
+        if(!context.isContextLost()) context.getExtension('WEBGL_lose_context')?.loseContext();
       }
     }
   }

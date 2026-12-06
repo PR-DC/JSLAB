@@ -21,7 +21,7 @@ class PRDC_JSLAB_CLI_SESSION {
 
   /**
    * Initializes the cli session instance.
-   * @param {Object} options CLI options.
+   * @param {Object} options CLI options, including an optional absolute packaged_executable path.
    */
   constructor(options) {
     this.options = options;
@@ -39,17 +39,21 @@ class PRDC_JSLAB_CLI_SESSION {
   async start() {
     var obj = this;
     var root = path.resolve(__dirname, '..', '..');
-    var packaged = path.basename(path.dirname(root)) === 'resources';
-    var cli_config = packaged
+    var packaged_executable = this.options.packaged_executable;
+    if(packaged_executable && !path.isAbsolute(packaged_executable)) {
+      throw new Error('The packaged JSLAB executable path must be absolute.');
+    }
+    var has_cli_package = path.basename(path.dirname(root)) === 'resources';
+    var cli_config = !packaged_executable && has_cli_package
       ? JSON.parse(fs.readFileSync(path.resolve(root, '..', '..', 'jslab-cli.json'), 'utf8'))
       : null;
-    var executable = packaged
+    var executable = packaged_executable || (cli_config
       ? path.resolve(root, '..', '..', cli_config.runtime)
-      : process.versions.electron ? process.execPath : require('electron');
+      : process.versions.electron ? process.execPath : require('electron'));
     var env = Object.assign({}, process.env);
     delete env.ELECTRON_RUN_AS_NODE;
     this.profile = fs.mkdtempSync(path.join(os.tmpdir(), 'jslab-cli-'));
-    var args = (packaged ? [] : [root]).concat(['--cli-runtime', '--cli-parent-pid=' + process.pid,
+    var args = (packaged_executable || cli_config ? [] : [root]).concat(['--cli-runtime', '--cli-parent-pid=' + process.pid,
       '--user-data-dir=' + this.profile]);
     // Windows can stall during WebRTC traffic when the hidden runtime disables the GPU.
     if(this.options.headless && process.platform !== 'win32') {

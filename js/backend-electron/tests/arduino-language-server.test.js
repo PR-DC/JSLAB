@@ -13,48 +13,39 @@ const { PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_ADAPTER } = require('../arduino-langu
 
 const tests = new PRDC_JSLAB_TESTS();
 
-tests.add('Arduino tools are discovered asynchronously and retried after an incomplete installation', async function(assert) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jslab-arduino-test-'));
-  try {
-    const env = { PATH: root };
-    const host = new PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_ADAPTER({ home: root, env });
-    assert.equal(await host.resolve(), undefined);
-    const suffix = process.platform === 'win32' ? '.exe' : '';
-    for(const executable of ['arduino-language-server', 'arduino-cli', 'clangd']) {
-      await fs.writeFile(path.join(root, executable + suffix), '', { mode: 0o700 });
-    }
-    const first = host.resolve();
-    assert.equal(first, host.resolve());
-    const tools = await first;
-    assert.equal(tools.server, path.join(root, 'arduino-language-server' + suffix));
-    assert.equal(tools.cli, path.join(root, 'arduino-cli' + suffix));
-    assert.equal(tools.clangd, path.join(root, 'clangd' + suffix));
-    assert.equal(host.resolve(), first);
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
-});
+if(globalThis.gui_test_app) {
+  const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+  tests.add('Arduino Editor retries tool discovery and uses the sketch board after installation', async function(assert, fixtures) {
+    const { editor } = gui_test_app;
+    const peer = fixtures['arduino-tool-discovery'];
 
-tests.add('Arduino IDE bundled tools and an attached board are recognized', async function(assert) {
-  if(process.platform !== 'win32') assert.skip('Windows Arduino IDE directory layout.');
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jslab-arduino-test-'));
-  try {
-    const bin = path.join(root, 'Programs', 'Arduino IDE', 'resources', 'app', 'lib', 'backend', 'resources');
-    await fs.mkdir(bin, { recursive: true });
-    for(const name of ['arduino-language-server.exe', 'arduino-cli.exe', 'clangd.exe']) {
-      await fs.writeFile(path.join(bin, name), '');
-    }
-    await fs.writeFile(path.join(root, 'sketch.yaml'), 'default_fqbn: arduino:avr:uno\n');
-    const host = new PRDC_JSLAB_ARDUINO_LANGUAGE_SERVER_ADAPTER({ home: root, env: { LOCALAPPDATA: root } });
-    const tools = await host.resolve();
-    assert.equal(tools.server, path.join(bin, 'arduino-language-server.exe'));
-    assert.equal(await host.readSketchBoard(root), 'arduino:avr:uno');
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
-});
+    try {
+      await PRDC_JSLAB_GUI_TESTER.openEditorScript(peer.sketch);
+      await editor.waitFor(filename => win_editor.script_manager.getScriptByPath(filename)[0]?.arduino_document?.session?.closed,
+        'the Editor finishes its first discovery attempt without Arduino tools', 10000, peer.sketch);
+      assert.deepEqual(await peer.messages(), []);
+      await PRDC_JSLAB_GUI_TESTER.closeEditorScript(editor, peer.sketch);
 
-tests.add('real Arduino server applies project flags and analyzes unsaved edits', async function(assert) {
+      await peer.installTools();
+      await PRDC_JSLAB_GUI_TESTER.openEditorScript(peer.sketch);
+      const active = await PRDC_JSLAB_GUI_TESTER.activateEditorScript(editor, peer.sketch);
+      await editor.waitVisible(active + ' .CodeMirror-lint-marker-error');
+      const launch = (await peer.messages()).find(event => event.method === 'process-started');
+      assert.deepEqual(launch.args, ['-clangd', peer.tools.clangd, '-cli', peer.tools.cli,
+        '-cli-config', peer.tools.config, '-fqbn', 'arduino:avr:uno']);
+      assert.deepEqual(await editor.evaluate(async () => {
+        const adapter = win_editor.platform.arduino_language;
+        const discovery = adapter.resolve();
+        return { tools: await discovery, cached: adapter.resolve() === discovery };
+      }), { tools: peer.tools, cached: true });
+    } finally {
+      await PRDC_JSLAB_GUI_TESTER.closeEditorScript(editor, peer.sketch);
+    }
+  }, { tags: ['gui', 'arduino', 'editor-arduino-language'], timeout_ms: 35000,
+    gui_requires: ['native-arduino-language'], gui_overrides: ['arduino-tool-discovery'] });
+}
+
+if(!globalThis.gui_test_app) tests.add('real Arduino server applies project flags and analyzes unsaved edits', async function(assert) {
   const board = process.env.JSLAB_ARDUINO_TEST_BOARD;
   if(!board) assert.skip('Requires a configured Arduino CLI, language server, clangd, and board core.');
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jslab-arduino-test-'));
@@ -101,7 +92,7 @@ tests.add('real Arduino server applies project flags and analyzes unsaved edits'
       contentChanges: [{ range: { start: begin, end }, text: 'missingThing' }] });
     connection.notify('textDocument/didChange', { textDocument: { uri: cpp_uri, version: 1 },
       contentChanges: [{ range: { start: { line: 3, character: 14 }, end: { line: 3, character: 28 } }, text: 'missingCpp' }] });
-    await waitFor(() => ['missingThing', 'missingCpp'].every(name =>
+    await PRDC_JSLAB_ARDUINO_DIAGNOSTICS_FIXTURE.waitFor(() => ['missingThing', 'missingCpp'].every(name =>
       messages.some(message => message.diagnostics?.some(issue => issue.message.includes(name)))));
     assert.equal(await fs.readFile(file, 'utf8'), text);
     assert.equal(await fs.readFile(cpp, 'utf8'), cpp_text);
@@ -114,11 +105,22 @@ tests.add('real Arduino server applies project flags and analyzes unsaved edits'
   }
 }, { timeout_ms: 85000 });
 
-async function waitFor(check) {
-  const deadline = Date.now() + 15000;
-  while(!check()) {
-    if(Date.now() >= deadline) throw new Error('Timed out waiting for Arduino diagnostics');
-    await new Promise(resolve => setTimeout(resolve, 100));
+/**
+ * Waits for asynchronous Arduino diagnostics in the integration test.
+ */
+class PRDC_JSLAB_ARDUINO_DIAGNOSTICS_FIXTURE {
+
+  /**
+   * Waits for matching Arduino diagnostics.
+   * @param {Function} check Returns true when the expected diagnostics have arrived.
+   * @returns {Promise<void>} Completion of the diagnostic wait.
+   */
+  static async waitFor(check) {
+    const deadline = Date.now() + 15000;
+    while(!check()) {
+      if(Date.now() >= deadline) throw new Error('Timed out waiting for Arduino diagnostics');
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
   }
 }
 

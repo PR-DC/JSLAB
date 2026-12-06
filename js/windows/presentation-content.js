@@ -118,7 +118,7 @@
         var strings = Object.fromEntries([315, 316, 317, 318, 363, 541].map(id => [id, current_string(id)]));
       return [
         'window._standalone = window.location.protocol == "file:";',
-        'window.presentation_resources = ' + JSON.stringify(resources) + ';',
+        'window.presentation_resources = ' + JSON.stringify(resources).replace(/</g, '\\u003c') + ';',
         'window.__standalone_modules = window.__standalone_modules || {};',
         'window.__presentation_script_promises = window.__presentation_script_promises || {};',
         'window.__getPresentationStandaloneModulePath = function(module_path) {',
@@ -275,7 +275,7 @@
 
     /**
      * Retires the current render and releases its renderer-specific resources.
-     * @returns {void}
+     * @returns {Promise<void>|undefined} Pending renderer cleanup, if any.
      */
     _releaseContent() {
       const request = this._render_request;
@@ -283,7 +283,7 @@
       this._render_promise = null;
       this._finished_loading = false;
       request?.abort();
-      this._disposeContent?.();
+      return this._disposeContent?.();
     }
 
     /**

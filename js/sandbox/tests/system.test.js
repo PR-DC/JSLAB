@@ -5,340 +5,396 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for system test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER {
-
-  /**
-   * Creates system mock.
-   * @returns {Object}
-   */
-  static createSystemMock() {
-    var calls = [];
-    var mock = {
-      inter: {
-        env: {
-          sendPty: function(action, data) {
-            calls.push({ action: action, data: data });
-            if(action === 'create') {
-              return 7;
-            }
-            return true;
-          },
-          execSync: function() {
-            return Buffer.from('ok');
-          },
-          exec: function() {
-            return { pid: 11 };
-          },
-          spawn: function() {
-            return { pid: 22 };
-          },
-          error: function() {}
-        },
-        format: {
-          isFunction: function(value) {
-            return typeof value === 'function';
-          }
-        }
-      }
-    };
-    return {
-      calls: calls,
-      mock: mock,
-      system: new PRDC_JSLAB_LIB_SYSTEM(mock)
-    };
-  }
-}
-
-
-const { PRDC_JSLAB_LIB_SYSTEM } = require('../system');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 var tests = new PRDC_JSLAB_TESTS();
 
 
-tests.add('system/exec/spawn delegate to environment API', function(assert) {
-  var setup = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  assert.equal(setup.system.system('echo ok'), 'ok');
-  assert.equal(setup.system.exec('dummy').pid, 11);
-  assert.equal(setup.system.spawn('dummy').pid, 22);
-}, { tags: ['unit', 'system'] });
+tests.add('system, exec and spawn capture real Windows command output', async function(assert) {
+  const shell = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+  assert.equal(system('echo GUI_SYSTEM_SYNC').trim(), 'GUI_SYSTEM_SYNC');
+  const executed = await new jsl._Promise((resolve, reject) => {
+    exec('echo GUI_SYSTEM_EXEC', (error, stdout) => error ? reject(error) : resolve(stdout));
+  });
+  assert.equal(executed.trim(), 'GUI_SYSTEM_EXEC');
+  const child = spawn(shell, ['/d', '/q', '/c', 'echo GUI_SYSTEM_SPAWN']);
+  try {
+    assert.ok(child.pid > 0);
+    let output = '';
+    child.stdout.on('data', chunk => { output += String(chunk); });
+    const code = await new jsl._Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    assert.equal(code, 0);
+    assert.equal(output.trim(), 'GUI_SYSTEM_SPAWN');
+  } finally {
+    if(child.exitCode === null) child.kill();
+  }
+}, { tags: ['command-window', 'runtime-system'], gui_requires: ['windows-processes'] });
 
-tests.add('system commands preserve a host failure result', function(assert) {
-  const { system, mock } = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  mock.inter.env.execSync = () => false;
-  assert.deepEqual([system.system('echo test'), system.getTaskList(), system.killProcess(123)], [false, false, false]);
-}, { tags: ['unit', 'system'] });
+tests.add('system reports the failure of a real nonzero Windows command', async function(assert) {
+  assert.throws(() => system('exit /b 19'), /@system:.*Command failed/s);
+  assert.equal(system('echo GUI_SYSTEM_RECOVERED').trim(), 'GUI_SYSTEM_RECOVERED');
+}, { tags: ['command-window', 'runtime-system'], gui_requires: ['windows-processes'] });
 
-tests.add('killProcess dispatches only valid positive process IDs', function(assert) {
-  const { system, mock } = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  const commands = [];
-  mock.inter.env.execSync = command => { commands.push(command); return Buffer.from('ok'); };
-  assert.deepEqual([0, -1, 0.5, Infinity, '123abc'].map(pid => system.killProcess(pid)), Array(5).fill(false));
-  assert.deepEqual(commands, []);
-  assert.equal(system.killProcess(123), 'ok');
-  assert.equal(system.killProcess('456'), 'ok');
-  assert.deepEqual(commands, ['taskkill /pid 123 /T /F', 'taskkill /pid 456 /T /F']);
-}, { tags: ['unit', 'system'] });
-
-tests.add('isProgramRunning matches only the requested image name and handles names with spaces', function(assert) {
-  const { system, mock } = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  let queries = 0;
-  mock.inter.env.execSync = command => {
-    queries++;
-    if(command === 'tasklist') {
-      return Buffer.from('FreeCAD.exe-helper.exe  101 Console  1\r\nFreeCAD.exe  202 Console  1');
+tests.add('killProcess terminates only PIDs of processes started for the test', async function(assert) {
+  const shell = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+  for(const input of [pid => pid, pid => String(pid)]) {
+    const child = spawn(shell, ['/d', '/q']);
+    try {
+      assert.ok(child.pid > 0);
+      const exited = new jsl._Promise(resolve => { child.once('exit', resolve); });
+      assert.equal(typeof killProcess(input(child.pid)), 'string');
+      await exited;
+      assert.ok(child.exitCode !== null || child.signalCode !== null);
+    } finally {
+      if(child.exitCode === null && child.signalCode === null) child.kill();
     }
-    assert.equal(command, 'tasklist /fo csv /nh');
-    return Buffer.from([
-      '"FreeCAD.exe-helper.exe","101","Console","1","20,000 K"',
-      '"FreeCAD.exe","202","Console","1","30,000 K"',
-      '"FREECAD.EXE","303","Console","1","30,000 K"',
-      '"Example Tool.exe","404","Console","1","30,000 K"'
-    ].join('\r\n'));
-  };
-  assert.deepEqual(system.isProgramRunning('freecad.exe'), [true, [202, 303]]);
-  assert.deepEqual(system.isProgramRunning('example tool'), [true, [404]]);
-  assert.deepEqual(system.isProgramRunning('tool.exe'), [false, []]);
-  assert.deepEqual(system.isProgramRunning(' '), [false, []]);
-  assert.equal(queries, 3);
-}, { tags: ['unit', 'system'] });
+  }
+}, { tags: ['command-window', 'runtime-system'], gui_requires: ['windows-processes'] });
 
-tests.add('spawnTerminal registers terminal and sends create action', function(assert) {
-  var setup = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  var terminal = setup.system.spawnTerminal(['cmd.exe', ['/c', 'echo hi']], function() {}, function() {});
-  assert.equal(terminal.id, 7);
-  assert.ok(setup.system.open_terminals.hasOwnProperty(7));
-  assert.equal(setup.calls[0].action, 'create');
-}, { tags: ['unit', 'system'] });
+tests.add('killProcess rejects invalid process IDs before host execution', function(assert) {
+  const invalid = [0, -1, 0.5, Infinity, '123abc'];
+  assert.deepEqual(invalid.map(pid => killProcess(pid)), Array(invalid.length).fill(false));
+}, { tags: ['command-window', 'runtime-system'] });
 
-tests.add('terminal.write sends base64 payload through pty bridge', function(assert) {
-  var setup = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  var terminal = setup.system.spawnTerminal(['cmd.exe'], function() {}, function() {});
-  terminal.write('abc');
-  var write_call = setup.calls.find(function(call) {
-    return call.action === 'write';
-  });
-  assert.ok(!!write_call);
-  assert.equal(write_call.data.id, 7);
-  assert.equal(Buffer.from(write_call.data.buffer, 'base64').toString('utf8'), 'abc');
-}, { tags: ['unit', 'system'] });
+tests.add('isProgramRunning matches a real image name with spaces and rejects partial matches', async function(assert, directory) {
+  const shell = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+  const source = jsl.inter.env.pathIsAbsolute(shell) ? shell : pathJoin(process.env.SystemRoot, 'System32', 'cmd.exe');
+  const name = 'JSLAB GUI Process Probe';
+  const image = pathJoin(directory, name + '.exe');
+  assert.ok(copyFile(source, image) !== false);
+  const child = spawn(image, ['/d', '/q']);
+  try {
+    assert.ok(child.pid > 0);
+    await assert.waitFor(() => isProgramRunning(name)[1].includes(child.pid), 'tasklist returns the named test process');
+    assert.ok(isProgramRunning((name + '.exe').toUpperCase())[1].includes(child.pid));
+    assert.deepEqual(isProgramRunning('GUI Process Probe'), [false, []]);
+    assert.deepEqual(isProgramRunning(' '), [false, []]);
+  } finally {
+    if(child.exitCode === null && child.signalCode === null) {
+      const exited = new jsl._Promise(resolve => { child.once('exit', resolve); });
+      child.kill();
+      await exited;
+    }
+  }
+  assert.ok(!isProgramRunning(name)[1].includes(child.pid));
+}, { tags: ['command-window', 'runtime-system'], gui_requires: ['windows-processes'], workspace_directory: {} });
 
-tests.add('pty data events are forwarded and decoded', function(assert) {
-  var setup = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  var received = '';
-  setup.system.spawnTerminal(['cmd.exe'], function(chunk) {
-    received += chunk;
-  }, function() {});
+tests.add('spawnTerminal creates a registered native PTY with a live process', async function(assert) {
+  const { env, system } = jsl.inter;
+  const terminal = spawnTerminal([process.env.ComSpec || 'cmd.exe', ['/d', '/q']]);
+  try {
+    assert.ok(terminal.id > 0);
+    assert.equal(system.open_terminals[terminal.id]?.id, terminal.id);
+    await assert.waitFor(() => env.sendPty('listSessions').find(entry => entry.id === terminal.id)?.pid > 0,
+      'native PTY publishes its Windows shell PID');
+  } finally {
+    terminal?.kill?.();
+  }
+}, { tags: ['command-window', 'runtime-system'], gui_requires: ['windows-pty'] });
 
-  setup.system._onPtyData({
-    type: 'data',
-    id: 7,
-    buffer: Buffer.from('hello', 'utf8').toString('base64')
-  });
+tests.add('terminal.write round-trips non-ASCII text through the native PTY', async function(assert) {
+  let output = '';
+  const terminal = spawnTerminal([process.env.ComSpec || 'cmd.exe', ['/d', '/q']],
+    chunk => { output += chunk; });
+  try {
+    assert.ok(terminal);
+    assert.equal(terminal.write('chcp 65001 > nul & echo GUI_PTY_CAF\u00c9_%RANDOM%\r'), true);
+    await assert.waitFor(() => /GUI_PTY_CAF\u00c9_\d+/.test(output), 'UTF-8 terminal text with expanded shell value');
+  } finally {
+    terminal?.kill?.();
+  }
+}, { tags: ['command-window', 'runtime-system'], gui_requires: ['windows-pty'] });
 
-  assert.equal(received, 'hello');
-}, { tags: ['unit', 'system'] });
+tests.add('native PTY output arrives as decoded strings', async function(assert) {
+  const chunks = [];
+  const terminal = spawnTerminal([process.env.ComSpec || 'cmd.exe', ['/d', '/q']],
+    chunk => { chunks.push(chunk); });
+  try {
+    assert.ok(terminal);
+    terminal.write('echo GUI_PTY_DECODE_%RANDOM%\r');
+    await assert.waitFor(() => /GUI_PTY_DECODE_\d+/.test(chunks.join('')), 'decoded terminal output arrives');
+    assert.ok(chunks.every(chunk => typeof chunk === 'string'));
+  } finally {
+    terminal?.kill?.();
+  }
+}, { tags: ['command-window', 'runtime-system'], gui_requires: ['windows-pty'] });
 
-tests.add('PTY callback activity samples the workspace while the terminal owns it', async function(assert) {
-  const { system, mock } = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  const views = [];
-  let value, finish;
-  mock.ready = true;
-  mock._scheduleActivityWorkspaceRefresh = () => views.push(value);
-  const terminal = system.spawnTerminal(['cmd.exe'], async chunk => {
-    value = chunk;
-    await new Promise(resolve => { finish = resolve; });
-    value = 'finished';
+tests.add('native PTY callbacks publish workspace changes before and after awaiting', async function(assert) {
+  const { main } = gui_test_app;
+  const type = '#workspace [variable="gui_pty_workspace_value"] .col-2';
+  try {
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main, [
+      'globalThis.gui_pty_workspace_output = "";',
+      'globalThis.gui_pty_workspace_terminal = spawnTerminal([process.env.ComSpec || "cmd.exe", ["/d", "/q"]], async chunk => {',
+      '  gui_pty_workspace_output += chunk;',
+      '  if(!/GUI_PTY_SAMPLE_\\d+/.test(gui_pty_workspace_output) || globalThis.gui_pty_workspace_release) return;',
+      '  globalThis.gui_pty_workspace_value = 1;',
+      '  await new jsl._Promise(resolve => { globalThis.gui_pty_workspace_release = resolve; });',
+      '  if(globalThis.gui_pty_workspace_terminal) gui_pty_workspace_value = "finished";',
+      '});',
+      'gui_pty_workspace_terminal.write("echo GUI_PTY_SAMPLE_%RANDOM%\\r");'
+    ].join('\n'), 'gui-pty-workspace-scheduled');
+    await main.waitFor(selector => document.querySelector(selector)?.textContent === 'number',
+      'the live PTY callback publishes its first workspace value', 10000, type);
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main,
+      'jsl._setTimeout(gui_pty_workspace_release, 150);', 'gui-pty-workspace-release-scheduled');
+    await main.waitFor(selector => document.querySelector(selector)?.textContent === 'string',
+      'the settled PTY callback publishes its final workspace value', 10000, type);
+  } finally {
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main, [
+      'globalThis.gui_pty_workspace_terminal?.kill?.(); delete globalThis.gui_pty_workspace_terminal;',
+      'globalThis.gui_pty_workspace_release?.(); delete globalThis.gui_pty_workspace_release;',
+      'delete globalThis.gui_pty_workspace_output; delete globalThis.gui_pty_workspace_value;'
+    ].join('\n'), 'gui-pty-workspace-removed');
+  }
+}, { tags: ['gui', 'runtime-system'], gui_requires: ['windows-pty'], timeout_ms: 35000 });
+
+tests.add('live PTY data and exit callbacks report errors and retired data cannot report', async function(assert) {
+  let output = '';
+  let fail_live;
+  let fail_retired;
+  let exited = false;
+  const terminal = spawnTerminal([process.env.ComSpec || 'cmd.exe', ['/d', '/q']], chunk => {
+    output += chunk;
+    if(!fail_live && /GUI_PTY_LIVE_\d+/.test(output)) {
+      return new jsl._Promise((_resolve, reject) => { fail_live = reject; });
+    }
+    if(!fail_retired && /GUI_PTY_RETIRED_\d+/.test(output)) {
+      return new jsl._Promise((_resolve, reject) => { fail_retired = reject; });
+    }
+  }, async () => {
+    exited = true;
+    throw Error('GUI PTY exit notification failed');
   });
   try {
-    system._onPtyData({ type: 'data', id: terminal.id, buffer: Buffer.from('first').toString('base64') });
-    assert.deepEqual(views, ['first']);
-    finish();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(views, ['first', 'finished']);
-    system._onPtyData({ type: 'data', id: terminal.id, buffer: Buffer.from('last').toString('base64') });
-    terminal.kill();
-    finish();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(views, ['first', 'finished', 'last']);
+    terminal.write('echo GUI_PTY_LIVE_%RANDOM%\r');
+    await assert.waitFor(() => fail_live, 'PTY live callback is pending');
+    fail_live(Error('GUI PTY live data failed'));
+    await assert.waitFor(() => jsl.last_error_details?.message === 'GUI PTY live data failed', 'live PTY failure reported');
+    terminal.write('echo GUI_PTY_RETIRED_%RANDOM%\r');
+    await assert.waitFor(() => fail_retired, 'PTY final callback is pending');
+    terminal.write('exit\r');
+    await assert.waitFor(() => exited && jsl.last_error_details?.message === 'GUI PTY exit notification failed', 'exit failure reported');
+    fail_retired(Error('GUI PTY retired data failed'));
+    await new jsl._Promise(resolve => jsl._setTimeout(resolve, 30));
   } finally {
-    finish?.();
-    terminal.kill();
+    terminal?.kill?.();
   }
-}, { tags: ['unit', 'system'] });
+}, { tags: ['command-window', 'runtime-system'], gui_requires: ['windows-pty'], expected_command_errors: [/^Error: GUI PTY live data failed(?:\n|$)/, /^Error: GUI PTY exit notification failed(?:\n|$)/] });
 
-tests.add('PTY reports asynchronous callbacks only while the workspace owns the notification', async function(assert) {
-  const { system, mock } = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  const reports = [], failures = [];
-  mock.inter.eval = { reportAsyncError: error => reports.push(error.message) };
-  mock.inter.execution = { generation: 0 };
-  const callback = () => ({ then: (_resolve, reject) => { failures.push(reject); } });
-  const terminal = system.spawnTerminal(['cmd.exe'], callback, callback);
-  system._onPtyData({ type: 'data', id: terminal.id, buffer: 'dGVzdA==' });
-  system._onPtyData({ type: 'data', id: terminal.id, buffer: 'dGVzdA==' });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(failures.length, 2);
-  failures[0](Error('Live data failed'));
-  await new Promise(resolve => setImmediate(resolve));
-  system._onPtyData({ type: 'exit', id: terminal.id });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(failures.length, 3);
-  failures[1](Error('Closed data failed'));
-  failures[2](Error('Exit notification failed'));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(reports, ['Live data failed', 'Exit notification failed']);
-}, { tags: ['unit', 'system'] });
-
-tests.add('a PTY output subscription observes a shared pending promise only once', async function(assert) {
-  const { system, mock } = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  const runtime = typeof jsl === 'undefined' ? undefined : jsl;
-  mock._Promise = runtime?._Promise || Promise;
-  mock.override = runtime?.override;
-  const reports = [];
-  mock.inter.eval = { reportAsyncError: error => reports.push(error.message) };
-
-  for(const PromiseClass of new Set([mock._Promise, runtime?.context.Promise || Promise])) {
-    let reject, received = 0;
-    const before = Object.keys(runtime?.started_promises || {}).length;
+tests.add('a live PTY output subscription observes the same pending promise only once', async function(assert) {
+  for(const [PromiseClass, description] of [[jsl._Promise, 'native'], [Promise, 'workspace']]) {
+    let reject;
     const pending = new PromiseClass((_resolve, fail) => { reject = fail; });
-    const terminal = system.spawnTerminal(['cmd.exe'], () => { received++; return pending; });
-    try {
-      for(let i = 0; i < 100; i++) system._onPtyData({ type: 'data', id: terminal.id, buffer: 'dGVzdA==' });
-      await new mock._Promise(resolve => setImmediate(resolve));
-      if(runtime) assert.ok(Object.keys(runtime.started_promises).length <= before + 2);
-      reject(Error('shared PTY failure'));
-      await new mock._Promise(resolve => setImmediate(resolve));
-      assert.equal(received, 100);
-      assert.deepEqual(reports.splice(0), ['shared PTY failure']);
-    } finally {
-      terminal.kill();
-    }
-  }
-}, { tags: ['unit', 'system'] });
-
-tests.add('pty exit event removes terminal and calls onExit', function(assert) {
-  var setup = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  var exited = 0;
-  setup.system.spawnTerminal(['cmd.exe'], function() {}, function() {
-    exited += 1;
-  });
-
-  setup.system._onPtyData({
-    type: 'exit',
-    id: 7
-  });
-
-  assert.equal(exited, 1);
-  assert.equal(setup.system.open_terminals.hasOwnProperty(7), false);
-}, { tags: ['unit', 'system'] });
-
-tests.add('throwing PTY callbacks report errors without interrupting output or exit dispatch', async function(assert) {
-  const { system, mock } = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  const chunks = [], reports = [];
-  mock.inter.eval = { reportAsyncError: error => reports.push(error.message) };
-  const terminal = system.spawnTerminal(['cmd.exe'], chunk => {
-    chunks.push(chunk);
-    if(chunk === 'first') throw Error('Data callback failed');
-  }, () => { throw Error('Exit callback failed'); });
-  for(const chunk of ['first', 'second']) {
-    system._onPtyData({ type: 'data', id: terminal.id, buffer: Buffer.from(chunk).toString('base64') });
-  }
-  system._onPtyData({ type: 'exit', id: terminal.id });
-  system._onPtyData({ type: 'exit', id: terminal.id });
-  await Promise.resolve();
-  assert.deepEqual(chunks, ['first', 'second']);
-  assert.deepEqual(reports, ['Data callback failed', 'Exit callback failed']);
-  assert.deepEqual(system.open_terminals, {});
-}, { tags: ['unit', 'system'] });
-
-tests.add('explicitly stopped terminals retire workspace callbacks and cannot be written again', function(assert) {
-  const { system, calls } = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  const received = [];
-  const terminal = system.spawnTerminal(['cmd.exe'], chunk => received.push(chunk), () => received.push('exit'));
-  assert.equal(terminal.kill(), true);
-  assert.deepEqual(system.open_terminals, {});
-  system._onPtyData({ type: 'data', id: terminal.id, buffer: 'bGF0ZQ==' });
-  system._onPtyData({ type: 'exit', id: terminal.id });
-  assert.equal(terminal.write('late'), false);
-  assert.equal(terminal.kill(), false);
-  assert.deepEqual(received, []);
-  assert.deepEqual(calls.map(call => call.action), ['create', 'kill']);
-});
-
-tests.add('a PTY created after workspace clear is killed before it is exposed', function(assert) {
-  const { system, mock, calls } = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  const send = mock.inter.env.sendPty;
-  mock.inter.env.sendPty = (action, data) => {
-    if(action === 'create') system._clear();
-    return send(action, data);
-  };
-  assert.equal(system.spawnTerminal(['cmd.exe']), false);
-  assert.deepEqual(calls.map(call => call.action), ['create', 'kill']);
-  assert.deepEqual(system.open_terminals, {});
-}, { tags: ['unit', 'system'] });
-
-tests.add('unavailable native PTYs leave no terminal registered in the workspace', function(assert) {
-  const { system, mock } = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  mock.inter.env.sendPty = () => false;
-  assert.equal(system.spawnTerminal(['cmd.exe']), false);
-  assert.deepEqual(system.open_terminals, {});
-});
-
-tests.add('clear kills only tracked terminals and ignores their queued events', function(assert) {
-  var setup = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  var exits = 0;
-  setup.system.spawnTerminal(['cmd.exe'], function() {}, function() { exits++; });
-  setup.system._clear();
-  setup.system._clear();
-  setup.system._onPtyData({ type: 'exit', id: 7 });
-  assert.deepEqual(setup.system.open_terminals, {});
-  assert.equal(exits, 0);
-  assert.deepEqual(setup.calls.slice(1), [{ action: 'kill', data: { id: 7 } }]);
-}, { tags: ['unit', 'system'] });
-
-tests.add('clear attempts every tracked terminal when one terminal fails to close', function(assert) {
-  const { system } = PRDC_JSLAB_SANDBOX_TESTS_SYSTEM_TEST_HELPER.createSystemMock();
-  const closed = [];
-  system.open_terminals = {
-    7: { kill() { throw Error('PTY transport closed'); } },
-    8: { kill() { closed.push(8); } }
-  };
-  assert.throws(() => system._clear(), /PTY transport closed/);
-  assert.deepEqual(closed, [8]);
-  assert.deepEqual(system.open_terminals, {});
-}, { tags: ['unit', 'system'] });
-
-if(globalThis.jsl && typeof process === 'object' && process.versions?.electron && process.platform === 'win32') {
-  tests.add('A native PTY delivers final output before exit and releases its session', async function(assert) {
-    const { jsl } = globalThis;
-    const marker = 'JSLAB_NATIVE_PTY_FINAL_OUTPUT';
+    const before = jsl.promises_number;
     let output = '';
-    let notify_exit;
-    const exited = new Promise(resolve => { notify_exit = resolve; });
-    const terminal = jsl.context.spawnTerminal(
-      ['cmd.exe', ['/d', '/q', '/c', 'echo ' + marker]],
-      chunk => { output += chunk; },
-      () => notify_exit(output));
-    assert.ok(terminal);
-
-    let timeout;
+    let received = 0;
+    const terminal = spawnTerminal([process.env.ComSpec || 'cmd.exe', ['/d', '/q']], chunk => {
+      output += chunk;
+      received++;
+      return pending;
+    });
     try {
-      const final_output = await Promise.race([
-        exited,
-        new Promise((resolve, reject) => {
-          timeout = setTimeout(() => reject(Error('Native PTY did not send an exit event')), 5000);
-        })
-      ]);
-      assert.ok(final_output.includes(marker));
-      assert.equal(terminal.write('late'), false);
-      assert.equal(jsl.inter.env.sendPty('listSessions').some(session => session.id === terminal.id), false);
+      for(let index = 0; index < 6; index++) {
+        const marker = 'GUI_PTY_SHARED_' + index + '_';
+        const match = new RegExp(marker + '\\d+');
+        terminal.write('echo ' + marker + '%RANDOM%\r');
+        await assert.waitFor(() => match.test(output), 'shell wrote sample ' + index);
+      }
+      assert.ok(received >= 6);
+      assert.ok(jsl.promises_number <= before + 1);
+      reject(Error('GUI shared ' + description + ' PTY failure'));
+      await assert.waitFor(() => jsl.last_error_details?.message === 'GUI shared ' + description + ' PTY failure',
+        'shared ' + description + ' failure reported');
     } finally {
-      clearTimeout(timeout);
-      terminal.kill();
+      terminal?.kill?.();
     }
-  }, { tags: ['integration', 'system'], timeout_ms: 10000 });
-}
+  }
+}, { tags: ['command-window', 'runtime-system'], gui_requires: ['windows-pty'], timeout_ms: 20000, expected_command_errors: [/^Error: GUI shared native PTY failure(?:\n|$)/, /^Error: GUI shared workspace PTY failure(?:\n|$)/] });
+
+tests.add('a real PTY exit removes the session and calls onExit once', async function(assert) {
+  const { env, system } = jsl.inter;
+  let exits = 0;
+  const terminal = spawnTerminal([process.env.ComSpec || 'cmd.exe', ['/d', '/q']], undefined, () => { exits++; });
+  try {
+    assert.ok(terminal);
+    terminal.write('exit\r');
+    await assert.waitFor(() => exits === 1, 'real shell exited');
+    assert.equal(Object.hasOwn(system.open_terminals, terminal.id), false);
+    assert.equal(env.sendPty('listSessions').some(entry => entry.id === terminal.id), false);
+    assert.equal(terminal.kill(), false);
+    assert.equal(exits, 1);
+  } finally {
+    terminal?.kill?.();
+  }
+}, { tags: ['command-window', 'runtime-system'], gui_requires: ['windows-pty'] });
+
+tests.add('throwing native PTY callbacks report once and later output still arrives', async function(assert) {
+  let output = '';
+  let failed = false;
+  let exited = false;
+  const terminal = spawnTerminal([process.env.ComSpec || 'cmd.exe', ['/d', '/q']], chunk => {
+    output += chunk;
+    if(!failed && /GUI_PTY_FIRST_\d+/.test(output)) {
+      failed = true;
+      throw Error('GUI PTY data callback failed');
+    }
+  }, () => { exited = true; throw Error('GUI PTY exit callback failed'); });
+  try {
+    terminal.write('echo GUI_PTY_FIRST_%RANDOM%\r');
+    await assert.waitFor(() => failed, 'first marker arrived');
+    terminal.write('echo GUI_PTY_SECOND_%RANDOM%\r');
+    await assert.waitFor(() => /GUI_PTY_SECOND_\d+/.test(output), 'second marker arrived after the callback threw');
+    terminal.write('exit\r');
+    await assert.waitFor(() => exited, 'real exit callback ran');
+  } finally {
+    terminal?.kill?.();
+  }
+}, { tags: ['command-window', 'runtime-system'], gui_requires: ['windows-pty'], expected_command_errors: [/^Error: GUI PTY data callback failed(?:\n|$)/, /^Error: GUI PTY exit callback failed(?:\n|$)/] });
+
+tests.add('explicitly stopping a real PTY drops queued data and rejects later writes', async function(assert) {
+  const { env, system } = jsl.inter;
+  let callbacks = 0;
+  const terminal = spawnTerminal([process.env.ComSpec || 'cmd.exe', ['/d', '/q']],
+    () => { callbacks++; }, () => { callbacks++; });
+  try {
+    assert.ok(terminal);
+    terminal.write('echo GUI_PTY_QUEUED_%RANDOM%\r');
+    const before = callbacks;
+    assert.equal(terminal.kill(), true);
+    assert.equal(terminal.write('echo LATE\r'), false);
+    assert.equal(terminal.kill(), false);
+    assert.equal(Object.hasOwn(system.open_terminals, terminal.id), false);
+    assert.equal(env.sendPty('listSessions').some(entry => entry.id === terminal.id), false);
+    await new jsl._Promise(resolve => jsl._setTimeout(resolve, 40));
+    assert.equal(callbacks, before);
+  } finally {
+    terminal?.kill?.();
+  }
+}, { tags: ['command-window', 'runtime-system'], gui_requires: ['windows-pty'] });
+
+tests.add('a real PTY started after workspace clear is stopped before it is exposed', function(assert) {
+  const { env, execution, system } = jsl.inter;
+  const previous = env.sendPty('listSessions').map(entry => entry.id);
+  const generation = execution.generation;
+  let reads = 0;
+  const environment = {
+    ...process.env,
+    get JSLAB_GUI_PTY_EPOCH() {
+      reads++;
+      execution.clearWorkspaceResources();
+      return 'retired';
+    }
+  };
+  const terminal = spawnTerminal([process.env.ComSpec || 'cmd.exe', ['/d', '/q'], { env: environment }]);
+  try {
+    assert.equal(reads, 1);
+    assert.ok(execution.generation > generation);
+    assert.equal(terminal, false);
+    assert.deepEqual(Object.keys(system.open_terminals), []);
+    assert.deepEqual(env.sendPty('listSessions').map(entry => entry.id), previous);
+  } finally {
+    terminal?.kill?.();
+  }
+}, { tags: ['command-window', 'runtime-system-boundary'], gui_requires: ['windows-pty'] });
+
+tests.add('Web system commands report the native process restriction', async function(assert) {
+  const { main } = gui_test_app;
+  await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({ name: 'browser restriction for Windows process operations', fun: function(assert) {
+    const unavailable = /Child process execution is not available in web mode/;
+    assert.throws(() => system('echo workspace'), unavailable);
+    assert.throws(() => exec('echo workspace'), unavailable);
+    assert.throws(() => spawn('cmd.exe'), unavailable);
+    assert.throws(() => getTaskList(), unavailable);
+  } }, assert);
+  await main.waitFor(() => [...document.querySelectorAll('#command-window-messages .warn')].some(entry =>
+    entry.textContent.includes('Child process execution is not available in web mode')), 'native process restriction shown');
+}, { tags: ['gui', 'runtime-system-boundary'], gui_requires: ['browser-runtime'] });
+
+tests.add('the Web Command Window reports unavailable PTYs without registering a terminal', async function(assert) {
+  const { system } = jsl.inter;
+  const before = Object.keys(system.open_terminals);
+  assert.throws(() => spawnTerminal(['cmd.exe']), /PTY support is not available in web mode/);
+  assert.deepEqual(Object.keys(system.open_terminals), before);
+}, { tags: ['command-window', 'runtime-system'], gui_requires: ['browser-runtime'] });
+
+tests.add('workspace clear closes its live PTYs but preserves the application Terminal session', async function(assert) {
+  const { terminal } = gui_desktop;
+  const getApplicationSession = () => ipcRenderer.sendSync('sync-message', 'pty', { action: 'listSessions' })
+    .find(entry => entry.id === win_terminal.pty_id && entry.pid > 0);
+  const before = await terminal.waitFor(getApplicationSession, 'application Terminal session is registered');
+  await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({ name: 'clear workspace PTYs', fun: async function(assert) {
+    const { env, execution, system } = jsl.inter;
+    const previous = env.sendPty('listSessions').map(entry => entry.id);
+    let events = 0;
+    const receive = () => { events++; };
+    const first = spawnTerminal([process.env.ComSpec || 'cmd.exe', ['/d', '/q']], receive, receive);
+    const second = spawnTerminal([process.env.ComSpec || 'cmd.exe', ['/d', '/q']], receive, receive);
+    try {
+      assert.ok(first && second);
+      first.write('echo GUI_PTY_CLEAR_%RANDOM%\r');
+      const before = events;
+      execution.clearWorkspaceResources();
+      assert.deepEqual(Object.keys(system.open_terminals), []);
+      assert.deepEqual(env.sendPty('listSessions').map(entry => entry.id), previous);
+      assert.equal(first.write('echo late\r'), false);
+      assert.equal(second.write('echo late\r'), false);
+      await new jsl._Promise(resolve => jsl._setTimeout(resolve, 40));
+      assert.equal(events, before);
+    } finally {
+      first?.kill?.();
+      second?.kill?.();
+    }
+  } }, assert);
+  const after = await terminal.evaluate(getApplicationSession);
+  assert.deepEqual(after, before);
+}, { tags: ['gui', 'runtime-system'], gui_requires: ['windows-pty'] });
+
+tests.add('workspace terminal cleanup continues when one native IPC request fails', function(assert) {
+  const { env, system } = jsl.inter;
+  const first = spawnTerminal([process.env.ComSpec || 'cmd.exe', ['/d', '/q']]);
+  const second = spawnTerminal([process.env.ComSpec || 'cmd.exe', ['/d', '/q']]);
+  const first_id = first?.id;
+  const second_id = second?.id;
+  const exists = id => env.sendPty('listSessions').some(entry => entry.id === id);
+  try {
+    assert.ok(first_id && second_id);
+    assert.ok(exists(first_id) && exists(second_id));
+    first.id = new Proxy({}, {});
+    assert.throws(() => system._clear(), /clone|serializ/i);
+    assert.deepEqual(Object.keys(system.open_terminals), []);
+    assert.equal(second.write('late'), false);
+    assert.equal(first.write('late'), false);
+    assert.equal(exists(second_id), false);
+    assert.equal(exists(first_id), true);
+  } finally {
+    for(const id of [first_id, second_id]) {
+      if(id && exists(id)) env.sendPty('kill', { id });
+    }
+  }
+}, { tags: ['command-window', 'runtime-system-boundary'], gui_requires: ['windows-pty'] });
+
+tests.add('a native PTY delivers final output before exit and releases its session', async function(assert) {
+  let output = '';
+  let final;
+  const rows = 32;
+  const command = '(for /l %i in (1,1,' + rows + ') do @echo JSLAB_PTY_ROW_%i)&echo JSLAB_NATIVE_PTY_FINAL_OUTPUT';
+  const terminal = spawnTerminal([process.env.ComSpec || 'cmd.exe', ['/d', '/q', '/c', command]],
+    chunk => { output += chunk; }, () => { final = output; });
+  try {
+    assert.ok(terminal);
+    await assert.waitFor(() => final !== undefined, 'the PTY delivers its real exit notification');
+    assert.ok(final.includes('JSLAB_NATIVE_PTY_FINAL_OUTPUT'));
+    assert.deepEqual([...final.matchAll(/JSLAB_PTY_ROW_(\d+)/g)].map(match => Number(match[1])),
+      Array.from({ length: rows }, (_, index) => index + 1));
+    assert.equal(terminal.write('late'), false);
+    assert.equal(jsl.inter.env.sendPty('listSessions').some(entry => entry.id === terminal.id), false);
+  } finally {
+    terminal?.kill?.();
+  }
+}, { tags: ['command-window', 'runtime-system'], gui_requires: ['windows-pty'], timeout_ms: 15000 });
 
 exports.MODULE_TESTS = tests;

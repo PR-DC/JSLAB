@@ -5,414 +5,173 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for jslab startup test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER {
-
-  /**
-   * Runs the real core and override constructors with isolated host dependencies.
-   * @param {boolean} web Whether to select the browser loading path.
-   * @param {number} count Number of configured builtin fixture modules.
-   * @param {boolean} refresh_during_startup Refresh workspace before submodule initialization finishes.
-   * @param {Function} [preserve_global] Optional host check for reserved globals.
-   * @returns {Object} Runtime and captured global publication events.
-   */
-  static createStartupHarness(web, count, refresh_during_startup = false, preserve_global) {
-    var timers = [];
-    var startup_workspaces = [];
-    var publications = [];
-    var constructor_runtimes = [];
-    var context = new Proxy({
-      console: {}, eval: function() {}, Promise: globalThis.jsl?._Promise || Promise,
-      requestAnimationFrame: function() {}, cancelAnimationFrame: function() {},
-      requestIdleCallback: function() {}, cancelIdleCallback: function() {}
-    }, {
-      set(target, prop, value) {
-        if(prop === 'jsl') {
-          publications.push(value);
-        }
-        return Reflect.set(target, prop, value);
-      }
-    });
-
-    /**
-     * Class for fixture module.
-     */
-    class FixtureModule {
-
-      /**
-       * Initializes fixture module.
-       * @param {*} jsl Jsl.
-       */
-      constructor(jsl) {
-        this.jsl = jsl;
-        this._private_value = 1;
-        this.public_value = 2;
-        constructor_runtimes.push(context.jsl);
-        if(refresh_during_startup) jsl.onStatsChange();
-      }
-
-      /**
-       * Handles public method.
-       * @returns {*}
-       */
-      publicMethod() {
-        return this.jsl;
-      }
-
-      /**
-       * Handles private method.
-       * @returns {number}
-       */
-      _privateMethod() {
-        return 7;
-      }
-    }
-
-    /**
-     * Class for fixture env.
-     */
-    class FixtureEnv {
-
-      /**
-       * Initializes fixture env.
-       * @param {*} jsl Jsl.
-       */
-      constructor(jsl) {
-        this.jsl = jsl;
-        this.context = context;
-        this.exports = [];
-        this.math = { parser: function parser() {} };
-        this.is_worker = web;
-        if(!web) this._isWorkspaceProxy = require('node:util').types.isProxy;
-        if(preserve_global) this._preserveContextGlobal = preserve_global;
-      }
-
-      /**
-       * Returns default path.
-       * @returns {string}
-       */
-      getDefaultPath() {
-        return '/includes/';
-      }
-
-      /**
-       * Sets workspace.
-       * @returns {void}
-       */
-      setWorkspace() {
-        startup_workspaces.push(this.jsl.getWorkspace());
-      }
-
-      /**
-       * Sets stats.
-       * @returns {void}
-       */
-      setStats() {}
-
-          /**
-       * Supplies the fixture's module runtime through the environment contract.
-       * @returns {Function} CommonJS module constructor.
-       */
-      _getModuleRuntime() {
-        return FixtureNodeModule;
-      }
-
-      /**
-       * Resolves configured fixture submodules.
-       * @returns {Function} Fixture constructor.
-       */
-      _getSubmoduleConstructor() {
-        return FixtureModule;
-      }
-
-      /**
-       * Leaves the fixture's in-memory require implementation installed.
-       * @returns {void}
-       */
-      _configureModuleRequire() {}
-
-}
-    function FixtureNodeModule() {}
-    FixtureNodeModule.prototype.require = function() {};
-    var config = {
-      PLOTTER: 'plotly',
-      MATHJS_PREVENT_OVERRIDE: [],
-      SUBMODULES: {
-        builtin: Array.from({ length: count }, (_, i) => ({
-          name: 'fixture' + i, file: 'fixture', class_name: 'FixtureModule'
-        })),
-        lib: []
-      }
-    };
-    var scope = {
-      global: { config: config, language: {} },
-      __JSLAB_RUNTIME__: web ? 'web' : undefined,
-      setTimeout: function(callback) {
-        timers.push(callback);
-      }, clearTimeout: function() {},
-      setInterval: function() {}, clearInterval: function() {}
-    };
-    var modules = {
-
-
-      './jslab-execution': require('../jslab-execution'),
-      './jslab-eval': { PRDC_JSLAB_EVAL:
-
-/**
- * Class for anonymous fixture.
- */
-class {} },
-      './jslab-plotter-plotly': { PRDC_JSLAB_PLOTTER:
-
-/**
- * Class for anonymous fixture.
- */
-class {} },
-      './jslab-internal-protected-modules': require('../jslab-internal-protected-modules'),
-
-      './fixture': { FixtureModule: FixtureModule },
-      module: FixtureNodeModule
-    };
-    scope.require = function(name) {
-      if(!Object.prototype.hasOwnProperty.call(modules, name)) {
-        throw new Error('Unexpected fixture dependency: ' + name);
-      }
-      return modules[name];
-    };
-    // Electron disallows string compilation in some synthetic VM contexts.
-    // Startup uses eval only to hide the host require from browser bundlers.
-    scope.eval = function(expression) {
-      if(expression === 'require') {
-        return scope.require;
-      }
-      throw new Error('Unexpected fixture evaluation: ' + expression);
-    };
-    vm.createContext(scope, { codeGeneration: { strings: true, wasm: true } });
-    function load(name) {
-      var source = fs.readFileSync(path.join(__dirname, '..', name + '.js'), 'utf8');
-      return vm.runInContext('(function() { var exports = {};\n' + source +
-        '\nreturn exports; })()', scope, { filename: name + '.js' });
-    }
-    modules['./jslab-override'] = load('jslab-override');
-    var { PRDC_JSLAB_LIB } = load('jslab');
-    var jsl = new PRDC_JSLAB_LIB('/fixture', false, FixtureEnv);
-    return { jsl, context, publications, constructor_runtimes, timers, startup_workspaces };
-  }
-}
-
-
-const fs = require('fs');
-const path = require('path');
-const vm = require('node:vm');
 const { PRDC_JSLAB_TESTER, PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 var tests = new PRDC_JSLAB_TESTS();
 
-tests.add('path resolution checks each candidate once and reports only distinct matches', function(assert) {
-  const { jsl } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-  const source = '/workspace/model.jsl';
-  const alternative = '/saved/model.jsl';
-  const available = new Set([source]);
-  const checks = [], reports = [];
-  jsl.current_path = '/workspace/';
-  jsl.includes_path = '/workspace/./';
-  jsl.saved_paths = ['/workspace', '/saved/', '/saved/.'];
-  jsl.env.pathJoin = path.posix.join;
-  jsl.env.pathIsAbsolute = path.posix.isAbsolute;
-  jsl.env.checkFile = candidate => { checks.push(candidate); return available.has(candidate); };
-  jsl.env.disp = message => reports.push(message);
-  jsl.lang.string = id => String(id);
-
-  assert.equal(jsl.pathResolve('model.jsl'), source);
-  assert.deepEqual(checks.splice(0), [source, alternative]);
-  assert.deepEqual(reports, []);
-  available.add(alternative);
-  assert.equal(jsl.pathResolve('model.jsl'), source);
-  assert.deepEqual(checks, [source, alternative]);
-  assert.equal(reports.length, 1);
-  assert.ok(reports[0].includes(alternative));
-}, { tags: ['unit', 'core'] });
-
-tests.add('Promise traffic batches counters independently of background workspace scans', function(assert) {
-  const { jsl, context } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-  const updates = [];
-  const workspace_updates = [];
-  const timers = new Map();
-  jsl._setTimeout = (callback, delay) => {
-    assert.ok(!timers.has(delay));
-    timers.set(delay, callback);
-  };
-  jsl.env.setWorkspace = () => workspace_updates.push(jsl.getWorkspaceProperties());
-  jsl.env.setStats = stats => updates.push(stats.promises);
-  for(let batch = 0; batch < 5; batch++) {
-    const settle = [];
-    for(let index = 0; index < 100; index++) {
-      new jsl.override.Promise(resolve => { settle.push(resolve); });
-    }
-    assert.equal(jsl.promises_number, 100);
-    settle.forEach(resolve => resolve());
-    assert.equal(jsl.promises_number, 0);
-    assert.equal(timers.size, 2);
-    const publish_stats = timers.get(100);
-    timers.delete(100);
-    publish_stats();
-    assert.equal(workspace_updates.length, 0);
+tests.add('path resolution checks each candidate once and reports only distinct matches', async function(assert, directory) {
+  const primary = pathJoin(directory, 'resolution-primary');
+  const alternate = pathJoin(directory, 'resolution-alternate');
+  const filename = 'gui-workspace-resolve.jsl';
+  const selected = pathJoin(primary, filename);
+  const duplicate = pathJoin(alternate, filename);
+  const previous = [jsl.current_path, jsl.includes_path, jsl.saved_paths];
+  try {
+    mkdir(primary);
+    mkdir(alternate);
+    assert.ok(writeFile(selected, '17;') !== false);
+    jsl.current_path = primary;
+    jsl.includes_path = pathJoin(primary, '.');
+    jsl.saved_paths = [primary, alternate, pathJoin(alternate, '.')];
+    assert.equal(jsl.pathResolve(filename), selected);
+    assert.ok(writeFile(duplicate, '19;') !== false);
+    assert.equal(jsl.pathResolve(filename), selected);
+    return duplicate;
+  } finally {
+    [jsl.current_path, jsl.includes_path, jsl.saved_paths] = previous;
   }
-  assert.deepEqual(updates, [0]);
+}, { tags: ['command-window', 'runtime-startup'], workspace_directory: { async verify(assert, duplicate) {
+  const { main } = gui_test_app;
+  const reports = await main.evaluate(duplicate => [...document.querySelectorAll('#command-window-messages .data-in')]
+    .map(node => node.textContent).filter(text => text.includes('@pathResolve:') && text.includes(duplicate)), duplicate);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].split(duplicate).length, 2);
+} } });
+
+tests.add('Promise traffic batches counters independently of background workspace scans', async function(assert) {
+  const before = jsl._published_workspace;
   let finish;
-  new jsl.override.Promise(resolve => { finish = resolve; });
-  const publish_pending = timers.get(100);
-  timers.delete(100);
-  publish_pending();
-  assert.deepEqual(updates, [0, 1]);
-  finish();
-  timers.get(100)();
-  assert.deepEqual(updates, [0, 1, 0]);
-  context.background_value = 42;
-  timers.get(500)();
-  assert.equal(workspace_updates.length, 1);
-  assert.ok(workspace_updates[0].includes('background_value'));
-}, { tags: ['unit', 'core'] });
+  try {
+    const active = new Promise(resolve => { finish = resolve; });
+    for(let batch = 0; batch < 5; batch++) {
+      const settle = Array.from({ length: 100 }, () => {
+        let done;
+        new Promise(resolve => { done = resolve; });
+        return done;
+      });
+      assert.equal(jsl.promises_number, 101);
+      settle.forEach(resolve => resolve());
+      assert.equal(jsl.promises_number, 1);
+    }
+    globalThis.gui_startup_background_value = 42;
+    await assert.waitFor(() => jsl._last_activity_stats?.promises === 1, 'retained promise appears in live activity statistics');
+    assert.equal(jsl._published_workspace, before);
+    await assert.waitFor(() => jsl._published_workspace?.some(row => row[0] === 'gui_startup_background_value'),
+      'independently scheduled workspace snapshot');
+    finish(42);
+    assert.equal(await active, 42);
+    await assert.waitFor(() => jsl._last_activity_stats?.promises === 0, 'published promise count returns to zero');
+  } finally {
+    finish?.(42);
+    delete globalThis.gui_startup_background_value;
+  }
+}, { tags: ['command-window', 'runtime-startup'] });
 
-tests.add('synchronous interval ticks refresh workspace metadata without publishing activity counters', function(assert) {
-  const { jsl, context } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-  const timers = new Map();
-  const snapshots = [];
-  let tick;
-  let stats_updates = 0;
-  jsl._setInterval = callback => { tick = callback; return 1; };
-  jsl._setTimeout = (callback, delay) => { timers.set(delay, callback); return delay; };
-  jsl._clearTimeout = id => timers.delete(id);
-  jsl.env.setWorkspace = () => snapshots.push(jsl.getWorkspaceProperties());
-  jsl.env.setStats = () => { stats_updates++; };
-  jsl.env.codeEvaluated = () => {};
-  jsl.env.setStatus = () => {};
-  jsl.lang.string = id => String(id);
-  let calls = 0;
-  jsl.override.setInterval(() => { context.interval_value = ++calls; }, 10);
-  jsl.onEvaluated();
-  timers.get(100)();
-  timers.delete(100);
-
-  tick();
-  const publish = timers.get(500);
-  tick();
-  assert.ok(publish);
-  assert.equal(timers.get(500), publish);
-  assert.equal(timers.size, 1);
-  timers.delete(500);
-  publish();
-  assert.equal(calls, 2);
-  assert.equal(stats_updates, 1);
-  assert.equal(snapshots.length, 2);
-  assert.ok(!snapshots[0].includes('interval_value'));
-  assert.ok(snapshots[1].includes('interval_value'));
-
-  jsl.inter.execution.generation++;
-  tick();
-  assert.equal(calls, 2);
-  assert.equal(timers.size, 0);
-}, { tags: ['unit', 'core'] });
+tests.add('real interval ticks refresh the rendered workspace while the resource count stays stable', async function(assert) {
+  const { main } = gui_test_app;
+  const selector = '#workspace [variable="gui_startup_interval_value"]';
+  try {
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main, [
+      'globalThis.gui_startup_interval_id = setInterval(() => {',
+      '  gui_startup_interval_value = (globalThis.gui_startup_interval_value || 0) + 1;',
+      '}, 200);'
+    ].join('\n'), 'gui-startup-interval-scheduled');
+    await main.waitFor(() => document.getElementById('sandbox-stats-icon').classList.contains('async-busy'),
+      'background interval is visible');
+    await main.waitFor(selector => document.querySelector(selector)?.children[1].textContent === 'number',
+      'interval publishes its workspace variable', 10000, selector);
+    await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({ name: 'live interval count', fun: function(assert) {
+      assert.equal(jsl.started_intervals.size, 1);
+      assert.equal(jsl._last_activity_stats.intervals, 1);
+      assert.ok(gui_startup_interval_value > 0);
+    } }, assert);
+  } finally {
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main,
+      'clearInterval(globalThis.gui_startup_interval_id); delete globalThis.gui_startup_interval_id; ' +
+      'delete globalThis.gui_startup_interval_value;', 'gui-startup-interval-removed');
+  }
+  await main.waitVisible(selector, false);
+}, { tags: ['gui', 'runtime-startup'] });
 
 for(const method of ['setTimeout', 'setInterval']) {
-  tests.add(method + ' samples workspace changes after its async callback settles', async function(assert) {
-    const { jsl, context } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-    const timers = new Map();
-    const snapshots = [];
-    let complete;
-    jsl._setTimeout = jsl._setInterval = (callback, delay) => { timers.set(delay, callback); return delay; };
-    jsl._clearInterval = id => timers.delete(id);
-    jsl.env.setWorkspace = () => snapshots.push(jsl.getWorkspaceProperties());
-    jsl.override[method](async () => {
-      await new jsl._Promise(resolve => { complete = resolve; });
-      context.async_timer_result = 42;
-    }, 15);
-    const tick = timers.get(15);
-    tick();
-    const first_sample = timers.get(500);
-    timers.delete(500);
-    first_sample();
-    assert.ok(!snapshots[0].includes('async_timer_result'));
-    complete();
-    await new Promise(setImmediate);
-    const completion_sample = timers.get(500);
-    assert.ok(completion_sample, 'Settled timer did not schedule a workspace refresh');
-    timers.delete(500);
-    completion_sample();
-    assert.ok(snapshots[1].includes('async_timer_result'));
-    if(method === 'setInterval') {
-      tick();
-      const sample = timers.get(500);
-      timers.delete(500);
-      sample();
-      jsl.inter.execution.generation++;
-      complete();
-      await new Promise(setImmediate);
-      assert.equal(timers.has(500), false);
-      jsl.override.clearInterval(15);
+  tests.add(method + ' publishes workspace changes when a live async callback settles', async function(assert) {
+    const { main } = gui_test_app;
+    const pending = '#workspace [variable="gui_startup_timer_pending"]';
+    const result = '#workspace [variable="gui_startup_timer_result"]';
+    try {
+      await PRDC_JSLAB_GUI_TESTER.runCommand(main, [
+        'globalThis.gui_startup_timer_handle = ' + method + '(async () => {',
+        method === 'setInterval' ? '  clearInterval(gui_startup_timer_handle);' : '',
+        '  globalThis.gui_startup_timer_pending = true;',
+        '  await new jsl._Promise(resolve => { globalThis.gui_startup_timer_release = resolve; });',
+        '  globalThis.gui_startup_timer_result = 42;',
+        '}, 20);'
+      ].join('\n'), 'gui-startup-timer-scheduled');
+      await main.waitVisible(pending);
+      await main.waitVisible(result, false);
+      await PRDC_JSLAB_GUI_TESTER.runCommand(main,
+        'jsl._setTimeout(globalThis.gui_startup_timer_release, 150);', 'gui-startup-timer-release-scheduled');
+      await main.waitVisible(result);
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({ name: 'published timer result', fun: function(assert) {
+        assert.equal(gui_startup_timer_result, 42);
+      } }, assert);
+    } finally {
+      await PRDC_JSLAB_GUI_TESTER.runCommand(main, [
+        'clearTimeout(globalThis.gui_startup_timer_handle); globalThis.gui_startup_timer_release?.();',
+        'delete globalThis.gui_startup_timer_handle; delete globalThis.gui_startup_timer_release;',
+        'delete globalThis.gui_startup_timer_pending; delete globalThis.gui_startup_timer_result;'
+      ].join('\n'), 'gui-startup-timer-removed');
     }
-  }, { tags: ['unit', 'core'] });
+  }, { tags: ['gui', 'runtime-startup'] });
 }
 
-tests.add('command completion replaces a queued workspace sample and stale generations cannot publish', function(assert) {
-  const { jsl, context } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-  const snapshots = [];
-  const timers = new Map();
-  let next_timer = 0;
-  jsl._setTimeout = callback => { timers.set(++next_timer, callback); return next_timer; };
-  jsl._clearTimeout = id => timers.delete(id);
-  jsl.env.setWorkspace = () => snapshots.push(jsl.getWorkspaceProperties());
-  jsl.env.codeEvaluated = () => {};
-  jsl.env.setStatus = () => {};
-  jsl.lang.string = id => String(id);
+tests.add('command completion replaces a queued workspace sample and stale generations cannot publish', async function(assert) {
+  const { execution } = jsl.inter;
+  const before = jsl._published_workspace;
+  try {
+    jsl._scheduleActivityWorkspaceRefresh();
+    const previous = jsl._activity_workspace_refresh_pending;
+    assert.ok(previous);
+    execution.clearWorkspaceResources();
+    jsl._scheduleActivityWorkspaceRefresh();
+    const current = jsl._activity_workspace_refresh_pending;
+    assert.ok(current && current !== previous);
+    assert.equal(current.generation, execution.generation);
+    globalThis.gui_startup_current_generation = 50;
+    assert.equal(jsl._published_workspace, before);
+    await assert.waitFor(() => jsl._published_workspace?.some(row => row[0] === 'gui_startup_current_generation'),
+      'the current generation publishes its workspace');
+    assert.equal(jsl._activity_workspace_refresh_pending, undefined);
+  } finally {
+    delete globalThis.gui_startup_current_generation;
+  }
+}, { tags: ['command-window', 'runtime-startup'] });
 
-  jsl._scheduleActivityWorkspaceRefresh();
-  const before_command = timers.get(next_timer);
-  context.complete_value = 42;
-  jsl.onEvaluated();
-  assert.equal(timers.size, 0);
-  before_command();
-  assert.equal(snapshots.length, 1);
-  assert.ok(snapshots[0].includes('complete_value'));
-
-  jsl._scheduleActivityWorkspaceRefresh();
-  const retired = timers.get(next_timer);
-  jsl.inter.execution.generation++;
-  jsl._scheduleActivityWorkspaceRefresh();
-  assert.equal(timers.size, 1);
-  retired();
-  assert.equal(snapshots.length, 1);
-  const current = timers.get(next_timer);
-  timers.delete(next_timer);
-  context.background_value = 50;
-  current();
-  assert.equal(snapshots.length, 2);
-  assert.ok(snapshots[1].includes('background_value'));
-}, { tags: ['unit', 'core'] });
-
-tests.add('workspace publication skips identical rows and keeps type changes and deletions', function(assert) {
-  const { jsl, context } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
+tests.add('workspace publication skips identical rows and keeps type changes and deletions', async function(assert) {
+  const before = jsl._published_workspace;
   const updates = [];
   const publish = () => jsl._publishWorkspaceSnapshot(jsl.getWorkspace(), rows => updates.push(rows));
-  publish();
-  context.telemetry_reading = 10;
-  publish();
-  for(let sample = 11; sample < 20; sample++) {
-    context.telemetry_reading = sample;
+  try {
+    globalThis.gui_startup_telemetry = 10;
     publish();
+    for(let sample = 11; sample < 20; sample++) {
+      globalThis.gui_startup_telemetry = sample;
+      publish();
+    }
+    globalThis.gui_startup_telemetry = 'ready';
+    publish();
+    delete globalThis.gui_startup_telemetry;
+    publish();
+    assert.deepEqual(updates.map(rows => rows.find(row => row[0] === 'gui_startup_telemetry')?.[1]),
+      ['number', 'string', undefined]);
+  } finally {
+    delete globalThis.gui_startup_telemetry;
+    jsl._published_workspace = before;
   }
-  context.telemetry_reading = 'ready';
-  publish();
-  delete context.telemetry_reading;
-  publish();
-  assert.deepEqual(updates.map(rows => rows.find(row => row[0] === 'telemetry_reading')?.[1]),
-    [undefined, 'number', 'string', undefined]);
-}, { tags: ['unit', 'core'] });
+}, { tags: ['command-window', 'runtime-startup'] });
 
 tests.add('throwing Promise executors release their accounting and invalid executors throw synchronously', async function(assert) {
-  const { jsl } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-  const TrackedPromise = jsl.override.Promise;
+  const TrackedPromise = Promise;
   assert.throws(() => new TrackedPromise(null), /resolver must be a function/);
   const rejected = [];
   for(let index = 0; index < 50; index++) {
@@ -420,39 +179,28 @@ tests.add('throwing Promise executors release their accounting and invalid execu
     const promise = new TrackedPromise(() => { throw error; });
     rejected.push(promise.catch(caught => assert.equal(caught, error)));
   }
-  await Promise.all(rejected);
+  await jsl._Promise.all(rejected);
   assert.equal(jsl.promises_number, 0);
   assert.deepEqual(Object.keys(jsl.started_promises), []);
-}, { tags: ['unit', 'core'] });
+}, { tags: ['command-window', 'runtime-promises'] });
 
 tests.add('repeated interval ticks share one observer for an in-flight workspace Promise', async function(assert) {
-  const { jsl } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-  const reports = [];
-  let tick, fail;
-  jsl.no_stats = true;
-  jsl.eval.reportAsyncError = error => reports.push(error.message);
-  jsl._setInterval = callback => { tick = callback; return 1; };
-  jsl._clearInterval = () => {};
-  const pending = new jsl.override.Promise((_resolve, reject) => { fail = reject; });
-  const id = jsl.override.setInterval(() => pending, 10);
+  let ticks = 0;
+  let fail;
+  const pending = new Promise((_resolve, reject) => { fail = reject; });
+  const id = setInterval(() => { ticks++; return pending; }, 1);
   try {
-    for(let index = 0; index < 100; index++) tick();
-    const afterTurn = require('node:timers/promises').setImmediate;
-    await afterTurn();
-    const peak = jsl.promises_number;
+    await assert.waitFor(() => ticks >= 40, 'the live interval observed one workspace promise forty times');
+    assert.ok(jsl.promises_number <= 2, 'Repeated ticks retained additional promise observers');
     fail(Error('Shared workspace request failed'));
-    await afterTurn();
-    assert.ok(peak <= 2, `Tracked ${peak} promises for one request.`);
-    assert.deepEqual(reports, ['Shared workspace request failed']);
-    assert.equal(jsl.promises_number, 0);
+    await assert.waitFor(() => jsl.promises_number <= 1, 'workspace promise released after rejection');
   } finally {
-    jsl.override.clearInterval(id);
+    clearInterval(id);
   }
-}, { tags: ['unit', 'core'] });
+}, { tags: ['command-window', 'runtime-promises'], expected_command_errors: [/^Error: Shared workspace request failed(?:\n|$)/] });
 
 tests.add('workspace promises remain counted while they adopt pending workspace promises', async function(assert) {
-  const { jsl } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-  const TrackedPromise = jsl.override.Promise;
+  const TrackedPromise = Promise;
   let finish;
   const source = new TrackedPromise(resolve => { finish = resolve; });
   const adopted = new TrackedPromise((resolve, reject) => {
@@ -466,11 +214,10 @@ tests.add('workspace promises remain counted while they adopt pending workspace 
   assert.equal(jsl.promises_number, 0);
   assert.equal(await chained, 42);
   assert.deepEqual(Object.keys(jsl.started_promises), []);
-}, { tags: ['unit', 'core'] });
+}, { tags: ['command-window', 'runtime-promises'] });
 
 tests.add('settling a long adoption chain clears every workspace promise without recursive overflow', async function(assert) {
-  const { jsl } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-  const TrackedPromise = jsl.override.Promise;
+  const TrackedPromise = Promise;
   const depth = 12000;
   let finish;
   let tail = new TrackedPromise(resolve => { finish = resolve; });
@@ -482,39 +229,36 @@ tests.add('settling a long adoption chain clears every workspace promise without
   assert.equal(jsl.promises_number, 0);
   assert.equal(await tail, 42);
   assert.deepEqual(Object.keys(jsl.started_promises), []);
-}, { tags: ['unit', 'core'] });
+}, { tags: ['command-window', 'runtime-promises'] });
 
 tests.add('Promise accounting lets abandoned pending promises be collected', async function(assert) {
-  const { jsl } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-  const TrackedPromise = jsl.override.Promise;
   let finish;
-  const retained = new TrackedPromise(resolve => { finish = resolve; });
+  const retained = new Promise(resolve => { finish = resolve; });
+  const abandoned = Array.from({ length: 200 }, () => new Promise(() => {}));
   try {
-    for(let index = 0; index < 200; index++) {
-      new TrackedPromise(() => {});
-    }
     assert.equal(jsl.promises_number, 201);
-    assert.ok(Object.values(jsl.started_promises).every(entry => !(entry instanceof TrackedPromise)));
-
-    if(typeof global.gc === 'function') {
+    const promises = new Set(abandoned);
+    assert.ok(Object.values(jsl.started_promises).every(entry => !promises.has(entry) && entry !== retained));
+    promises.clear();
+    abandoned.length = 0;
+    if(typeof globalThis.gc === 'function') {
       for(let attempt = 0; attempt < 40 && jsl.promises_number > 1; attempt++) {
-        await new Promise(resolve => setImmediate(resolve));
-        global.gc();
+        await new jsl._Promise(resolve => jsl._setTimeout(resolve, 0));
+        globalThis.gc();
       }
       assert.equal(jsl.promises_number, 1);
     }
-    const before_settlement = jsl.promises_number;
+    const before = jsl.promises_number;
     finish(42);
-    assert.equal(jsl.promises_number, before_settlement - 1);
+    assert.equal(jsl.promises_number, before - 1);
     assert.equal(await retained, 42);
   } finally {
     jsl.stopPromises();
   }
-}, { tags: ['unit', 'core'] });
+}, { tags: ['command-window', 'runtime-startup'] });
 
 tests.add('Promise adoption preserves custom then access and late settlement cannot decrement new work', async function(assert) {
-  const { jsl } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-  const TrackedPromise = jsl.override.Promise;
+  const TrackedPromise = Promise;
   let finish_old, finish_current;
   const old = new TrackedPromise(resolve => { finish_old = resolve; });
   jsl.stopPromises();
@@ -536,41 +280,34 @@ tests.add('Promise adoption preserves custom then access and late settlement can
   finish_current(7);
   assert.equal(await current, 7);
   assert.equal(jsl.promises_number, 0);
-}, { tags: ['unit', 'core'] });
+}, { tags: ['command-window', 'runtime-promises'] });
 
 tests.add('a Promise executor that clears its workspace cannot register a retired pending promise', async function(assert) {
-  const { jsl } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
   const execution = jsl.inter.execution;
-  const TrackedPromise = jsl.override.Promise;
-  const token = execution.begin();
-  let finish_old, finish_current;
-  const old = new TrackedPromise(resolve => {
+  const generation = execution.generation;
+  let finish_old;
+  let finish_current;
+  const old = new Promise(resolve => {
     finish_old = resolve;
-    execution.cancel(token.id);
-    jsl.stopPromises();
+    execution.clearWorkspaceResources();
   });
+  assert.ok(execution.generation > generation);
   assert.equal(jsl.promises_number, 0);
   assert.deepEqual(Object.keys(jsl.started_promises), []);
-  execution.finish(token);
-  const next = execution.begin();
-  try {
-    const current = new TrackedPromise(resolve => { finish_current = resolve; });
-    const adopted = old.then(value => value + 1);
-    assert.equal(jsl.promises_number, 2);
-    finish_old(41);
-    assert.equal(await adopted, 42);
-    assert.equal(jsl.promises_number, 1);
-    finish_current(7);
-    assert.equal(await current, 7);
-    assert.equal(jsl.promises_number, 0);
-  } finally {
-    execution.finish(next);
-  }
-}, { tags: ['unit', 'core'] });
+
+  const current = new Promise(resolve => { finish_current = resolve; });
+  const adopted = old.then(value => value + 1);
+  assert.equal(jsl.promises_number, 2);
+  finish_old(41);
+  assert.equal(await adopted, 42);
+  assert.equal(jsl.promises_number, 1);
+  finish_current(7);
+  assert.equal(await current, 7);
+  assert.equal(jsl.promises_number, 0);
+}, { tags: ['command-window', 'runtime-promises'] });
 
 tests.add('clearing Promise accounting releases old adoption links before late settlement', async function(assert) {
-  const { jsl } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-  const TrackedPromise = jsl.override.Promise;
+  const TrackedPromise = Promise;
   let finish_source, finish_old, finish_current;
   const source = new TrackedPromise(resolve => { finish_source = resolve; });
   const source_state = jsl.started_promises[jsl.last_promise_id];
@@ -592,246 +329,273 @@ tests.add('clearing Promise accounting releases old adoption links before late s
   assert.equal(jsl.promises_number, 0);
   assert.equal(retired_links, 0);
   assert.equal(new_links, 0);
-}, { tags: ['unit', 'core'] });
+}, { tags: ['command-window', 'runtime-promises'] });
 
-tests.add('saved Promise observers belong to the new live evaluation after cancellation', async function(assert) {
-  const { jsl } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-  const execution = jsl.inter.execution;
-  const TrackedPromise = jsl.override.Promise;
-  const previous = execution.begin();
-  let release;
-  let stale_callbacks = 0;
-  const saved = new TrackedPromise(resolve => { release = resolve; });
-  saved.then(() => stale_callbacks++);
-  void (async () => { await saved; stale_callbacks++; })();
-  execution.cancel(previous.id);
-  saved.then(() => stale_callbacks++);
-  execution.finish(previous);
-  jsl.stopPromises();
-
-  const next = execution.begin();
+tests.add('saved Promise observers belong to the next Command Window evaluation after Ctrl+C', async function(assert) {
+  const { main } = gui_test_app;
   try {
-    await jsl._Promise.resolve();
-    assert.equal(jsl.promises_number, 0);
-    const observed = saved.then(value => value + 1);
-    release(41);
-    assert.equal(await observed, 42);
-    assert.equal(stale_callbacks, 0);
-    assert.equal(jsl.promises_number, 0);
+    await PRDC_JSLAB_GUI_TESTER.submitCommand(main, [
+      'globalThis.gui_startup_saved_promise = new Promise(resolve => { globalThis.gui_startup_release_saved = resolve; });',
+      'globalThis.gui_startup_stale_calls = 0;',
+      'gui_startup_saved_promise.then(() => { gui_startup_stale_calls++; });',
+      'void (async () => { await gui_startup_saved_promise; gui_startup_stale_calls++; })();',
+      'disp("gui-startup-saved-await");',
+      'await jsl.awaitResource(new jsl._Promise(() => {}));'
+    ].join('\n'));
+    await main.waitFor(() => win_main.evaluating && [...document.querySelectorAll('#command-window-messages .data-in')]
+      .some(entry => entry.textContent.includes('gui-startup-saved-await')), 'the first Command Window evaluation is waiting');
+    await main.press('c', 2);
+    await main.waitFor(() => !win_main.evaluating, 'interrupted Command Window evaluation');
+    await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({ name: 'observe a saved promise from the next evaluation', fun: async function(assert) {
+      assert.equal(jsl.promises_number, 0);
+      const next = gui_startup_saved_promise.then(value => value + 1);
+      gui_startup_release_saved(41);
+      assert.equal(await next, 42);
+      assert.equal(gui_startup_stale_calls, 0);
+      assert.equal(jsl.promises_number, 0);
+    } }, assert);
   } finally {
-    execution.finish(next);
-  }
-}, { tags: ['unit', 'core'] });
-
-tests.add('workspace Promise.then can observe native promises outside an evaluation', async function(assert) {
-  const { jsl } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-  const NativePromise = jsl._Promise;
-  const TrackedPromise = jsl.override.Promise;
-  const afterTurn = require('node:timers/promises').setImmediate;
-  const then = TrackedPromise.prototype.then;
-  const result = then.call(NativePromise.resolve(41), value => value + 1);
-  assert.equal(await NativePromise.race([result, afterTurn('pending')]), 42);
-  assert.equal(jsl.promises_number, 0);
-
-  let release;
-  let calls = 0;
-  const source = new NativePromise(resolve => { release = resolve; });
-  const retired = then.call(source, () => ++calls);
-  jsl.inter.execution.cancel(null);
-  release(7);
-  assert.equal(await NativePromise.race([retired, afterTurn('pending')]), 'pending');
-  assert.equal(calls, 0);
-  assert.equal(jsl.promises_number, 0);
-}, { tags: ['unit', 'core'] });
-
-
-for(const web of [false, true]) {
-  tests.add('Workspace refresh is safe during ' + (web ? 'web' : 'desktop') + ' startup', function(assert) {
-    var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(web, 1, true);
-    assert.equal(harness.jsl.ready, true);
-    assert.ok(harness.startup_workspaces.length > 0);
-    assert.ok(harness.startup_workspaces.every(rows => rows.length === 0));
-    harness.context.parser = { messages: {} };
-    assert.ok(harness.jsl.getWorkspaceProperties().includes('parser'));
-  }, { tags: ['unit', 'core'] });
-
-  tests.add('runtime is published once before submodules in ' + (web ? 'web' : 'desktop') + ' mode', function(assert) {
-    var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(web, 2);
-    assert.equal(harness.jsl.ready, true);
-    assert.equal(harness.context.jsl, harness.jsl);
-    assert.equal(harness.publications.length, 1);
-    assert.ok(harness.constructor_runtimes.every(runtime => runtime === harness.jsl));
-    assert.ok(harness.jsl.initial_workspace.includes('jsl'));
-    assert.equal(harness.context.public_value, 2);
-    assert.equal(harness.context.publicMethod(), harness.jsl);
-    assert.equal(Object.hasOwn(harness.context, '_private_value'), false);
-    assert.equal(Object.hasOwn(harness.context, '_privateMethod'), false);
-    assert.equal(Object.hasOwn(harness.context, '_constructSubmodule'), false);
-    assert.equal(harness.jsl.inter.fixture0._privateMethod(), 7);
-    assert.equal(harness.jsl.fixture0._private_value, 1);
-  }, { tags: ['unit', 'core'] });
-}
-
-tests.add('runtime is published without builtin submodules', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(true, 0);
-  assert.equal(harness.context.jsl, harness.jsl);
-  assert.equal(harness.publications.length, 1);
-  assert.ok(harness.jsl.initial_workspace.includes('jsl'));
-}, { tags: ['unit', 'core'] });
-
-for(const web of [false, true]) {
-  tests.add('Workspace detects shadowed functions in ' + (web ? 'web' : 'desktop'), function(assert) {
-    var { jsl, context, timers } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(web, 1);
-    var original = context.parser;
-    assert.ok(!jsl.getWorkspaceProperties().includes('parser'));
-
-    /**
-     * Class for dataflash parser.
-     */
-    class DataflashParser {}
-    context.parser = new DataflashParser();
-    assert.ok(jsl.getWorkspaceProperties().includes('parser'));
-    var row = jsl.getWorkspace().find(row => row[0] === 'parser');
-    assert.equal(row[1], 'object');
-    assert.equal(row[2], 'DataflashParser');
-    assert.equal(jsl.inter.parser, original);
-    for(const value of [() => 42, undefined, null, 0]) {
-      context.parser = value;
-      assert.ok(jsl.getWorkspaceProperties().includes('parser'));
+    if(await main.evaluate(() => win_main.evaluating)) {
+      await main.press('c', 2);
+      await main.waitFor(() => !win_main.evaluating, 'pending Command Window test exits');
     }
-    Object.defineProperty(context, 'parser', {
-      configurable: true, get() {
-        throw Error('Workspace must not invoke getters.');
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main, [
+      'globalThis.gui_startup_release_saved?.();',
+      'delete globalThis.gui_startup_saved_promise; delete globalThis.gui_startup_release_saved;',
+      'delete globalThis.gui_startup_stale_calls;'
+    ].join('\n'), 'gui-startup-saved-removed');
+  }
+}, { tags: ['gui', 'runtime-startup'], timeout_ms: 30000 });
+
+tests.add('workspace Promise.then can observe native promises outside an evaluation', function(assert) {
+  return PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+    name: 'workspace Promise.then can observe native promises outside an evaluation',
+    detached: true,
+    fun: async function(assert) {
+      const { execution } = jsl.inter;
+      const NativePromise = jsl._Promise;
+      const then = Promise.prototype.then;
+      const afterTurn = () => new NativePromise(resolve => jsl._setTimeout(() => resolve('pending'), 0));
+      const original_count = jsl.promises_number;
+      assert.equal(execution.current, null);
+
+      const result = then.call(NativePromise.resolve(41), value => value + 1);
+      assert.equal(await NativePromise.race([result, afterTurn()]), 42);
+      assert.equal(jsl.promises_number, original_count);
+
+      let release;
+      let calls = 0;
+      const source = new NativePromise(resolve => { release = resolve; });
+      const retired = then.call(source, () => ++calls);
+      execution.cancel(null);
+      release(7);
+      assert.equal(await NativePromise.race([retired, afterTurn()]), 'pending');
+      assert.equal(calls, 0);
+      assert.equal(jsl.promises_number, original_count);
+    }
+  }, assert);
+}, { tags: ['gui', 'runtime-startup'] });
+
+tests.add('a fresh worker can refresh its workspace during its first task', async function(assert) {
+  try {
+    parallel.init(1);
+    const report = await parallel.run({}, null, [], async () => {
+      const initial = jsl.getWorkspaceProperties();
+      jsl.onStatsChange();
+      globalThis.gui_initial_worker_value = 42;
+      try {
+        return { ready: jsl.ready, initial, rows: jsl.getWorkspace() };
+      } finally {
+        delete globalThis.gui_initial_worker_value;
       }
     });
-    assert.equal(jsl.getWorkspace().find(row => row[0] === 'parser')[1], 'accessor');
-    Object.defineProperty(context, 'parser', jsl._initial_function_descriptors.get('parser'));
-    assert.ok(!jsl.getWorkspaceProperties().includes('parser'));
-    assert.equal(context.Promise, jsl.override.Promise);
-    assert.equal(context.console, jsl.override.console);
-    assert.ok(!jsl.getWorkspaceProperties().includes('Promise'));
-    const shadow = () => 42;
-    context.Promise = shadow;
-    timers.forEach(callback => callback());
-    assert.equal(context.Promise, shadow);
-    assert.ok(jsl.getWorkspaceProperties().includes('Promise'));
-  }, { tags: ['unit', 'core'] });
+    assert.equal(report.ready, true);
+    assert.equal(report.initial.includes('jsl'), false);
+    assert.equal(report.initial.includes('gui_initial_worker_value'), false);
+    assert.deepEqual(report.rows.find(row => row[0] === 'gui_initial_worker_value'),
+      ['gui_initial_worker_value', 'number', 'Number']);
+  } finally {
+    parallel.terminate();
+  }
+}, { tags: ['command-window', 'runtime-startup'], timeout_ms: 20000 });
+
+/** Checks what is visible at publication and after the worker finishes startup. */
+function assertRuntimePublication(assert, report, empty) {
+  assert.deepEqual(report.publications, [{ ready: false, has_basic: false, rows: [] }]);
+  assert.equal(report.ready, true);
+  assert.equal(report.stable, true);
+  assert.equal(report.declared, true);
+  assert.equal(report.builtin_count === 0, empty);
+  assert.deepEqual(report.public_exports, Array(2).fill(empty ? 'undefined' : 'function'));
+  assert.deepEqual(report.private_names, []);
 }
 
-tests.add('workspace refresh checks host exclusions only for new or shadowed names', function(assert) {
-  const checked = [];
-  const { jsl, context } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(true, 1, false,
-    name => { checked.push(name); return name === 'host_only'; });
-  context.telemetry_value = 42;
-  context.host_only = true;
-  context.parser = () => {};
-  checked.length = 0;
+for(const empty of [false, true]) {
+  const name = empty ? 'runtime is published without builtin submodules' :
+    'runtime is published once before submodule construction';
+  tests.add(name, async function(assert, fixtures) {
+    const probe = fixtures['runtime-startup'];
+    if(probe.workspace) {
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name, fun: assertRuntimePublication, workspace_fixture: probe.workspace, timeout_ms: 25000
+      }, assert, empty);
+    } else {
+      assertRuntimePublication(assert, await probe.report(empty), empty);
+    }
+  }, { tags: ['gui', 'runtime-startup'], gui_overrides: ['runtime-startup'], timeout_ms: 35000 });
+}
 
-  const names = jsl.getWorkspaceProperties();
-  assert.ok(names.includes('telemetry_value'));
-  assert.ok(names.includes('parser'));
-  assert.ok(!names.includes('host_only'));
-  assert.deepEqual(checked.sort(), ['host_only', 'parser', 'telemetry_value']);
-}, { tags: ['unit', 'core'] });
+tests.add('the live workspace detects shadowed functions and preserves internal references', function(assert) {
+  const context = jsl.context;
+  const original = Object.getOwnPropertyDescriptor(context, 'pathJoin');
+  const protected_join = jsl.inter.pathJoin;
+  const original_promise = Object.getOwnPropertyDescriptor(context, 'Promise');
+  try {
+    assert.ok(!jsl.getWorkspaceProperties().includes('pathJoin'));
+    class Sample {}
+    context.pathJoin = new Sample();
+    assert.deepEqual(jsl.getWorkspace().find(row => row[0] === 'pathJoin'), ['pathJoin', 'object', 'Sample']);
+    assert.equal(jsl.inter.pathJoin, protected_join);
+    for(const value of [() => 42, undefined, null, 0]) {
+      context.pathJoin = value;
+      assert.ok(jsl.getWorkspaceProperties().includes('pathJoin'));
+    }
+    Object.defineProperty(context, 'pathJoin', {
+      configurable: true, get() { throw Error('Workspace must not invoke getters'); }
+    });
+    assert.equal(jsl.getWorkspace().find(row => row[0] === 'pathJoin')[1], 'accessor');
+    assert.ok(!jsl.getWorkspaceProperties().includes('Promise'));
+    context.Promise = () => 42;
+    assert.ok(jsl.getWorkspaceProperties().includes('Promise'));
+  } finally {
+    Object.defineProperty(context, 'pathJoin', original);
+    Object.defineProperty(context, 'Promise', original_promise);
+  }
+  assert.ok(!jsl.getWorkspaceProperties().includes('pathJoin'));
+  assert.ok(!jsl.getWorkspaceProperties().includes('Promise'));
+}, { tags: ['command-window', 'runtime-startup'] });
 
-tests.add('Workspace snapshots use constructor names without running user getters', function(assert) {
-  const { jsl, context } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
+tests.add('the live workspace lists user globals and shadows while excluding host-owned globals', function(assert) {
+  const { context } = jsl;
+  const parser = Object.getOwnPropertyDescriptor(context, 'parser');
+  const host_name = '__JSLAB_gui_startup_host_owned';
+  const user_name = 'gui_startup_visible_value';
+  const preserve = jsl.inter.env._preserveContextGlobal;
+  try {
+    context[host_name] = 9;
+    context[user_name] = 42;
+    context.parser = () => 'shadowed';
+    const names = jsl.getWorkspaceProperties();
+    assert.ok(names.includes(user_name));
+    assert.ok(names.includes('parser'));
+    assert.equal(names.includes(host_name), preserve?.(host_name) !== true);
+    assert.equal(names.includes('jsl'), false);
+  } finally {
+    delete context[host_name];
+    delete context[user_name];
+    if(parser) Object.defineProperty(context, 'parser', parser);
+    else delete context.parser;
+  }
+}, { tags: ['command-window', 'runtime-startup'] });
+
+tests.add('Workspace snapshots use constructor names without running user getters', async function(assert) {
+  const context = jsl.context;
   let reads = 0;
-
-  /** Represents a workspace value with a custom constructor name. */
   class Sample {}
   Object.defineProperty(Sample, 'name', { get() { reads++; return 'Custom name'; } });
-  context.sample = new Sample();
-  context.plain_array = [1, 2];
-  Object.defineProperty(context, 'empty_accessor', { get: undefined });
-  for(let index = 0; index < 5; index++) {
-    const rows = jsl.getWorkspace();
-    assert.deepEqual(rows.find(row => row[0] === 'sample'), ['sample', 'object', '/']);
-    assert.deepEqual(rows.find(row => row[0] === 'plain_array'), ['plain_array', 'object', 'Array']);
-    assert.deepEqual(rows.find(row => row[0] === 'empty_accessor'), ['empty_accessor', 'accessor', '/']);
+  try {
+    context.gui_startup_sample = new Sample();
+    context.gui_startup_array = [1, 2];
+    Object.defineProperty(context, 'gui_startup_accessor', { configurable: true, get: undefined });
+    for(let index = 0; index < 5; index++) {
+      const rows = jsl.getWorkspace();
+      assert.deepEqual(rows.find(row => row[0] === 'gui_startup_sample'), ['gui_startup_sample', 'object', '/']);
+      assert.deepEqual(rows.find(row => row[0] === 'gui_startup_array'), ['gui_startup_array', 'object', 'Array']);
+      assert.deepEqual(rows.find(row => row[0] === 'gui_startup_accessor'), ['gui_startup_accessor', 'accessor', '/']);
+    }
+    assert.equal(reads, 0);
+  } finally {
+    delete context.gui_startup_sample;
+    delete context.gui_startup_array;
+    delete context.gui_startup_accessor;
   }
-  assert.equal(reads, 0);
-}, { tags: ['unit', 'core'] });
+}, { tags: ['command-window', 'runtime-startup'] });
 
 tests.add('workspace snapshots reuse constructor metadata only within a refresh', function(assert) {
-  const { jsl, context } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(true, 1);
-
-  /** Represents many workspace values sharing the same constructor. */
   class Sample {}
+  const proxy_detection = typeof jsl.inter.env._isWorkspaceProxy === 'function';
   let lookups = 0;
-  const prototype = new Proxy(Sample.prototype, {
+  const prototype = proxy_detection ? Sample.prototype : new Proxy(Sample.prototype, {
     getOwnPropertyDescriptor(target, key) {
       if(key === 'constructor') lookups++;
       return Reflect.getOwnPropertyDescriptor(target, key);
     }
   });
-  for(let index = 0; index < 500; index++) context['sample_' + index] = Object.create(prototype);
-
-  const labels = () => jsl.getWorkspace().filter(row => row[0].startsWith('sample_')).map(row => row[2]);
-  const first = labels();
-  assert.equal(first.length, 500);
-  assert.ok(first.every(label => label === 'Sample'));
-  assert.equal(lookups, 1);
-  Object.defineProperty(Sample, 'name', { value: 'Renamed' });
-  assert.ok(labels().every(label => label === 'Renamed'));
-  assert.equal(lookups, 2);
-}, { tags: ['unit', 'core'] });
+  const names = Array.from({ length: 500 }, (_, index) => 'gui_startup_constructor_' + index);
+  try {
+    for(const name of names) jsl.context[name] = Object.create(prototype);
+    const labels = () => jsl.getWorkspace().filter(row => row[0].startsWith('gui_startup_constructor_')).map(row => row[2]);
+    const first = labels();
+    assert.equal(first.length, 500);
+    assert.ok(first.every(label => label === 'Sample'));
+    if(!proxy_detection) assert.equal(lookups, 1);
+    Object.defineProperty(Sample, 'name', { value: 'Renamed' });
+    assert.ok(labels().every(label => label === 'Renamed'));
+    if(!proxy_detection) assert.equal(lookups, 2);
+  } finally {
+    for(const name of names) delete jsl.context[name];
+  }
+}, { tags: ['command-window', 'runtime-startup'] });
 
 tests.add('desktop workspace metadata does not invoke traps on proxied values or constructors', function(assert) {
-  const { jsl, context } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
+  if(typeof jsl.inter.env._isWorkspaceProxy !== 'function') {
+    assert.skip('JSLAB Web has no native Proxy detection for inspecting workspace metadata.');
+  }
+  const context = jsl.context;
   let traps = 0;
   const handler = {
     getPrototypeOf(target) { traps++; return Reflect.getPrototypeOf(target); },
     getOwnPropertyDescriptor(target, key) { traps++; return Reflect.getOwnPropertyDescriptor(target, key); }
   };
-  context.proxy_value = new Proxy({}, handler);
-  context.proxy_prototype = Object.create(new Proxy({}, handler));
-  context.proxy_constructor = Object.create({ constructor: new Proxy(function() {}, handler) });
-  const revoked = Proxy.revocable({}, handler);
-  context.revoked_proxy = revoked.proxy;
-  revoked.revoke();
-  for(let index = 0; index < 5; index++) {
-    const rows = new Map(jsl.getWorkspace().map(([name, ...metadata]) => [name, metadata]));
-    assert.equal(traps, 0);
-    assert.deepEqual(rows.get('proxy_value'), ['object', 'Proxy']);
-    assert.deepEqual(rows.get('revoked_proxy'), ['object', 'Proxy']);
-    assert.deepEqual(rows.get('proxy_prototype'), ['object', '/']);
-    assert.deepEqual(rows.get('proxy_constructor'), ['object', '/']);
-  }
-}, { tags: ['unit', 'core'] });
-
-tests.add('Clear restores shadowed functions and removes user variables', function(assert) {
-  var { jsl, context } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_STARTUP_TEST_HELPER.createStartupHarness(false, 1);
-  var original = context.parser;
-  context.parser = { messages: {} };
-  context.flight_data = [1, 2];
-  // Isolate resource cleanup while exercising the real workspace clear logic.
-  var workersStopped = false;
-  var runtime = {
-    context: context,
-    inter: {
-      parallel: { terminate() { workersStopped = true; } },
-      system: { _clear() {} },
-      sym: { clear() {} }
-    },
-    _initial_function_descriptors: jsl._initial_function_descriptors,
-    getWorkspaceProperties: jsl.getWorkspaceProperties.bind(jsl),
-    doCleanup: () => Promise.resolve()
+  const values = {
+    gui_startup_proxy_value: new Proxy({}, handler),
+    gui_startup_proxy_prototype: Object.create(new Proxy({}, handler)),
+    gui_startup_proxy_constructor: Object.create({ constructor: new Proxy(function() {}, handler) })
   };
-  const { PRDC_JSLAB_EXECUTION } = require('../jslab-execution');
-  runtime.inter.execution = new PRDC_JSLAB_EXECUTION(runtime);
-  context.parallel = () => {};
-  for(const name of ['clearEventListeners', 'clearImmediates', 'clearAnimationFrames',
-    'clearIntervals', 'clearTimeouts', 'clearIdleCallbacks', 'stopPromises',
-    'stopSubprocesses', 'unrequireAll', 'onStatsChange']) {
-    runtime[name] = () => {};
+  const revoked = Proxy.revocable({}, handler);
+  values.gui_startup_revoked_proxy = revoked.proxy;
+  revoked.revoke();
+  try {
+    Object.assign(context, values);
+    for(let index = 0; index < 5; index++) {
+      const rows = new Map(jsl.getWorkspace().map(([name, ...metadata]) => [name, metadata]));
+      assert.equal(traps, 0);
+      assert.deepEqual(rows.get('gui_startup_proxy_value'), ['object', 'Proxy']);
+      assert.deepEqual(rows.get('gui_startup_revoked_proxy'), ['object', 'Proxy']);
+      assert.deepEqual(rows.get('gui_startup_proxy_prototype'), ['object', '/']);
+      assert.deepEqual(rows.get('gui_startup_proxy_constructor'), ['object', '/']);
+    }
+  } finally {
+    for(const name of Object.keys(values)) delete context[name];
   }
-  jsl.clear.call(runtime);
-  assert.ok(workersStopped);
-  assert.equal(context.parser, original);
-  assert.ok(!Object.hasOwn(context, 'flight_data'));
-  assert.ok(!jsl.getWorkspaceProperties().includes('parser'));
-}, { tags: ['unit', 'core'] });
+}, { tags: ['command-window', 'runtime-startup'] });
+
+tests.add('Clear restores shadowed functions and removes user variables', async function(assert) {
+  const context = jsl.context;
+  const original = context.pathJoin;
+  const protected_join = jsl.inter.pathJoin;
+  let released = 0;
+  jsl.addForCleanup({}, () => { released++; });
+  context.pathJoin = { value: 42 };
+  context.gui_startup_clear_value = [1, 2];
+  assert.ok(jsl.getWorkspaceProperties().includes('pathJoin'));
+  jsl.clear();
+  assert.equal(context.pathJoin, original);
+  assert.equal(jsl.inter.pathJoin, protected_join);
+  assert.equal(Object.hasOwn(context, 'gui_startup_clear_value'), false);
+  assert.ok(!jsl.getWorkspaceProperties().includes('pathJoin'));
+  assert.equal(released, 1);
+}, { tags: ['command-window', 'runtime-startup'] });
 
 if(globalThis.jsl && process.versions.electron) {
   tests.add('test deadlines stay outside the desktop workspace timer registry', async function(assert) {

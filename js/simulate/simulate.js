@@ -114,18 +114,25 @@ class PRDC_JSLAB_WIN_SIMULATE {
       host.send('MainProcess', 'close-simulate');
     });
 
-    window.addEventListener('beforeunload', function() {
-      obj.diagram_resize_observer.disconnect();
-      if(obj.diagram_resize_frame) {
-        cancelAnimationFrame(obj.diagram_resize_frame);
-      }
-      if(obj.diagram_fit_frame !== null) {
-        cancelAnimationFrame(obj.diagram_fit_frame);
-        obj.diagram_fit_frame = null;
-      }
-      obj.stopCompilerActivity();
-      obj.compiler.close();
-    });
+    window.addEventListener('beforeunload', () => obj._dispose(), { once: true });
+  }
+
+  /**
+   * Stops callbacks and compiler work when the editor's window is retired.
+   * @returns {void}
+   */
+  _dispose() {
+    if(this._disposed) return;
+    this._disposed = true;
+    clearTimeout(this.parse_timer);
+    this.diagram_resize_observer.disconnect();
+    if(this.diagram_resize_frame) cancelAnimationFrame(this.diagram_resize_frame);
+    if(this.diagram_fit_frame !== null) {
+      cancelAnimationFrame(this.diagram_fit_frame);
+      this.diagram_fit_frame = null;
+    }
+    this.stopCompilerActivity();
+    this.compiler.close();
   }
 
   /**

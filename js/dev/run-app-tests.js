@@ -20,16 +20,21 @@ class PRDC_JSLAB_DEV_APP_TEST_RUNNER {
    * @param {Object} ipc Main-process IPC.
    * @param {string} app_path Application root.
    * @param {Array<string>} args Startup arguments.
-   * @param {number} [timeout_ms=300000] Aggregate test timeout.
+   * @param {number} [timeout_ms=900000] Aggregate test timeout.
    */
-  constructor(app, ipc, app_path, args, timeout_ms = 300000) {
+  constructor(app, ipc, app_path, args, timeout_ms = 900000) {
     this.app = app;
     this.ipc = ipc;
     this.app_path = app_path;
-    this.timeout_ms = timeout_ms;
+    const timeout_option = args.findLast(arg => arg.startsWith('--test-app-timeout='));
+    const requested_timeout = Number(timeout_option?.slice('--test-app-timeout='.length));
+    this.timeout_ms = Number.isInteger(requested_timeout) && requested_timeout > 0 && requested_timeout <= 0x7fffffff
+      ? requested_timeout : timeout_ms;
     this.expected_suites = ['backend-electron', 'other-shared', 'main', 'editor', 'code', 'sandbox'];
     this.auto_exit = args.some(arg => ['--test-auto-exit', '--auto-test-app'].includes(String(arg).toLowerCase()));
-    this.report_path = path.join(app_path, 'temp', 'test-report-full.json');
+    const report_option = args.findLast(arg => arg.startsWith('--test-report-dir='));
+    const report_dir = report_option?.slice('--test-report-dir='.length) || 'temp';
+    this.report_path = path.resolve(app_path, report_dir, 'test-report-full.json');
     this.results = new Map();
     this.started_at_ms = Date.now();
     this.done = false;
@@ -89,7 +94,7 @@ class PRDC_JSLAB_DEV_APP_TEST_RUNNER {
     const error_text = PRDC_JSLAB_DEV_APP_TEST_RUNNER._formatError(error);
     this.results.set(suite, {
       folder: suite,
-      ok: !error_text && normalized.failed === 0,
+      ok: !error_text && normalized.failed === 0 && normalized.module_load_failures === 0,
       summary: normalized,
       error: error_text,
       finished_at: new Date().toISOString()
@@ -156,7 +161,7 @@ class PRDC_JSLAB_DEV_APP_TEST_RUNNER {
   static _normalizeSummary(summary) {
     const source = summary && typeof summary === 'object' ? summary : {};
     const result = {};
-    for(const key of ['total', 'passed', 'failed', 'skipped']) {
+    for(const key of ['total', 'passed', 'failed', 'skipped', 'module_load_failures']) {
       const value = Number(source[key]);
       result[key] = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
     }

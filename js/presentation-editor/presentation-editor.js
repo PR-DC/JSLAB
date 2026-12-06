@@ -317,6 +317,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
     this.drop_slide_after = false;
     this.close_requested = false;
     this.thumbnail_view_closed = false;
+    window.__JSLAB_RENDERER_CLOSE__ = () => this.closePresentationViews();
     window.addEventListener('pagehide', event => {
       this.thumbnail_view_closed = !event.persisted;
       this.cancelThumbnailRenderWork();
@@ -393,6 +394,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
     });
 
     this.webview.addEventListener('ipc-message', function(e) {
+      if(obj.thumbnail_view_closed) return;
       if(e.args[0].ready !== undefined) {
         obj.updateSlidesCount(e.args[0].ready);
         if(typeof obj.pending_slide_after_reload == 'number') {
@@ -684,6 +686,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
    */
   confirmCloseWindow() {
     const { host: ipcRenderer } = this.platform;
+    this.closeThumbnailRenderer();
     this.hideCloseDialog();
     ipcRenderer.send("MainProcess", "close-presentation-editor");
   }
@@ -719,7 +722,8 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
     }
     if(choice === 'save') {
       try {
-        await this.saveCode(this.current_slide);
+        // Closing will release the preview server, so persist the sources without reloading its views.
+        await Promise.all(PRDC_JSLAB_PRESENTATION_EDITOR_SLIDES.save(this));
       } catch(err) {
         console.error(err);
         return;
@@ -1252,8 +1256,31 @@ class PRDC_JSLAB_PRESENTATION_EDITOR extends PRDC_JSLAB_PRESENTATION_EDITOR_NOTE
     var delay = immediate ? 0 : 120;
     this.thumb_render_timer = setTimeout(() => {
       this.thumb_render_timer = undefined;
-      this.runThumbnailRenderLoop();
+      if(this.thumb_render_in_flight) {
+        this.thumb_rerun_requested = true;
+        return;
+      }
+      this.thumb_render_task = this.runThumbnailRenderLoop();
     }, delay);
+  }
+
+  /**
+   * Stops scheduling thumbnail work and lets the host wait for any active webview request.
+   * @returns {Promise<void>|undefined} The current thumbnail render's completion.
+   */
+  closeThumbnailRenderer() {
+    this.thumbnail_view_closed = true;
+    this.cancelThumbnailRenderWork();
+    return this.thumb_render_task;
+  }
+
+  /** Releases the guest webviews while their owning renderer is still alive. */
+  async closePresentationViews() {
+    try {
+      await this.closeThumbnailRenderer();
+    } finally {
+      for(const view of [this.webview, ...this.getThumbnailViews()]) view.remove();
+    }
   }
 
   /**

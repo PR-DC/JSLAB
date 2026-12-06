@@ -5,160 +5,151 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for windows test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_TEST_HELPER {
-
-  /**
-   * Creates window stub.
-   * @param {*} id Id.
-   * @param {*} log Log.
-   * @returns {Object}
-   */
-  static createWindowStub(id, log) {
-    return {
-      openDevTools: function() {
-        return 'devtools-' + id;
-      },
-      getMediaSourceId: function() {
-        return 'media-' + id;
-      },
-      startVideoRecording: function(opts) {
-        return { id: id, opts: opts };
-      },
-      close: function() {
-        return 'close-' + id;
-      },
-      show: function() {
-        return 'show-' + id;
-      },
-      hide: function() {
-        return 'hide-' + id;
-      },
-      focus: function() {
-        return 'focus-' + id;
-      },
-      minimize: function() {
-        return 'minimize-' + id;
-      },
-      center: function() {
-        return 'center-' + id;
-      },
-      moveTop: function() {
-        return 'movetop-' + id;
-      },
-      setSize: function(w, h) {
-        return [w, h];
-      },
-      setPos: function(x, y) {
-        return [x, y];
-      },
-      setResizable: function(state) {
-        return state;
-      },
-      setMovable: function(state) {
-        return state;
-      },
-      setAspectRatio: function(value) {
-        return value;
-      },
-      setOpacity: function(value) {
-        return value;
-      },
-      setFullscreen: function(state) {
-        return state;
-      },
-      setTitle: function(title) {
-        return title;
-      },
-      getSize: function() {
-        return [800, 600];
-      },
-      getPos: function() {
-        return [10, 20];
-      },
-      printToPdf: function(options) {
-        return { pdf: id, options: options };
-      },
-      _updateLanguage: function(flag) {
-        log.push(['lang', id, flag]);
-      },
-      onClosed: function() {
-        log.push(['closed', id]);
-      }
-    };
-  }
-
-  /**
-   * Creates windows harness.
-   * @returns {Object}
-   */
-  static createWindowsHarness() {
-    var close_window_calls = [];
-    var log = [];
-    var jsl = {
-      no_ans: false,
-      ignore_output: false,
-      inter: {
-        env: {
-          closeWindow: function(wid) {
-            close_window_calls.push(wid);
-          }
-        },
-        windows: null
-      }
-    };
-
-    var windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-    jsl.inter.windows = windows;
-    windows.open_windows = {
-      1: PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_TEST_HELPER.createWindowStub(1, log),
-      2: PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_TEST_HELPER.createWindowStub(2, log)
-    };
-    windows.active_window = 1;
-
-    return { windows, jsl, close_window_calls, log };
-  }
-}
-
-
-const { PRDC_JSLAB_LIB_WINDOWS } = require('../windows');
-const { PRDC_JSLAB_LIB_DEVICE } = require('../device');
+const { addWindowRendererTest } = require('../../../tester/fixtures/plot-renderer');
+const { addFilePickerTest, filePickerHostCommand } = require('../../../tester/fixtures/file-picker');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+const { addDeviceMediaTest } = require('../../../tester/fixtures/video-call-media');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 var tests = new PRDC_JSLAB_TESTS();
 
 
-tests.add('window proxy methods delegate to targeted window objects', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_TEST_HELPER.createWindowsHarness();
-  var windows = harness.windows;
+tests.add('window controls resize, move and print the selected managed window', async function(assert) {
+  const first = openWindow('blank.html');
+  const second = openWindow('blank.html');
+  try {
+    const win = getWindow(first);
+    const other = getWindow(second);
+    await win.ready;
+    await other.ready;
+    const other_size = await getWindowSize(second);
+    const other_position = await getWindowPos(second);
+    await setWindowSize(first, 520, 350);
+    assert.equal((await getWindowSize(first))[0], 520);
+    assert.ok((await getWindowSize(first))[1] >= 350);
+    await setWindowPos(first, 45, 58);
+    assert.deepEqual(await getWindowPos(first), [45, 58]);
+    assert.deepEqual(await getWindowSize(second), other_size);
+    assert.deepEqual(await getWindowPos(second), other_position);
+    await setWindowResizable(first, false);
+    await setWindowMovable(first, false);
+    await setWindowOpacity(first, 0.8);
+    await hideWindow(first);
+    await showWindow(first);
+    await focusWindow(first);
+    await moveTopWindow(first);
+    win.dom.body.textContent = 'Managed window PDF test';
+    const pdf = await printWindowToPdf(first, { pageSize: 'A4' });
+    assert.ok(pdf.length > 100);
+    assert.equal(String.fromCharCode(...pdf.slice(0, 5)), '%PDF-');
+  } finally {
+    await closeWindow(first);
+    await closeWindow(second);
+  }
+}, { tags: ['command-window', 'windows', 'managed-window-lifecycle'], timeout_ms: 30000 });
 
-  assert.equal(windows.openWindowDevTools(1), 'devtools-1');
-  assert.equal(windows.getWindowMediaSourceId(1), 'media-1');
-  assert.deepEqual(windows.startWindowVideoRecording(1, { fps: 30 }), { id: 1, opts: { fps: 30 } });
-  assert.equal(windows.showWindow(1), 'show-1');
-  assert.equal(windows.hideWindow(1), 'hide-1');
-  assert.equal(windows.focusWindow(1), 'focus-1');
-  assert.equal(windows.minimizeWindow(1), 'minimize-1');
-  assert.equal(windows.centerWindow(1), 'center-1');
-  assert.equal(windows.moveTopWindow(1), 'movetop-1');
-  assert.deepEqual(windows.setWindowSize(1, 1024, 768), [1024, 768]);
-  assert.deepEqual(windows.setWindowPos(1, 50, 60), [50, 60]);
-  assert.equal(windows.setWindowResizable(1, true), true);
-  assert.equal(windows.setWindowMovable(1, false), false);
-  assert.equal(windows.setWindowAspectRatio(1, 1.6), 1.6);
-  assert.equal(windows.setWindowOpacity(1, 0.8), 0.8);
-  assert.equal(windows.setWindowFullscreen(1, true), true);
-  assert.equal(windows.setWindowTitle(1, 'Title'), 'Title');
-  assert.deepEqual(windows.getWindowSize(1), [800, 600]);
-  assert.deepEqual(windows.getWindowPos(1), [10, 20]);
-  assert.deepEqual(windows.printWindowToPdf(1, { pageSize: 'A4' }), { pdf: 1, options: { pageSize: 'A4' } });
-  assert.equal(windows.closeWindow(1), 'close-1');
-}, { tags: ['unit', 'windows'] });
+tests.add('Managed windows preserve DOM references, structured values and event registrations', async function(assert) {
+  const id = openWindow('blank.html');
+  try {
+    const win = getWindow(id);
+    assert.equal(await win.ready, true);
+    const { context, dom } = win;
+    const button = dom.createElement('button');
+    button.id = 'gui-bridge-probe';
+    dom.body.appendChild(button);
+    assert.equal(dom.getElementById(button.id), button);
+    assert.equal(button.ownerDocument, dom);
+
+    const text = '\u20ac'.repeat(40000);
+    button.textContent = text;
+    assert.equal(dom.querySelector('#gui-bridge-probe').textContent, text);
+    const value = { bytes: new Float64Array([1, 2]), missing: undefined, number: NaN, integer: 42n };
+    value.self = value;
+    const event = new context.CustomEvent('gui-bridge-value', { detail: value });
+    const detail = event.detail;
+    assert.equal(event.detail, detail);
+    assert.equal(detail.self, detail);
+    assert.equal(detail.bytes[1], 2);
+    assert.equal(detail.integer, 42n);
+    assert.ok(Number.isNaN(detail.number));
+    assert.ok(Object.keys(detail).includes('missing'));
+    assert.equal(detail.missing, undefined);
+    assert.equal(delete detail.missing, true);
+    assert.equal('missing' in detail, false);
+    assert.throws(() => dom.querySelector('['), /selector/i);
+    assert.equal(await context.Promise.resolve(42), 42);
+
+    const calls = [];
+    function listener(event) { calls.push(this === button && event.detail === detail ? 'listener' : 'wrong receiver'); }
+    const independent = () => calls.push('independent');
+    button.addEventListener(event.type, listener);
+    button.addEventListener(event.type, listener);
+    button.addEventListener(event.type, independent);
+    button.dispatchEvent(event);
+    await assert.waitFor(() => calls.length >= 2, 'both real event registrations fire');
+    assert.deepEqual(calls, ['listener', 'independent']);
+
+    button.removeEventListener(event.type, listener);
+    button.dispatchEvent(event);
+    await assert.waitFor(() => calls.length >= 3, 'the surviving event registration fires');
+    assert.deepEqual(calls, ['listener', 'independent', 'independent']);
+  } finally {
+    await closeWindow(id);
+  }
+}, { tags: ['command-window', 'windows', 'managed-window-dom'], timeout_ms: 25000 });
+
+tests.add('Managed windows deliver real frame and timer callbacks and retire them on close', async function(assert) {
+  const firstId = openWindow('blank.html');
+  const secondId = openWindow('blank.html');
+  try {
+    const first = getWindow(firstId);
+    const second = getWindow(secondId);
+    await first.ready;
+    await second.ready;
+    const a = first.context;
+    const b = second.context;
+    first.dom.body.textContent = 'Managed timer source';
+    second.dom.body.textContent = 'Independent timer source';
+
+    const token = { name: 'managed timer argument' };
+    const frames = [];
+    const timeoutReceivers = [];
+    const requestFrame = a.requestAnimationFrame;
+    assert.equal(a.requestAnimationFrame, requestFrame);
+    const draw = requestFrame.bind(a);
+    for(let index = 0; index < 12; index++) {
+      draw(timestamp => frames.push([index, timestamp]));
+      a.setTimeout(function(value) { timeoutReceivers.push(this === a && value === token); }, 0, token);
+    }
+    await assert.waitFor(() => frames.length === 12 && timeoutReceivers.length === 12, 'both sets of browser callbacks finish');
+    assert.deepEqual(frames.map(([index]) => index), Array.from({ length: 12 }, (_, index) => index));
+    assert.ok(frames.every(([, timestamp]) => Number.isFinite(timestamp)));
+    assert.ok(timeoutReceivers.every(Boolean));
+
+    let canceled = 0;
+    let retired = 0;
+    let neighbor = 0;
+    const canceledTimeout = a.setTimeout(() => { canceled++; }, 1);
+    a.clearInterval(canceledTimeout);
+    const canceledInterval = a.setInterval(() => { canceled++; }, 1);
+    a.clearTimeout(canceledInterval);
+    a.setInterval(() => { retired++; }, 10);
+    const keep = b.setInterval(() => { neighbor++; }, 10);
+    await assert.waitFor(() => retired > 0 && neighbor > 0, 'both real windows deliver interval callbacks');
+    assert.equal(await closeWindow(firstId), true);
+    const stopped = retired;
+    const progress = neighbor;
+    await assert.waitFor(() => neighbor >= progress + 3, 'the second window continues to deliver callbacks');
+    b.clearInterval(keep);
+    assert.equal(retired, stopped);
+    assert.equal(canceled, 0);
+  } finally {
+    if(getWindow(firstId)) await closeWindow(firstId);
+    if(getWindow(secondId)) await closeWindow(secondId);
+  }
+}, { tags: ['command-window', 'windows', 'managed-window-timers'], timeout_ms: 35000 });
 
 tests.add('window helpers return false for unknown IDs', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_TEST_HELPER.createWindowsHarness();
-  var windows = harness.windows;
+  const { windows } = jsl.inter;
 
   assert.equal(windows.openWindowDevTools(99), false);
   assert.equal(windows.getWindowMediaSourceId(99), false);
@@ -182,805 +173,907 @@ tests.add('window helpers return false for unknown IDs', function(assert) {
   assert.equal(windows.getWindowSize(99), false);
   assert.equal(windows.getWindowPos(99), false);
   assert.equal(windows.printWindowToPdf(99, {}), false);
-}, { tags: ['unit', 'windows'] });
+}, { tags: ['command-window', 'windows', 'managed-windows'] });
 
-tests.add('active window helpers and closeWindows side effects work', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_TEST_HELPER.createWindowsHarness();
-  var windows = harness.windows;
+tests.add('active window helpers follow the most recently opened surviving window', async function(assert) {
+  const { windows } = jsl.inter;
+  const first = windows.openWindow('blank.html');
+  const second = windows.openWindow('blank.html');
+  try {
+    await windows.getWindow(first).ready;
+    await windows.getWindow(second).ready;
+    assert.equal(windows.getCurrentWindow().wid, second);
+    assert.equal(windows.gcw().wid, second);
+    windows.closeWindows(second);
+    await assert.waitFor(() => !windows.getWindow(second), 'second window closes');
+    assert.equal(windows.getCurrentWindow().wid, first);
+  } finally {
+    await windows.closeWindow(second);
+    await windows.closeWindow(first);
+  }
+}, { tags: ['command-window', 'windows', 'managed-windows'] });
 
-  assert.equal(windows.getWindow(1), windows.open_windows[1]);
-  assert.equal(windows.getCurrentWindow(), windows.open_windows[1]);
-  assert.equal(windows.gcw(), windows.open_windows[1]);
-
-  windows.closeWindows(2);
-  assert.deepEqual(harness.close_window_calls, [2]);
-  assert.equal(harness.jsl.no_ans, true);
-  assert.equal(harness.jsl.ignore_output, true);
-}, { tags: ['unit', 'windows'] });
-
-tests.add('internal active-window bookkeeping updates language and closed windows', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_TEST_HELPER.createWindowsHarness();
-  var windows = harness.windows;
-
-  windows._setActiveWindow(2);
-  assert.equal(windows.active_window, 2);
-  windows._setActiveWindow(99);
-  assert.equal(windows.active_window, -1);
-
-  windows._updateLanguage();
-  assert.ok(harness.log.some(function(entry) {
-    return entry[0] === 'lang' && entry[1] === 1 && entry[2] === false;
-  }));
-  assert.ok(harness.log.some(function(entry) {
-    return entry[0] === 'lang' && entry[1] === 2 && entry[2] === false;
-  }));
-
-  windows.active_window = 1;
-  windows._closedWindow(1);
-  assert.equal(windows.getWindow(1), false);
-  assert.ok(harness.log.some(function(entry) {
-    return entry[0] === 'closed' && entry[1] === 1;
-  }));
-}, { tags: ['unit', 'windows'] });
-
-tests.add('openCanvas readiness wait propagates execution cancellation without polling', async function(assert) {
-  let timers = 0;
-  let clears = 0;
-  let registrations = 0;
-  let waits = 0;
-  let closes = 0;
-  const closed = new AbortController();
-  const jsl = {
-    inter: { env: {} },
-    _setTimeout() { timers++; return 1; },
-    _clearTimeout() { clears++; },
-    addForCleanup() { registrations++; return () => { registrations--; }; },
-    async awaitResource(pending) {
-      if(++waits === 1) return pending;
-      throw new Error('Execution interrupted.');
+tests.add('window language updates and active-window fallback apply to real documents', async function(assert) {
+  const { windows, lang } = jsl.inter;
+  const language_before = lang.lang;
+  const next_language = language_before === 'rs' ? 'en' : 'rs';
+  const first = openWindow('blank.html');
+  const second = openWindow('blank.html');
+  try {
+    const first_win = getWindow(first);
+    const second_win = getWindow(second);
+    await first_win.ready;
+    await second_win.ready;
+    assert.equal(windows.gcw().wid, second);
+    lang.lang = next_language;
+    windows._updateLanguage();
+    for(const win of [first_win, second_win]) {
+      assert.equal(win.lang_styles.cssRules[1].selectorText, 'lang.' + next_language);
     }
-  };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  windows.openWindow = () => 1;
-  windows.open_windows[1] = {
-    ready: Promise.resolve(), context: {},
-    _closedSignal: () => closed.signal,
-    close() { closes++; }
-  };
-  await assert.rejects(windows.openCanvas(), /interrupted/);
-  assert.equal(timers, 1);
-  assert.equal(clears, 1);
-  assert.equal(registrations, 0);
-  assert.equal(closes, 1);
-}, { tags: ['unit', 'windows', 'async'] });
+    let closed = 0;
+    second_win.onClosed = () => { closed++; };
+    assert.equal(await closeWindow(second), true);
+    assert.equal(closed, 1);
+    assert.equal(windows.gcw().wid, first);
+  } finally {
+    await closeWindow(first);
+    await closeWindow(second);
+    lang.lang = language_before;
+    windows._updateLanguage();
+  }
+}, { tags: ['command-window', 'windows', 'managed-window-lifecycle'] });
 
-tests.add('documentation startup reports a window title failure to its caller', async function(assert) {
-  const { windows, jsl } = PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_TEST_HELPER.createWindowsHarness();
-  const win = windows.open_windows[1];
-  const title_failure = Error('Documentation title failed');
-  const rejected_title = Promise.reject(title_failure);
-  rejected_title.catch(() => {});
-  windows.openWindow = () => 1;
-  windows._prepareWindow = async () => win;
-  jsl.inter.lang = { currentString: () => 'Documentation' };
-  win.context = { location: {} };
-  win.setTitle = () => rejected_title;
+tests.add('Canvas startup retires a closed view and a new canvas can load', async function(assert) {
+  const { windows, lang } = jsl.inter;
+  const baseline = new Set(jsl.cleanup_registry);
+  const pending = openCanvas().then(() => null, error => error.message);
+  const retired = windows.gcw();
+  try {
+    assert.equal(await closeWindow(retired.wid), true);
+    assert.equal(await pending, lang.string(785));
+    assert.equal(getWindow(retired.wid), false);
+    assert.equal(retired.dom, undefined);
+    assert.deepEqual(jsl.cleanup_registry.filter(entry => !baseline.has(entry)), []);
+    const canvas = await openCanvas();
+    assert.equal(canvas.svg.id, 'd3-svg');
+    assert.equal(canvas.canvas.id, 'd3-canvas');
+    assert.equal(typeof canvas.d3.select, 'function');
+  } finally {
+    const current = windows.gcw();
+    if(current && current.wid !== retired.wid) await closeWindow(current.wid);
+    await closeWindow(retired.wid);
+  }
+}, { tags: ['command-window', 'windows', 'managed-window-lifecycle'], timeout_ms: 25000 });
 
-  await assert.rejects(windows.openDocumentation('sample'), /Documentation title failed/);
-});
+addWindowRendererTest(tests, 'documentation startup reports a window title failure to its caller', async function(assert, observe) {
+  const { windows, lang } = jsl.inter;
+  const opening = openDocumentation('file-system');
+  const failure = assert.rejects(opening, /JSLAB test documentation title delivery failed/);
+  const window = windows.gcw();
+  let title;
+  try {
+    observe.figure(window, {
+      async setTitle(proceed, value) {
+        await proceed();
+        title = value;
+        throw Error('JSLAB test documentation title delivery failed');
+      }
+    });
+    await failure;
+    assert.equal(title, lang.currentString(533));
+    assert.equal(window.context.location.hash, '#file-system');
+  } finally {
+    await window.close();
+  }
+}, { tags: ['windows', 'window-startup'] });
 
-tests.add('Discourse sets its managed title before the blank page navigates away', async function(assert) {
-  const { windows, jsl } = PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_TEST_HELPER.createWindowsHarness();
+addWindowRendererTest(tests, 'Discourse sets its managed title before the blank page navigates away', async function(assert, observe) {
+  const { windows, lang } = jsl.inter;
+  const opening = openDiscourse();
+  const window = windows.gcw();
   const actions = [];
-  const win = windows.open_windows[1];
-  win.wid = 1;
-  windows.openWindow = () => 1;
-  windows._prepareWindow = async () => win;
-  jsl.inter.lang = { currentString: () => 'Discourse' };
-  win.setTitle = title => actions.push(title);
-  win.context = {
-    document: { getElementById: () => ({}) },
-    location: { set href(url) { actions.push(url); } },
-    get wid() {
-      if(actions.length) assert.fail('Navigation made the blank context inaccessible');
-      return 1;
-    }
-  };
-
-  await windows.openDiscourse();
-  assert.deepEqual(actions, ['Discourse', 'https://discourse.jsl.pr-dc.com/']);
-}, { tags: ['unit', 'windows', 'async'] });
+  try {
+    observe.figure(window, {
+      async setTitle(proceed, title) {
+        const result = await proceed();
+        actions.push(title);
+        return result;
+      }
+    });
+    observe.contextRead(window, {
+      location(read) {
+        const location = read();
+        return new Proxy(Object.create(null), {
+          set(_target, member, value) {
+            if(member === 'href') {
+              actions.push(value);
+              return Reflect.set(location, 'hash', '#jslab-discourse-navigation');
+            }
+            return Reflect.set(location, member, value);
+          }
+        });
+      }
+    });
+    await opening;
+    assert.deepEqual(actions, [lang.currentString(534), 'https://discourse.jsl.pr-dc.com/']);
+    assert.ok(window.dom);
+  } finally {
+    await window.close();
+  }
+}, { tags: ['windows', 'window-startup'] });
 
 tests.add('webpage setup refuses navigation after its blank window is retired', async function(assert) {
-  const { windows, jsl } = PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_TEST_HELPER.createWindowsHarness();
-  const win = windows.open_windows[1];
-  win.wid = 1;
-  windows.openWindow = () => 1;
-  windows._prepareWindow = async () => win;
-  jsl.inter.lang = { string: String };
-  win.context = {
-    document: { getElementById: () => ({}) },
-    location: { set href(_url) { assert.fail('Navigated a retired window'); } }
-  };
-
-  const opening = windows.openWebpage('about:blank');
-  queueMicrotask(() => { delete windows.open_windows[1]; });
-  await assert.rejects(opening, /785/);
-}, { tags: ['unit', 'windows', 'async'] });
+  const { windows, lang } = jsl.inter;
+  const opening = openWebpage('about:blank#retired-navigation').then(() => null, error => error.message);
+  const win = windows.gcw();
+  try {
+    assert.equal(await closeWindow(win.wid), true);
+    assert.equal(await opening, lang.string(785));
+    assert.equal(getWindow(win.wid), false);
+    assert.equal(win.dom, undefined);
+  } finally {
+    await closeWindow(win.wid);
+  }
+}, { tags: ['command-window', 'windows', 'managed-window-lifecycle'] });
 
 tests.add('workspace clear closes unfinished auxiliary documents without initializing them', async function(assert) {
-  for(const method of ['openCanvas', 'openPlotlyjs', 'openWindowBlank', 'openDocumentation', 'openWindow3D', 'showMermaidGraph']) {
-    const workspace = new AbortController();
-    const closed = new AbortController();
-    const jsl = {
-      awaitResource: promise => promise,
-      inter: { lang: { string: String }, execution: { signal: () => workspace.signal } }
-    };
-    const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-    windows.openWindow = () => 1;
-    let finish_load;
-    let closes = 0;
-    windows.open_windows[1] = {
-      wid: 1,
-      ready: new Promise(resolve => { finish_load = resolve; }),
-      _closedSignal: () => closed.signal,
-      _rejectClosed: () => closed.abort(),
-      onClosed() {},
-      close() { closes++; windows._closedWindow(1); },
-      get context() { assert.fail('Read the context of a retired window'); }
-    };
-    const opening = windows[method]().then(() => 'opened', error => error.name);
-    const afterTurn = require('node:timers/promises').setImmediate;
+  const { execution, windows } = jsl.inter;
+  for(const [method, args] of [
+    ['openCanvas', []], ['openPlotlyjs', []], ['openWindowBlank', []],
+    ['openDocumentation', []], ['openWindow3D', []],
+    ['showMermaidGraph', ['graph TD; A --> B']]
+  ]) {
+    const opening = windows[method](...args).then(() => 'opened', error => error.name);
+    const win = windows.gcw();
+    assert.ok(win, method + ' creates a window');
     try {
-      workspace.abort();
-      assert.equal(await Promise.race([opening, afterTurn('pending')]), 'JslabInterrupted', method);
-      assert.equal(closes, 1);
-      assert.equal(windows.getWindow(1), false);
+      execution.clearWorkspaceResources();
+      assert.equal(await opening, 'JslabInterrupted', method);
+      assert.equal(windows.getWindow(win.wid), false, method);
+      assert.equal(win._closedSignal().aborted, true, method);
+      assert.equal(win.dom, undefined, method + ' does not initialize the retired document');
     } finally {
-      finish_load();
-      await opening;
+      await windows.closeWindow(win.wid);
     }
   }
-}, { tags: ['unit', 'windows', 'async'] });
+}, { tags: ['command-window', 'windows', 'managed-windows'], timeout_ms: 30000 });
 
-tests.add('window dependency waiting clears its poll on timeout or tab close', async function(assert) {
-  const callbacks = new Map();
-  let next_timer = 0;
-  const jsl = {
-    inter: { env: {}, lang: { string: id => 'message-' + id } },
-    _setTimeout(callback, interval) {
-      assert.ok(interval <= 25);
-      callbacks.set(++next_timer, callback);
-      return next_timer;
-    },
-    _clearTimeout(id) { callbacks.delete(id); },
-    addForCleanup() { return () => {}; },
-    awaitResource: promise => promise
-  };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  const close = new AbortController();
-  windows.open_windows[1] = {
-    _lifecycle_token: Symbol(),
-    _closedSignal: () => close.signal,
-    _rejectClosed: () => close.abort(),
-    onClosed() {}
-  };
-  await assert.rejects(windows._waitForWindowCondition(1, () => false, 0), /message-787/);
-  const pending = assert.rejects(windows._waitForWindowCondition(1, () => false), /message-785/);
-  windows._closedWindow(1);
-  const callbacks_after_close = callbacks.size;
-  callbacks.get(1)?.();
-  await pending;
-  assert.equal(callbacks_after_close, 0);
-  assert.equal(callbacks.size, 0);
-  assert.equal(next_timer, 1);
-}, { tags: ['unit', 'windows', 'async'] });
+tests.add('window dependency polling stops on timeout and window closure', async function(assert) {
+  const { windows, lang } = jsl.inter;
+  const wid = windows.openWindow('blank.html');
+  try {
+    await windows.getWindow(wid).ready;
+    let checks = 0;
+    const condition = () => { checks++; return false; };
+    const timed_out = await windows._waitForWindowCondition(wid, condition, 35)
+      .then(() => null, error => error.message);
+    assert.equal(timed_out, lang.string(787));
+    assert.ok(checks > 1);
+    const pending = windows._waitForWindowCondition(wid, condition)
+      .then(() => null, error => error.message);
+    await windows.closeWindow(wid);
+    assert.equal(await pending, lang.string(785));
+    const final_checks = checks;
+    await new Promise(resolve => setTimeout(resolve, 75));
+    assert.equal(checks, final_checks);
+  } finally {
+    await windows.closeWindow(wid);
+  }
+}, { tags: ['command-window', 'windows', 'managed-windows'] });
 
 tests.add('a ready window closes through the environment window API', async function(assert) {
-  const calls = [];
-  const jsl = { awaitResource: promise => promise, inter: { env: {
-    pathIsAbsolute: () => true,
-    checkFile: () => true,
-    openWindow: () => [{ document: {} }, Promise.resolve()],
-    closeWindow: wid => {
-      calls.push(wid);
-      return true;
-    }
-  } } };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  jsl.inter.windows = windows;
-  const wid = windows.openWindow('/test.html');
-  const win = windows.open_windows[wid];
-  win._onReady = () => win._readyResolve(true);
-  assert.equal(await win.close(), true);
-  assert.deepEqual(calls, [wid]);
-}, { tags: ['unit', 'windows'] });
+  const { windows } = jsl.inter;
+  const wid = windows.openWindow('blank.html');
+  const win = windows.getWindow(wid);
+  try {
+    assert.equal(await win.ready, true);
+    assert.ok(win.dom.body);
+    let closes = 0;
+    win.onClosed = () => { closes++; };
+    assert.equal(await win.close(), true);
+    assert.equal(windows.getWindow(wid), false);
+    assert.equal(closes, 1);
+    assert.equal(await win.close(), false);
+    assert.equal(await win.getSize(), false);
+  } finally {
+    await windows.closeWindow(wid);
+  }
+}, { tags: ['command-window', 'windows', 'managed-windows'] });
 
 tests.add('a loading window closes without waiting for document readiness', async function(assert) {
-  const calls = [];
-  const jsl = { awaitResource: promise => promise, inter: { env: {
-    pathIsAbsolute: () => true,
-    checkFile: () => true,
-    openWindow: () => [{ document: {} }, new Promise(() => {})],
-    closeWindow: wid => {
-      calls.push(wid);
-      return true;
-    }
-  } } };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  jsl.inter.windows = windows;
-  const wid = windows.openWindow('/loading.html');
-  const result = await Promise.race([
-    windows.open_windows[wid].close(),
-    new Promise(resolve => setTimeout(() => resolve('blocked'), 100))
-  ]);
-  assert.equal(result, true);
-  assert.deepEqual(calls, [wid]);
-}, { tags: ['unit', 'windows'] });
+  const { windows, lang } = jsl.inter;
+  const wid = windows.openWindow('blank.html');
+  const win = windows.getWindow(wid);
+  const closed = win.ready.then(() => null, error => error.message);
+  try {
+    assert.equal(await win.close(), true);
+    assert.equal(await closed, lang.string(785));
+    assert.equal(windows.getWindow(wid), false);
+    assert.equal(win._closedSignal().aborted, true);
+  } finally {
+    await windows.closeWindow(wid);
+  }
+}, { tags: ['command-window', 'windows', 'managed-windows'] });
 
 tests.add('window readiness survives the internal module view wrapping registry instances', async function(assert) {
-  const jsl = { inter: { env: { pathIsAbsolute: () => true, checkFile: () => true,
-    openWindow: () => [{ document: {} }, Promise.resolve()] } } };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  const views = new Map();
-  jsl.inter.windows = new Proxy(windows, { get(target, key) {
-    if(key !== 'open_windows') {
-      return target[key];
-    }
-    return new Proxy(target.open_windows, { get(registry, id) {
-      if(!registry[id]) {
-        return undefined;
-      }
-      if(!views.has(registry[id])) {
-        views.set(registry[id], new Proxy(registry[id], {}));
-      }
-      return views.get(registry[id]);
-    } });
-  } });
-  const wid = windows.openWindow('/figure.html');
-  const win = windows.open_windows[wid];
-  win._onReady = () => win._readyResolve(true);
-  assert.equal(await Promise.race([win.ready, new Promise(resolve => setTimeout(() => resolve(false), 100))]), true);
-}, { tags: ['unit', 'windows'] });
+  const wid = openWindow('blank.html');
+  try {
+    const win = jsl.inter.windows.open_windows[wid];
+    assert.equal(await win.ready, true);
+    assert.ok(win.dom.body);
+    assert.equal(win.wid, getWindow(wid).wid);
+  } finally {
+    await closeWindow(wid);
+  }
+}, { tags: ['command-window', 'windows', 'managed-windows'] });
 
-tests.add('Closing a loading window settles readiness before running close callbacks', async function(assert) {
-  const jsl = { awaitResource: promise => promise, inter: {
-    lang: { string: () => 'The window closed before it was ready.' },
-    env: {
-      pathIsAbsolute: () => true,
-      checkFile: () => true,
-      openWindow: () => [{ document: {} }, new Promise(() => {})]
-    }
-  } };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  jsl.inter.windows = windows;
-  const survivor = windows.openWindow('/survivor.html');
-  const id = windows.openWindow('/loading.html');
+tests.add('Closing a loading window retires it before calling its close handler', async function(assert) {
+  const { windows, lang } = jsl.inter;
+  const survivor = windows.openWindow('blank.html');
+  const id = windows.openWindow('blank.html');
   const win = windows.getWindow(id);
-  const focus = assert.rejects(win.focus(), /closed before it was ready/);
-  win.onClosed = () => { throw new Error('close callback failed'); };
-  assert.throws(() => windows._closedWindow(id), /close callback failed/);
-  await focus;
-  assert.equal(windows.getWindow(id), false);
-  assert.equal(String(windows.active_window), String(survivor));
-}, { tags: ['unit', 'windows', 'async'] });
-
-tests.add('Closing all windows waits until every original window has been handled before surfacing errors', function(assert) {
-  const { windows, jsl } = PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_TEST_HELPER.createWindowsHarness();
-  const closed = [];
-  const replacement = { _lifecycle_token: Symbol() };
-  windows.open_windows[1].onClosed = () => {
-    windows.open_windows[3] = replacement;
-    throw Error('close callback failed');
+  let closed;
+  const focus = win.focus().then(() => null, error => error.message);
+  win.onClosed = () => {
+    closed = [win._closedSignal().aborted, windows.getWindow(id), windows.gcw().wid];
+    throw new Error('close callback failed');
   };
-  windows.open_windows[2].onClosed = () => closed.push(2);
-  windows.open_windows[3] = { _lifecycle_token: Symbol(), onClosed() { assert.fail('Closed the replaced entry'); } };
-  jsl.inter.env.closeWindow = id => windows._closedWindow(id);
-  assert.throws(() => windows._closeAllWindows(), /close callback failed/);
-  assert.deepEqual(closed, [2]);
-  assert.equal(windows.getWindow(1), false);
-  assert.equal(windows.getWindow(2), false);
-  assert.equal(windows.getWindow(3), replacement);
-});
+  try {
+    assert.equal(await win.close().then(() => null, error => error.message), 'close callback failed');
+    assert.equal(await focus, lang.string(785));
+    assert.deepEqual(closed, [true, false, survivor]);
+    assert.equal(await windows.getWindow(survivor).ready, true);
+  } finally {
+    await windows.closeWindow(id);
+    await windows.closeWindow(survivor);
+  }
+}, { tags: ['command-window', 'windows', 'managed-windows'] });
+
+tests.add('Closing all windows finishes the original snapshot and preserves newly opened windows', async function(assert) {
+  const { windows } = jsl.inter;
+  const first = openWindow('blank.html');
+  const second = openWindow('blank.html');
+  let replacement;
+  try {
+    await getWindow(first).ready;
+    await getWindow(second).ready;
+    const handled = [];
+    getWindow(first).onClosed = () => {
+      handled.push(first);
+      replacement = openWindow('blank.html');
+      throw Error('close callback failed');
+    };
+    getWindow(second).onClosed = () => { handled.push(second); };
+    assert.throws(() => windows._closeAllWindows(), /close callback failed/);
+    assert.deepEqual(handled, [first, second]);
+    assert.equal(getWindow(first), false);
+    assert.equal(getWindow(second), false);
+    assert.equal(await getWindow(replacement).ready, true);
+  } finally {
+    await closeWindow(first);
+    await closeWindow(second);
+    if(replacement) await closeWindow(replacement);
+  }
+}, { tags: ['command-window', 'windows', 'managed-window-lifecycle'], timeout_ms: 20000 });
+
+tests.add('Managed windows reopen repeatedly while earlier renderers finish closing', async function(assert) {
+  const { windows } = jsl.inter;
+  const original = Object.keys(windows.open_windows);
+  const owned = [];
+  const closing = [];
+  try {
+    for(let round = 0; round < 4; round++) {
+      const pair = [openWindow('blank.html'), openWindow('blank.html')];
+      owned.push(...pair);
+      await jsl._Promise.all(pair.map(async id => {
+        const owner = getWindow(id);
+        await owner.ready;
+        assert.ok(owner.dom.body);
+        assert.equal(getWindow(id), owner);
+      }));
+      closing.push(...pair.map(id => closeWindow(id)));
+    }
+    const results = await jsl._Promise.all(closing);
+    assert.equal(results.length, owned.length);
+    assert.ok(results.every(result => result === true));
+    assert.deepEqual(Object.keys(windows.open_windows), original);
+  } finally {
+    await jsl._Promise.allSettled([...closing, ...owned.map(id => closeWindow(id))]);
+  }
+}, { tags: ['command-window', 'windows', 'managed-window-lifecycle'], timeout_ms: 25000 });
 
 tests.add('A rejecting async window close callback is reported once and leaves other windows free to close', async function(assert) {
-  const { windows, jsl, log } = PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_TEST_HELPER.createWindowsHarness();
-  const reports = [];
-  const failure = Error('async window cleanup failed');
-  let rejectCleanup, reads = 0;
-  const cleanup = {
-    get then() {
-      if(++reads > 1) throw Error('then read twice');
-      return (_resolve, reject) => { rejectCleanup = reject; };
-    }
-  };
-  let closeCalls = 0;
-  windows.open_windows[1].onClosed = () => {
-    closeCalls++;
-    return cleanup;
-  };
-  jsl.inter.env.error = (message, throwFlag) => reports.push([message, throwFlag]);
-  jsl.inter.env.closeWindow = id => windows._closedWindow(id);
-  assert.equal(windows._closeAllWindows(), true);
-  windows._closedWindow(1);
-  assert.equal(closeCalls, 1);
-  assert.deepEqual(log, [['closed', 2]]);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(reads, 1);
-  rejectCleanup(failure);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(reports, [['Error: async window cleanup failed', false]]);
-}, { tags: ['unit', 'windows', 'async'] });
-
-tests.add('A ready window handle refuses operations after its ID belongs to another window', async function(assert) {
-  const calls = [];
-  const added = [];
-  const jsl = { awaitResource: promise => promise, inter: {
-    lang: { string: id => 'message-' + id },
-    env: {
-      allocateWindowId: () => 1,
-      pathIsAbsolute: () => true,
-      checkFile: () => true,
-      openWindow: () => [{ document: {
-        createElement: tag => ({ tag }),
-        head: { appendChild: element => added.push(element) }
-      } }, Promise.resolve()],
-      setWindowTitle: (wid, title) => calls.push([wid, title]),
-      closeWindow: () => assert.fail('A stale handle closed a replacement window')
-    }
-  } };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  jsl.inter.windows = windows;
-  const open = async () => {
-    const win = windows.getWindow(windows.openWindow('/test.html'));
-    win._onReady = () => win._readyResolve(true);
-    win.addUI();
-    await win.ready;
-    return win;
-  };
-  const first = await open();
-  const rename = first.setTitle('stale');
-  windows._closedWindow(first.wid);
-  const replacement = await open();
-  assert.equal(await rename, false);
-  assert.equal(await first.close(), false);
-  assert.equal(await first.startVideoRecording(), false);
-  first.addScript('retired.js');
-  first.addLinkStylesheet('retired.css');
-  replacement.addUI();
-  await replacement.setTitle('live');
-  assert.deepEqual(calls, [[1, 'live']]);
-  assert.deepEqual(added, [
-    { tag: 'script', src: '../js/windows/ui.js' },
-    { tag: 'link', rel: 'stylesheet', href: '../css/ui.css' }
-  ]);
-});
-
-tests.add('Closing a window settles in-flight host operations without reporting late failures', async function(assert) {
-  let fail_print;
-  const printed = () => new Promise((_resolve, reject) => { fail_print = reject; });
-  const jsl = { awaitResource: promise => promise, inter: {
-    lang: { string: String },
-    env: { pathIsAbsolute: () => true, checkFile: () => true,
-      openWindow: () => [{ document: {} }, Promise.resolve()], printWindowToPdf: printed }
-  } };
-  const windows = jsl.inter.windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  const win = windows.getWindow(windows.openWindow('/test.html'));
-  win._onReady = () => win._readyResolve(true);
-  await win.ready;
-
-  const live_print = assert.rejects(win.printToPdf({}), /Live print failed/);
-  await Promise.resolve();
-  fail_print(Error('Live print failed'));
-  await live_print;
-
-  const pending = win.printToPdf({});
-  await Promise.resolve();
-  windows._closedWindow(win.wid);
-  const tick = require('node:timers/promises').setImmediate;
-  assert.equal(await Promise.race([pending, tick('still printing')]), false);
-  fail_print(Error('Preview closed while printing'));
-  await tick();
-}, { tags: ['unit', 'windows', 'async'] });
-
-tests.add('Closing a recording source window cancels startup and stops a late media stream', async function(assert) {
-  const cleanups = new Set();
-  let enter, grant, stopped = 0, recorders = 0;
-  const acquiring = new Promise(resolve => { enter = resolve; });
-  const jsl = { awaitResource: promise => promise, inter: {
-    lang: { string: String },
-    env: { pathIsAbsolute: () => true, checkFile: () => true,
-      openWindow: () => [{ document: {} }, Promise.resolve()],
-      getWindowMediaSourceId: () => 'window:test',
-      isRecordingTypeSupported: () => true,
-      createMediaRecorder() { recorders++; throw Error('Recorder created after window closed'); },
-      navigator: { mediaDevices: { getUserMedia() {
-        return new Promise(resolve => { grant = resolve; enter(); });
-      } } }
-    }
-  }, addForCleanup(_resource, cleanup) {
-    cleanups.add(cleanup);
-    return () => cleanups.delete(cleanup);
-  } };
-  const windows = jsl.inter.windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  jsl.inter.device = new PRDC_JSLAB_LIB_DEVICE(jsl);
-  const id = windows.openWindow('/test.html');
-  const win = windows.getWindow(id);
-  win._onReady = () => win._readyResolve(true);
-  await win.ready;
-
-  const tick = require('node:timers/promises').setImmediate;
-  const recording = windows.startWindowVideoRecording(id);
+  const { windows } = jsl.inter;
+  const first = windows.openWindow('blank.html');
+  const second = windows.openWindow('blank.html');
+  const win = windows.getWindow(first);
+  const survivor = windows.getWindow(second);
   try {
-    await acquiring;
-    windows._closedWindow(id);
-    assert.equal(await Promise.race([recording, tick('still acquiring media')]), false);
-    assert.equal(cleanups.size, 0);
+    await win.ready;
+    await survivor.ready;
+    let reject_cleanup;
+    let reads = 0;
+    let close_calls = 0;
+    win.onClosed = () => {
+      close_calls++;
+      return {
+        get then() {
+          if(++reads > 1) throw Error('then read twice');
+          return (_resolve, reject) => { reject_cleanup = reject; };
+        }
+      };
+    };
+    assert.equal(await win.close(), true);
+    assert.equal(await survivor.close(), true);
+    assert.equal(await win.close(), false);
+    assert.equal(close_calls, 1);
+    assert.equal(reads, 1);
+    reject_cleanup(Error('async window cleanup failed'));
+    await new jsl._Promise(resolve => jsl._setTimeout(resolve, 0));
   } finally {
-    grant?.({ getTracks: () => [{ stop() { stopped++; } }] });
+    await windows.closeWindow(first);
+    await windows.closeWindow(second);
   }
-  await tick();
-  assert.equal(recorders, 0);
-  assert.equal(stopped, 1);
-}, { tags: ['unit', 'windows', 'async'] });
+}, { tags: ['command-window', 'windows', 'managed-windows'],
+  expected_command_errors: [/^Error: (?:Error: )?async window cleanup failed(?:\n|$)/] });
 
-tests.add('Plotly initialization is cancelled if the window is replaced during document readiness', async function(assert) {
-  const jsl = { awaitResource: promise => promise, inter: { lang: { string: id => 'message-' + id } } };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  windows.openWindow = () => 1;
-  let finish_load;
-  const closed = new AbortController();
-  windows.open_windows[1] = {
-    ready: new Promise(resolve => { finish_load = resolve; }),
-    _closedSignal: () => closed.signal
-  };
-  const plot = windows.openPlotlyjs();
-  windows.open_windows[1] = { get context() { assert.fail('Read a replacement window context'); } };
-  finish_load();
-  await assert.rejects(plot, /message-785/);
-});
+tests.add('Retired window handles refuse operations while live windows retain their documents', async function(assert) {
+  const first = openWindow('blank.html');
+  const second = openWindow('blank.html');
+  try {
+    const retired = getWindow(first);
+    const survivor = getWindow(second);
+    await retired.ready;
+    await survivor.ready;
+    const retired_assets = retired.dom.head.children.length;
+    const active_assets = survivor.dom.head.children.length;
+    const closing = closeWindow(first);
+    assert.equal(await closing, true);
+    assert.equal(await retired.setTitle('Retired window'), false);
+    assert.equal(await retired.close(), false);
+    assert.equal(await retired.startVideoRecording(), false);
+    retired.addScript('retired.js');
+    retired.addLinkStylesheet('retired.css');
+    assert.equal(retired.dom.head.children.length, retired_assets);
+    assert.equal(survivor.dom.head.children.length, active_assets);
+    await survivor.setTitle('Still open');
+    const frame = survivor.context.frameElement;
+    const caption = frame?.closest('[data-window-id]')?.querySelector('.web-window-title');
+    assert.equal(caption?.textContent ?? survivor.dom.title, 'Still open');
+    assert.equal(getWindow(second).wid, second);
+  } finally {
+    await closeWindow(first);
+    await closeWindow(second);
+  }
+}, { tags: ['command-window', 'windows', 'managed-window-lifecycle'], timeout_ms: 25000 });
 
-tests.add('Mermaid initialization closes its window when the graph viewer fails to load', async function(assert) {
-  const { windows } = PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_TEST_HELPER.createWindowsHarness();
-  const win = windows.open_windows[1];
-  const other_window = windows.open_windows[2];
-  windows.openWindow = () => 1;
-  windows._prepareWindow = async () => win;
-  windows._waitForWindowCondition = async () => { throw Error('Viewer timed out'); };
-  win.context = { document: { getElementById: () => ({}) } };
-  win.close = () => windows._closedWindow(1);
+tests.add('Closing a window settles an in-flight PDF export', async function(assert) {
+  const wid = openWindow('blank.html');
+  try {
+    const win = getWindow(wid);
+    await win.ready;
+    win.dom.body.innerHTML = '<p>Managed window print content</p>'.repeat(400);
+    const pending = win.printToPdf({ pageSize: 'A4', printBackground: true });
+    await jsl._Promise.resolve();
+    assert.equal(await closeWindow(wid), true);
+    assert.equal(await pending, false);
+    assert.equal(await win.printToPdf({}), false);
+  } finally {
+    await closeWindow(wid);
+  }
+}, { tags: ['command-window', 'windows', 'managed-window-lifecycle'], timeout_ms: 20000 });
 
-  await assert.rejects(windows.showMermaidGraph('graph TD; A --> B;'), /Viewer timed out/);
-  assert.equal(windows.getWindow(1), false);
-  assert.equal(windows.getWindow(2), other_window);
-});
+addDeviceMediaTest(tests, 'Closing a recording source window cancels startup and stops a late media stream', async function(assert, media) {
+  const { windows } = jsl.inter;
+  const cleanup_count = jsl.cleanup_registry.length;
+  const id = openWindow('blank.html');
+  const window = getWindow(id);
+  let settled = false;
+  try {
+    await window.ready;
+    await window.setTitle('JSLAB recording source ' + Date.now());
+    await window.show();
+    const opening = windows.startWindowVideoRecording(id, { mimeType: 'video/webm' }).then(result => {
+      settled = true;
+      return result;
+    });
+    const request = await media.requested(0);
+    assert.ok(request.video.mandatory.chromeMediaSourceId.startsWith('window:'));
+    await window.close();
+    await assert.waitFor(() => settled, 'the closed source to release its pending recording before media arrives');
+    assert.equal(await opening, false);
+    assert.equal(jsl.cleanup_registry.length, cleanup_count);
+    media.deliver();
+    const status = await media.waitForTracks(['ended']);
+    assert.equal(status.recorder_starts, 0);
+  } finally {
+    await window.close();
+  }
+}, { tags: ['windows', 'window-startup'], gui_requires: ['native-figure-media'] });
+
+tests.add('Closing Plotly during document readiness leaves subsequent plots usable', async function(assert) {
+  const { windows, lang } = jsl.inter;
+  const opening = openPlotlyjs().then(() => null, error => error.message);
+  const retired = windows.gcw();
+  let live;
+  try {
+    assert.equal(await closeWindow(retired.wid), true);
+    assert.equal(await opening, lang.string(785));
+    assert.equal(retired.dom, undefined);
+    const next = openPlotlyjs();
+    live = windows.gcw();
+    const context = await next;
+    assert.ok(live.wid !== retired.wid);
+    assert.ok(typeof context.Plotly.newPlot === 'function');
+    assert.equal(context.plot_cont.id, 'plot-cont');
+    assert.equal(await retired.close(), false);
+    assert.equal(getWindow(live.wid).wid, live.wid);
+  } finally {
+    await closeWindow(retired.wid);
+    if(live) await closeWindow(live.wid);
+  }
+}, { tags: ['command-window', 'windows', 'managed-window-lifecycle'], timeout_ms: 25000 });
+
+tests.add('Mermaid initialization closes its window when the graph viewer is unavailable', async function(assert) {
+  const { windows, lang } = jsl.inter;
+  const survivor = openWindow('blank.html');
+  const opening = showMermaidGraph('graph TD; A --> B;').then(() => null, error => error.message);
+  const graph_window = windows.gcw();
+  try {
+    await graph_window.ready;
+    graph_window.dom.getElementById('graph').remove();
+    assert.equal(await opening, lang.string(787));
+    assert.equal(getWindow(graph_window.wid), false);
+    assert.equal(graph_window._closedSignal().aborted, true);
+    assert.equal(await getWindow(survivor).ready, true);
+  } finally {
+    await closeWindow(graph_window.wid);
+    await closeWindow(survivor);
+  }
+}, { tags: ['command-window', 'windows', 'window-startup'], timeout_ms: 35000 });
 
 tests.add('Closing a Mermaid window releases a pending render without a late error or DOM write', async function(assert) {
-  const jsl = {
-    awaitResource: promise => promise,
-    inter: { lang: { string: id => 'message-' + id }, error: () => assert.fail('Logged a cancelled render') }
-  };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  windows.openWindow = () => 1;
-  const controller = new AbortController();
-  let start_render, fail_render;
-  const render_started = new Promise(resolve => { start_render = resolve; });
-  const graph = { svg_viewer: { attach() { assert.fail('Attached to a closed document'); } } };
-  const context = {
-    document: { getElementById: id => id === 'graph' ? graph : {} },
-    mermaid: {
-      parse: async () => true,
-      render() {
-        start_render();
-        return new Promise((_resolve, reject) => { fail_render = reject; });
-      }
-    }
-  };
-  windows.open_windows[1] = { ready: Promise.resolve(), context, onClosed() {},
-    _closedSignal: () => controller.signal, _rejectClosed: () => controller.abort() };
-  const rendering = windows.showMermaidGraph('graph TD; A --> B;');
-  const settled = assert.rejects(rendering, /message-785/);
-  await render_started;
-  windows._closedWindow(1);
-  await settled;
-  fail_render(Error('Mermaid renderer closed'));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(graph.innerHTML, undefined);
-});
-
-tests.add('The latest Mermaid request owns the diagram when renders finish out of order', async function(assert) {
-  const jsl = { awaitResource: promise => promise, inter: { lang: { string: id => String(id) } } };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  windows.openWindow = () => 1;
-  const graph = { svg_viewer: { attach() {} }, style: {} };
-  let complete_old, start_old;
-  const started = new Promise(resolve => { start_old = resolve; });
-  const render_ids = [];
-  const parsed = [];
-  const context = {
-    document: { getElementById: id => id === 'graph' ? graph : {} },
-    mermaid: {
-      parse: async definition => { parsed.push(definition); return true; },
-      render(id, definition) {
-        render_ids.push(id);
-        if(definition === 'older') {
-          start_old();
-          return new Promise(resolve => { complete_old = resolve; });
-        }
-        return Promise.resolve({ svg: definition });
-      }
-    }
-  };
-  const controller = new AbortController();
-  windows.open_windows[1] = { ready: Promise.resolve(), context, _closedSignal: () => controller.signal };
-  await windows.showMermaidGraph('initial');
-  const old = context.showGraph('older');
-  await started;
-  await context.showGraph('newer');
-  complete_old({ svg: 'older' });
-  await old;
-  assert.equal(graph.innerHTML, 'newer');
-  assert.equal(new Set(render_ids).size, 3);
-
-  parsed.length = 0;
-  await Promise.all(Array.from({ length: 64 }, (_, index) => context.showGraph('update-' + index)));
-  assert.deepEqual(parsed, ['update-63']);
-  assert.equal(graph.innerHTML, 'update-63');
-});
-
-tests.add('workspace clear cancels a Mermaid render without writing its late result', async function(assert) {
-  let workspace = new AbortController();
-  const jsl = {
-    awaitResource: promise => promise,
-    inter: {
-      lang: { string: String }, execution: { signal: () => workspace.signal },
-      error: error => assert.fail(String(error))
-    }
-  };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  windows.openWindow = () => 1;
-  let release, started;
-  const rendering = new Promise(resolve => { started = resolve; });
-  const graph = { svg_viewer: { attach() {} }, style: {} };
-  const context = {
-    document: { getElementById: id => id === 'graph' ? graph : {} },
-    mermaid: {
-      parse: async () => true,
-      render(_id, definition) {
-        if(definition !== 'old') return Promise.resolve({ svg: definition });
-        started();
-        return new Promise(resolve => { release = resolve; });
-      }
-    }
-  };
-  const closed = new AbortController();
-  windows.open_windows[1] = { ready: Promise.resolve(), context, _closedSignal: () => closed.signal };
-  await windows.showMermaidGraph('initial');
-  const pending = context.showGraph('old');
-  await rendering;
-  const retired = workspace;
-  workspace = new AbortController();
-  retired.abort();
+  const { windows } = jsl.inter;
+  const startup = showMermaidGraph('graph TD; A[Initial graph] --> B[End];');
+  const wid = windows.gcw().wid;
   try {
+    const context = await startup;
+    const graph = context.document.getElementById('graph');
+    const initial = graph.innerHTML;
+    const chain = Array.from({ length: 40 }, (_, index) => 'N' + index).join(' --> ');
+    const pending = context.showGraph('graph TD; ' + chain + ';');
+    await jsl._Promise.resolve();
+    assert.equal(await closeWindow(wid), true);
     await pending;
+    assert.equal(getWindow(wid), false);
+    assert.equal(graph.innerHTML, initial);
   } finally {
-    release({ svg: 'old' });
-    await require('node:timers/promises').setImmediate();
+    await closeWindow(wid);
   }
-  assert.equal(graph.innerHTML, 'initial');
-  await context.showGraph('current');
-  assert.equal(graph.innerHTML, 'current');
-});
+}, { tags: ['command-window', 'windows', 'managed-window-lifecycle'], timeout_ms: 25000 });
 
-tests.add('A host window load failure rejects the public readiness promise', async function(assert) {
-  const failure = new Error('host load failed');
-  const closed = [];
-  const jsl = { inter: { env: {
-    pathIsAbsolute: () => true,
-    checkFile: () => true,
-    openWindow: () => [{ document: {} }, Promise.reject(failure)],
-    closeWindow: wid => { closed.push(wid); }
-  } } };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  jsl.inter.windows = windows;
-  const win = windows.getWindow(windows.openWindow('/loading.html'));
-  assert.equal(await win.ready.catch(error => error), failure);
-  assert.equal(windows.getWindow(win.wid), false);
-  assert.deepEqual(closed, [win.wid]);
-}, { tags: ['unit', 'windows', 'async'] });
+tests.add('The latest Mermaid update owns the rendered diagram', async function(assert) {
+  const { windows } = jsl.inter;
+  const startup = showMermaidGraph('graph TD; A[Initial node] --> B[End];');
+  const wid = windows.gcw().wid;
+  try {
+    const context = await startup;
+    const graph = context.document.getElementById('graph');
+    const initial = graph.querySelector('svg');
+    assert.ok(initial.textContent.includes('Initial node'));
+    await context.showGraph('graph TD; A[Replacement node] --> B[End];');
+    const replacement = graph.querySelector('svg');
+    assert.ok(replacement.textContent.includes('Replacement node'));
+    assert.ok(initial.id && replacement.id);
+    assert.notEqual(replacement.id, initial.id);
+    const updates = Array.from({ length: 12 }, (_, index) =>
+      context.showGraph('graph TD; A[Revision ' + index + '] --> B[End];'));
+    await jsl._Promise.all(updates);
+    const svg = graph.querySelector('svg');
+    assert.ok(svg.textContent.includes('Revision 11'));
+    assert.equal(graph.querySelectorAll('svg').length, 1);
+    assert.equal(graph.style.display, 'block');
+  } finally {
+    await closeWindow(wid);
+  }
+}, { tags: ['command-window', 'windows', 'managed-window-lifecycle'], timeout_ms: 25000 });
 
-tests.add('Host closure during loading rejects readiness before the close notification', async function(assert) {
-  const closed = [];
-  const context = {};
-  Object.defineProperty(context, 'document', {
-    get() { assert.fail('The closed window document was accessed'); }
-  });
-  const jsl = { inter: { lang: { string: () => 'Window closed' }, env: {
-    pathIsAbsolute: () => true,
-    checkFile: () => true,
-    openWindow: () => [context, Promise.resolve(null)],
-    closeWindow: wid => { closed.push(wid); return false; }
-  } } };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  jsl.inter.windows = windows;
-  const win = windows.getWindow(windows.openWindow('/loading.html'));
-  await assert.rejects(win.ready, /Window closed/);
-  assert.equal(windows.getWindow(win.wid), false);
-  assert.equal(win._closedSignal().aborted, true);
-  assert.deepEqual(closed, [win.wid]);
-}, { tags: ['unit', 'windows', 'async'] });
+tests.add('workspace clear cancels a Mermaid update and retains the completed diagram', async function(assert) {
+  const { execution, windows } = jsl.inter;
+  const startup = showMermaidGraph('graph TD; A[Completed diagram] --> B[End];');
+  const wid = windows.gcw().wid;
+  try {
+    const context = await startup;
+    const graph = context.document.getElementById('graph');
+    const pending = context.showGraph('graph TD; A[Retired diagram] --> B[End];');
+    await jsl._Promise.resolve();
+    execution.clearWorkspaceResources();
+    await pending;
+    assert.ok(graph.querySelector('svg').textContent.includes('Completed diagram'));
+    await context.showGraph('graph TD; A[Current diagram] --> B[End];');
+    assert.ok(graph.querySelector('svg').textContent.includes('Current diagram'));
+  } finally {
+    await closeWindow(wid);
+  }
+}, { tags: ['command-window', 'windows', 'managed-window-lifecycle'], timeout_ms: 25000 });
+
+addWindowRendererTest(tests, 'A host window load failure rejects the public readiness promise', async function(assert, observe) {
+  const wid = openWindow('blank.html');
+  const window = getWindow(wid);
+  const failure = Error('JSLAB test host document load failed');
+  let loaded = false, closes = 0;
+  try {
+    window.onClosed = () => { closes++; };
+    observe.contextRead(window, {
+      document(read) {
+        loaded = !!read();
+        throw failure;
+      }
+    });
+    assert.equal(await window.ready.catch(error => error), failure);
+    assert.equal(loaded, true);
+    assert.equal(getWindow(wid), false);
+    assert.equal(window._closedSignal().aborted, true);
+    assert.equal(closes, 1);
+  } finally {
+    await closeWindow(wid);
+  }
+}, { tags: ['windows', 'window-startup'] });
+
+tests.add('Closing a loading window through its host rejects readiness', async function(assert) {
+  const { lang } = jsl.inter;
+  const wid = openWindow('blank.html');
+  const win = getWindow(wid);
+  const ready = win.ready.then(() => null, error => error.message);
+  let notification, replacement;
+  win.onClosed = () => { notification = [win._closedSignal().aborted, getWindow(wid)]; };
+  try {
+    const frame = win.context.frameElement;
+    if(frame) {
+      const close = frame.closest('[data-window-id]').querySelector('.web-window-action.close');
+      assert.ok(close);
+      close.click();
+    } else {
+      win.context.close();
+    }
+    replacement = openWindow('blank.html');
+    assert.equal(await ready, lang.string(785));
+    await assert.waitFor(() => notification, 'host close notification');
+    assert.deepEqual(notification, [true, false]);
+    assert.equal(getWindow(wid), false);
+    const current = getWindow(replacement);
+    await current.ready;
+    assert.ok(current.dom.body);
+    assert.equal(getWindow(replacement), current);
+  } finally {
+    await closeWindow(wid);
+    if(replacement) await closeWindow(replacement);
+  }
+}, { tags: ['command-window', 'windows', 'window-startup'], timeout_ms: 20000 });
+
+tests.add('Electron retires windows with a blocked resource or a file removed during navigation', async function(assert, fixtures) {
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const peer = fixtures['tcp-silent-peer'];
+  try {
+    await command.withWorkspaceDirectory({
+      name: 'Open a native window whose page is waiting for a real HTTP response',
+      fun: function(assert, directory, port) {
+        const slow = pathJoin(directory, 'slow-window.html');
+        const missing = pathJoin(directory, 'removed-during-navigation.html');
+        assert.equal(writeFile(slow, '<script src="http://127.0.0.1:' + port + '/hold.js"></script>'), true);
+        assert.equal(writeFile(missing, '<p>File present at the start of navigation</p>'), true);
+        const wid = openWindow(slow);
+        const owner = getWindow(wid);
+        globalThis.gui_native_loading_window = { owner, ready: owner.ready.then(() => null, error => error.message) };
+        return missing;
+      },
+      workspace_directory: {
+        args: [peer.port],
+        async verify(assert, missing) {
+          await assert.waitFor(() => peer.requests().some(({ bytes }) => bytes.toString().startsWith('GET /hold.js ')),
+            'the loading document asks its real server for a script');
+          await command.runWorkspaceTest({
+            name: 'Close a loading document while opening a new window and losing another file',
+            workspace_fixture: fixtures['workspace-observation'],
+            fun: async function(assert, observe, missing) {
+              const { owner, ready } = globalThis.gui_native_loading_window;
+              let replacement, failed;
+              try {
+                owner.context.close();
+                replacement = openWindow('blank.html');
+                assert.equal(await ready, jsl.inter.lang.string(785));
+                assert.equal(getWindow(owner.wid), false);
+                const live = getWindow(replacement);
+                assert.equal(await live.ready, true);
+                assert.ok(live.dom.body);
+
+                observe(jsl.context, 'open', (open, file) => {
+                  if(file === missing) assert.equal(deleteFile(missing), true);
+                  return open();
+                });
+                failed = openWindow(missing);
+                await assert.rejects(getWindow(failed).ready, /^@openWindow: /);
+                await assert.waitFor(() => !getWindow(failed), 'the native window with a missing file retires');
+                assert.equal(getWindow(replacement), live);
+              } finally {
+                if(failed) await closeWindow(failed);
+                if(replacement) await closeWindow(replacement);
+              }
+            }
+          }, assert, missing);
+        }
+      }
+    }, assert);
+  } finally {
+    await command.runWorkspaceTest({
+      name: 'Close the pending native window and clear its workspace reference',
+      fun: async function() {
+        const state = globalThis.gui_native_loading_window;
+        if(state) await closeWindow(state.owner.wid);
+        delete globalThis.gui_native_loading_window;
+      }
+    }, assert);
+  }
+}, { tags: ['gui', 'windows', 'window-startup'], gui_requires: ['native-tcp'],
+  gui_overrides: ['tcp-silent-peer', 'workspace-observation'], timeout_ms: 45000,
+  expected_runtime_errors: [/^\(node:\d+\) electron: Failed to load URL: file:\/\/\/.*\/gui-directory-[\da-f-]+\/removed-during-navigation\.html with error: ERR_FILE_NOT_FOUND$/] });
 
 tests.add('Language changes skip loading windows and apply the latest language when they become ready', async function(assert) {
-  let finishLoading;
-  const loading = new Promise(resolve => { finishLoading = resolve; });
-  const style = { cssRules: [], insertRule(rule, index) { this.cssRules.splice(index, 0, rule); } };
-  const context = { document: {
-    createElement: () => ({ sheet: style }),
-    head: { appendChild() {} },
-    querySelectorAll: () => []
-  } };
-  const jsl = { inter: { lang: { lang: 'en', string: String }, env: {
-    pathIsAbsolute: () => true, checkFile: () => true,
-    openWindow: () => [context, loading]
-  } } };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  jsl.inter.windows = windows;
-  const win = windows.getWindow(windows.openWindow('/loading.html'));
-  jsl.inter.lang.lang = 'rs';
-  windows._updateLanguage();
-  finishLoading();
-  await win.ready;
-  assert.equal(style.cssRules[1], 'lang.rs { display: initial }');
-  windows._closedWindow(win.wid);
-  context.document.querySelectorAll = () => assert.fail('Retired window was accessed');
-  win._updateLanguage();
-}, { tags: ['unit', 'windows', 'async'] });
+  const { windows, lang } = jsl.inter;
+  const previous = lang.lang;
+  const next = previous === 'rs' ? 'en' : 'rs';
+  const wid = openWindow('blank.html');
+  const win = getWindow(wid);
+  try {
+    assert.equal(win.dom, undefined);
+    lang.lang = next;
+    windows._updateLanguage();
+    assert.equal(win.lang_styles, undefined);
+    assert.equal(await win.ready, true);
+    assert.equal(win.lang_styles.cssRules[1].selectorText, 'lang.' + next);
+    assert.equal(await closeWindow(wid), true);
+    win._updateLanguage();
+  } finally {
+    await closeWindow(wid);
+    lang.lang = previous;
+    windows._updateLanguage();
+  }
+}, { tags: ['command-window', 'windows', 'managed-window-lifecycle'] });
 
 tests.add('an invalid Three.js import is rejected before opening a view', async function(assert) {
-  const { windows, jsl } = PRDC_JSLAB_SANDBOX_TESTS_WINDOWS_TEST_HELPER.createWindowsHarness();
-  jsl.inter.lang = { string: id => 'message-' + id };
-  jsl.inter.env.error = message => { throw Error(message); };
-  windows.openWindow = () => assert.fail('Opened a view for an invalid import');
+  const { windows, lang } = jsl.inter;
+  const before = Object.keys(windows.open_windows);
+  const error = await openWindow3D([{ import: '*', from: 'three' }])
+    .then(() => null, error => error);
+  assert.ok(String(error).includes(lang.string(200)));
+  assert.deepEqual(Object.keys(windows.open_windows), before);
+}, { tags: ['command-window', 'windows', 'managed-windows'] });
 
-  await assert.rejects(windows.openWindow3D([{ import: '*', from: 'three' }]), /message-200/);
-});
+tests.add('A missing Three.js export closes only the unfinished view', async function(assert) {
+  const { windows, lang } = jsl.inter;
+  const survivor = openWindow('blank.html');
+  const opening = openWindow3D([{ import: 'JslabWindowTestMissingExport', from: 'three' }])
+    .then(() => null, error => error.message);
+  const failed = windows.gcw();
+  try {
+    const error = await opening;
+    assert.ok(error.startsWith(lang.string(787)));
+    assert.ok(error.includes(lang.string(805)));
+    assert.ok(error.includes('JslabWindowTestMissingExport'));
+    assert.equal(failed._closedSignal().aborted, true);
+    assert.equal(getWindow(failed.wid), false);
+    assert.equal(await getWindow(survivor).ready, true);
+    assert.equal(failed.context.sceneToJSON, undefined);
+  } finally {
+    await closeWindow(failed.wid);
+    await closeWindow(survivor);
+  }
+}, { tags: ['command-window', 'windows', 'window-startup'], timeout_ms: 30000 });
 
-tests.add('a failed Three.js import closes only the unfinished view', async function(assert) {
-  const jsl = { awaitResource: promise => promise, inter: { lang: { string: id => 'message-' + id } } };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  windows.openWindow = () => 1;
-  const closed = new AbortController();
-  const context = {
-    document: {
-      createElement: () => ({}),
-      body: { appendChild(script) { script.onerror(); } }
-    }
-  };
-  const existing = {};
-  windows.open_windows[2] = existing;
-  windows.open_windows[1] = {
-    context, ready: Promise.resolve(),
-    _closedSignal: () => closed.signal,
-    _rejectClosed: () => closed.abort(),
-    onClosed() {},
-    close: () => windows._closedWindow(1)
-  };
-  await assert.rejects(windows.openWindow3D(), /message-787/);
-  assert.equal(closed.signal.aborted, true);
-  assert.equal(windows.getWindow(1), false);
-  assert.equal(windows.getWindow(2), existing);
-  assert.equal(context.sceneToJSON, undefined);
-}, { tags: ['unit', 'windows', 'async'] });
 
-tests.add('3D scene dialogs discard late selections after workspace clear or window close', async function(assert) {
-  const output = [];
-  const path = '/scene.json';
-  const context = {
-    document: {
-      createElement: () => ({}),
-      body: { appendChild() { context.imports_ready = true; } }
-    },
-    THREE: {
-
-      /**
-       * Simulates a loader associated with the 3D window.
-       */
-      ObjectLoader: class {
-
-        /**
-         * Returns the scene data unchanged for the test.
-         * @param {Object} data Stored scene.
-         * @returns {Object} Parsed scene.
-         */
-        parse(data) { return data; }
-      }
-    },
-    scene: { toJSON: () => ({ name: 'scene' }) }
-  };
-  const jsl = {
-    awaitResource: promise => promise,
-    inter: {
-      lang: { string: id => 'message-' + id, currentString: id => String(id) },
-      env: {
-        showSaveDialog: async () => ({ canceled: false, filePath: path }),
-        showOpenDialog: async () => ({ canceled: false, filePaths: [path] }),
-        checkFile: file => file === path,
-        pathIsAbsolute: file => file.startsWith('/'),
-        readFileSync: () => '{"name":"scene"}',
-        writeFileSync: (file, data) => output.push([file, data]),
-        error: error => assert.fail(error)
-      }
-    }
-  };
-  const windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  windows.openWindow = () => 1;
-  const close = new AbortController();
-  windows.open_windows[1] = {
-    context,
-    ready: Promise.resolve(),
-    _closedSignal: () => close.signal,
-    _rejectClosed: () => close.abort(),
-    onClosed() {}
-  };
-  await windows.openWindow3D();
-  await context.sceneToJSON();
-  assert.deepEqual(output, [[path, '{"name":"scene"}']]);
-  assert.deepEqual(await context.sceneFromJSON(), { name: 'scene' });
-  jsl.inter.env.showOpenDialog = async () => ({ canceled: true, filePaths: [] });
-  assert.equal(await context.sceneFromJSON(), false);
-
-  let workspace = new AbortController();
-  jsl.inter.execution = { signal: () => workspace.signal };
-  let finish_save, finish_open, picker_save_signal, picker_open_signal;
-  jsl.inter.env.showSaveDialog = (_options, signal) =>
-    new Promise((_resolve, reject) => { picker_save_signal = signal; finish_save = reject; });
-  jsl.inter.env.showOpenDialog = (_options, signal) =>
-    new Promise(resolve => { picker_open_signal = signal; finish_open = resolve; });
-  const before_clear = Promise.allSettled([context.sceneToJSON(), context.sceneFromJSON()]);
-  workspace.abort();
-  const cleared = await Promise.race([before_clear, new Promise(setImmediate)]);
-  finish_save(Error('Late workspace picker failure'));
-  finish_open({ filePaths: [path] });
-  await before_clear;
-  assert.deepEqual(cleared, [{ status: 'fulfilled', value: false }, { status: 'fulfilled', value: false }]);
-  assert.deepEqual([picker_save_signal?.aborted, picker_open_signal?.aborted], [true, true]);
-  assert.deepEqual(output, [[path, '{"name":"scene"}']]);
-  assert.equal(close.signal.aborted, false);
-  workspace = new AbortController();
-
-  let fail_write, write_signal;
-  const pick_save = jsl.inter.env.showSaveDialog;
-  jsl.inter.env.showSaveDialog = async () => ({ filePath: path });
-  jsl.inter.env.saveLocalFile = (_target, _data, _options, signal) =>
-    new Promise((_resolve, reject) => { write_signal = signal; fail_write = reject; });
-  const write = context.sceneToJSON();
-  await new Promise(setImmediate);
-  workspace.abort();
-  const write_released = await Promise.race([write, new Promise(setImmediate)]);
-  fail_write(Error('Late browser write failure'));
-  assert.equal(write_released, false);
-  assert.equal(write_signal?.aborted, true);
-  jsl.inter.env.showSaveDialog = pick_save;
-  delete jsl.inter.env.saveLocalFile;
-  workspace = new AbortController();
-
-  const saving = context.sceneToJSON();
-  const loading = context.sceneFromJSON();
-  windows._closedWindow(1);
-  jsl.inter.env.readFileSync = () => assert.fail('Read a scene after its window closed');
-  context.scene.toJSON = () => assert.fail('Serialized a scene after its window closed');
-  const settled = await Promise.race([
-    Promise.all([saving, loading]),
-    new Promise(resolve => setImmediate(resolve))
+tests.add('A real 3D scene round-trips through the workspace and retired handles cannot write', async function(assert, directory) {
+  const { windows } = jsl.inter;
+  const opening = openWindow3D([
+    { import: ['Object3D', 'Vector3'], from: 'three' },
+    { import: '*', as: 'ThreeBundle', from: 'three' }
   ]);
-  assert.deepEqual(settled, [false, false]);
-  finish_save(new Error('Late picker failure'));
-  finish_open({ canceled: false, filePaths: [path] });
-  assert.deepEqual([picker_save_signal?.aborted, picker_open_signal?.aborted], [true, true]);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(await context.sceneToJSON(path), false);
-  assert.equal(await context.sceneFromJSON(path), false);
-  assert.equal(output.length, 1);
-});
+  const wid = windows.gcw().wid;
+  const file = pathJoin(directory, 'scene.json');
+  const retired_file = pathJoin(directory, 'retired.json');
+  try {
+    const context = await opening;
+    assert.equal(typeof context.Vector3, 'function');
+    assert.equal(context.ThreeBundle.REVISION, context.THREE.REVISION);
+    const Scene = context.THREE.Scene;
+    const Object3D = context.Object3D;
+    const scene = new Scene();
+    scene.name = 'GUI scene';
+    const child = new Object3D();
+    child.name = 'saved child';
+    child.position.set(1, 2, 3);
+    scene.add(child);
+    scene.updateMatrixWorld(true);
+    await context.sceneToJSON(file, scene);
+    const saved = JSON.parse(readFile(file, 'utf8'));
+    assert.equal(saved.object.type, 'Scene');
+    assert.equal(saved.object.children[0].name, 'saved child');
+    const restored = await context.sceneFromJSON(file);
+    assert.equal(restored.name, 'GUI scene');
+    const restored_child = restored.getObjectByName('saved child');
+    assert.deepEqual([restored_child.position.x, restored_child.position.y, restored_child.position.z], [1, 2, 3]);
+    const save = context.sceneToJSON;
+    const load = context.sceneFromJSON;
+    assert.equal(await closeWindow(wid), true);
+    assert.equal(await save(retired_file, scene), false);
+    assert.equal(await load(file), false);
+    assert.equal(existFile(retired_file), false);
+  } finally {
+    await closeWindow(wid);
+  }
+}, { tags: ['command-window', 'windows', 'window-startup'], workspace_directory: {}, timeout_ms: 25000 });
+
+addFilePickerTest(tests, '3D scene dialogs discard late selections after workspace clear or window close', async function(assert, picker) {
+  const { windows, lang } = jsl.inter;
+  const opening = openWindow3D();
+  const window = windows.gcw();
+  try {
+    const context = await opening;
+    const scene = new context.THREE.Scene();
+    scene.name = 'Selected 3D scene';
+    const save = context.sceneToJSON;
+    const load = context.sceneFromJSON;
+    const save_title = lang.currentString(144);
+    const open_title = lang.currentString(247);
+    await picker.call('prepare', 'save', 'select', save_title);
+    await picker.call('prepare', 'open', 'select', open_title);
+    await picker.call('seed', JSON.stringify(scene.toJSON()));
+    await save(undefined, scene);
+    const saved = await picker.call('read-save');
+    assert.equal(JSON.parse(saved).object.name, 'Selected 3D scene');
+    assert.equal((await load()).name, 'Selected 3D scene');
+    await picker.call('prepare', 'open', 'cancel', open_title);
+    assert.equal(await load(), false);
+    scene.name = 'Retired 3D scene';
+    for(const action of ['clear', 'close']) {
+      await picker.call('prepare', 'save', 'defer', save_title);
+      await picker.call('prepare', 'open', 'defer', open_title);
+      const first = (await picker.call('requests')).length;
+      let settled = false;
+      const pending = jsl._Promise.all([save(undefined, scene), load()]).then(result => {
+        settled = true;
+        return result;
+      });
+      try {
+        await assert.waitFor(async () => {
+          const requests = (await picker.call('requests')).slice(first);
+          return requests.some(request => request.kind === 'save') && requests.some(request => request.kind === 'open');
+        }, 'both 3D scene dialogs to reach their host');
+        if(action === 'clear') {
+          void clear;
+          assert.equal(window._closedSignal().aborted, false);
+        } else {
+          assert.equal(await window.close(), true);
+        }
+        await assert.waitFor(() => settled, 'the retired scene dialogs to settle before selection');
+        assert.deepEqual(await pending, [false, false]);
+      } finally {
+        await picker.call('release', 'save');
+        await picker.call('release', 'open');
+      }
+      assert.equal(await picker.call('read-save'), saved);
+    }
+    assert.equal(await save(undefined, scene), false);
+    assert.equal(await load(), false);
+  } finally {
+    await window.close();
+    if(!picker.electron) {
+      const path = '/workspace/' + picker.key + '-first.txt';
+      if(existFile(path)) deleteFile(path);
+    }
+  }
+}, { tags: ['windows', 'window-startup'] });
+
+tests.add('workspace clear releases an open 3D scene file writer and ignores its late rejection', async function(assert, fixtures) {
+  await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+    name: '3D scene export to a real browser file handle',
+    fun: async function(assert, name) {
+      const { windows } = jsl.inter;
+      const channel = new BroadcastChannel(name);
+      const events = [];
+      channel.onmessage = ({ data }) => events.push(data);
+      const opening = openWindow3D();
+      const window = windows.gcw();
+      let saving;
+      try {
+        const context = await opening;
+        const scene = new context.THREE.Scene();
+        saving = context.sceneToJSON(undefined, scene);
+        let settled = false;
+        const pending = saving.then(value => { settled = true; return value; });
+        await assert.waitFor(() => events.includes('opened'), 'the browser to open a real scene file writer');
+        void clear;
+        await assert.waitFor(() => settled, 'the retired scene write to settle before the writer responds');
+        assert.equal(await pending, false);
+        assert.equal(window._closedSignal().aborted, false);
+        channel.postMessage('fail');
+        await assert.waitFor(() => events.includes('failed'), 'the late scene writer to abort');
+        const root = await navigator.storage.getDirectory();
+        const handle = await root.getFileHandle(name);
+        assert.equal((await handle.getFile()).size, 0);
+        assert.equal(events.includes('download'), false);
+      } finally {
+        channel.postMessage('fail');
+        await window.close();
+        await Promise.allSettled([saving]);
+        channel.close();
+      }
+    }
+  }, assert, fixtures['figure-save-stream']);
+}, { tags: ['gui', 'windows', 'window-startup'], gui_requires: ['browser-figure-save-picker'],
+  gui_overrides: ['figure-save-stream'], timeout_ms: 25000 });
+
+tests.add('Closing the Web 3D window cancels its pending import and aborts a late real file writer', async function(assert, fixtures) {
+  const { main } = gui_test_app;
+  const tester = PRDC_JSLAB_GUI_TESTER;
+  const save = fixtures['browser-save-open-gate'];
+  const picker = (action, ...args) => filePickerHostCommand(main, fixtures['file-picker'], action, ...args);
+  let wid;
+  try {
+    await picker('prepare', 'open', 'defer');
+    await picker('hold-io', 'open');
+    wid = await tester.runWorkspaceTest({
+      name: 'start import and export in a visible 3D scene', return_value: true,
+      fun: async function() {
+        const opening = openWindow3D();
+        const owner = jsl.inter.windows.gcw();
+        try {
+          const view = await opening;
+          const pending = jsl._Promise.all([view.sceneFromJSON(), view.sceneToJSON(undefined, new view.THREE.Scene())]);
+          pending.catch(() => {});
+          globalThis.gui_pending_scene_files = pending;
+          return owner.wid;
+        } catch(error) {
+          await owner.close();
+          throw error;
+        }
+      }
+    }, assert);
+    await assert.waitFor(async () => (await picker('requests')).some(request => request.kind === 'open'),
+      'the scene import reaches the file picker');
+    await save.wait('opened');
+    const window = '[data-window-id=' + JSON.stringify(String(wid)) + ']';
+    await main.click(window + ' .web-window-system-action.close');
+    await main.waitVisible(window, false);
+    const [imported] = (await picker('paths')).open;
+    await tester.runWorkspaceTest({
+      name: 'verify both operations settle when the scene closes',
+      fun: async function(assert, wid, imported) {
+        assert.deepEqual(await gui_pending_scene_files, [false, false]);
+        assert.equal(getWindow(wid), false);
+        assert.equal(checkFile(imported), false);
+      }
+    }, assert, wid, imported);
+    await picker('release', 'open');
+    await save.release();
+    await save.wait('aborted');
+    await assert.waitFor(async () => (await picker('requests')).some(request => request.kind === 'open' && request.delivered),
+      'the late picker returns the real file handle');
+    assert.equal((await picker('io-state')).reads, 0);
+    assert.deepEqual(await save.events(), ['opened', 'aborted']);
+    assert.equal(await save.read(), '');
+  } finally {
+    await picker('release', 'open');
+    await picker('release-io');
+    await save.release();
+    if(wid !== undefined) await tester.runWorkspaceTest({
+      name: 'release the 3D scene and its pending file promises',
+      fun: async function(assert, wid) {
+        delete globalThis.gui_pending_scene_files;
+        if(getWindow(wid)) await closeWindow(wid);
+      }
+    }, assert, wid);
+  }
+}, { tags: ['gui', 'windows', 'window-startup'], gui_requires: ['browser-figure-save-picker'],
+  gui_overrides: ['file-picker', 'browser-save-open-gate'], timeout_ms: 40000 });
 
 exports.MODULE_TESTS = tests;

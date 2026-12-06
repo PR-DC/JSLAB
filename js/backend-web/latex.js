@@ -36,9 +36,10 @@ class PRDC_JSLAB_WEB_LATEX {
    * Compiles a workspace document without opening a managed window.
    * @param {Object} app Browser application.
    * @param {string} file Workspace source path.
+   * @param {AbortSignal} [signal] Lifetime of the workspace build.
    * @returns {Promise<Object|boolean>} Compiler result or false for an invalid path.
    */
-  static async compileFile(app, file) {
+  static async compileFile(app, file, signal) {
     const latex = new this(app);
     const project = await latex.open(file);
     if(!project) return false;
@@ -46,7 +47,7 @@ class PRDC_JSLAB_WEB_LATEX {
       createWorker: () => latex.createWorker(),
       snapshot: main => latex.snapshot(main),
       publish: (snapshot, output) => latex.publish(snapshot.target, output)
-    });
+    }, signal);
   }
 
   /**

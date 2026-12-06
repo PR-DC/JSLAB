@@ -205,6 +205,9 @@ class PRDC_JSLAB_WEB_APP_HOST {
       openEditorFile: function(file_path, lineno) {
         return obj.windows._openEditorWindow(file_path, lineno);
       },
+      openAssistant: async function() {
+        return Boolean(await obj.windows._openAssistantWindow());
+      },
       openSimulate: function(filepath, options, request_id) {
         return obj.windows._openSimulateProject(filepath, options, request_id);
       },
@@ -217,10 +220,12 @@ class PRDC_JSLAB_WEB_APP_HOST {
         }
         return obj.windows._openLatexEditor(file, main);
       },
-      compileLatex: async function(file) {
+      compileLatex: async function(file, signal) {
         if(typeof file !== 'string' || !/\.tex$/i.test(file) || !obj.fs.existsFileSync(file)) return false;
+        const lifetime = obj.runtime.latex_lifetime.signal;
+        const owner = signal ? AbortSignal.any([signal, lifetime]) : lifetime;
         const { PRDC_JSLAB_WEB_LATEX } = await obj._loadLatex();
-        return PRDC_JSLAB_WEB_LATEX.compileFile(obj, file);
+        return PRDC_JSLAB_WEB_LATEX.compileFile(obj, file, owner);
       },
       prepareExamples: async function() {
         const folder = await obj.examples.prepare();
@@ -291,6 +296,20 @@ class PRDC_JSLAB_WEB_APP_HOST {
       readWorkspaceBytesSync: function(file_path) {
         return obj.fs.readBytesSync(file_path);
       },
+      globWorkspaceFilesSync: function(pattern) {
+        return JSON.stringify(obj.fs.globFilesSync(pattern));
+      },
+      prepareWorkspaceBinaryFileSync: function(path, mode) {
+        const changed = obj.fs.prepareBinaryFileSync(path, mode);
+        if(changed) obj._refreshWorkspaceList();
+        return changed;
+      },
+      readWorkspaceBinaryRangeSync: function(path, offset, count) {
+        return obj.fs.readBinaryRangeSync(path, offset, count);
+      },
+      writeWorkspaceBinaryRangeSync: function(path, bytes, offset) {
+        return obj.fs.writeBinaryRangeSync(path, bytes, offset);
+      },
       writeWorkspaceTextSync: function(file_path, data) {
         if(obj.fs.writeTextFileSync(file_path, data)) obj._refreshWorkspaceList();
         return true;
@@ -298,6 +317,23 @@ class PRDC_JSLAB_WEB_APP_HOST {
       writeWorkspaceBytesSync: function(file_path, data) {
         if(obj.fs.writeBytesSync(file_path, data)) obj._refreshWorkspaceList();
         return true;
+      },
+      readWorkspaceFileSnapshot: function(file_path) {
+        return obj.fs.readFileSnapshot(file_path);
+      },
+      openWorkspaceFileBlob: function(file_path) {
+        return obj.fs.openFileBlob(file_path);
+      },
+      patchWorkspaceFile: async function(file_path, change) {
+        await obj.fs.patchFileRanges(file_path, change);
+        obj._refreshWorkspaceList();
+      },
+      readWorkspaceFileRange: function(file_path, offset, count) {
+        return obj.fs.readFileRange(file_path, offset, count);
+      },
+      replaceWorkspaceFileSnapshot: async function(file_path, bytes, expected) {
+        await obj.fs.replaceFileSnapshot(file_path, bytes, expected);
+        obj._refreshWorkspaceList();
       },
       copyWorkspaceFileSync: function(from_path, to_path) {
         return obj.fs.copyFileSync(from_path, to_path) ? obj.fs.normalizePath(to_path) : false;
@@ -348,7 +384,9 @@ class PRDC_JSLAB_WEB_APP_HOST {
       },
       printWindowToPdf: function(wid, options) {
         const win = obj.window_manager.windows.get(String(wid));
-        return obj.files._printWindowToPdf(win?.iframe.contentDocument, options, win?.closed_signal);
+        const document = win?.iframe.contentDocument;
+        const source = options?.presentation ? document?.querySelector('iframe')?.contentDocument : document;
+        return obj.files._printWindowToPdf(source, options, win?.closed_signal);
       },
       downloadLocalFileSync: function(file_path, data, options) {
         return obj.files._downloadLocalFileSync(file_path, data, options);

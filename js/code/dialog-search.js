@@ -373,13 +373,15 @@
      * @param {*} cm Cm.
      * @param {string} text Text.
      * @param {*} all All.
+     * @param {string} [find] Current Find field value when replacing from the dialog.
      * @returns {void}
      */
-    static replace(cm, text, all) {
+    static replace(cm, text, all, find) {
       if(cm.getOption("readOnly")) {
         return;
       }
-      var query = PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.getSearchState(cm).query;
+      var query = find === undefined ? PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.getSearchState(cm).query :
+        PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.parseQuery(cm, find);
       if(query) {
         text = PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.parseString(text);
         if(all) {
@@ -507,7 +509,7 @@
       replace_input.addEventListener('keydown', function(e) {
         if(e.key == 'Enter') {
           // Replace
-          PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.replace(cm, replace_input.value, false);
+          PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.replace(cm, replace_input.value, false, find_input.value);
         }
       });
 
@@ -562,13 +564,13 @@
       replace_btn.addEventListener('click', function() {
         // Replace
         PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.addSearchHistoryItem(cm, find_input.value);
-        PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.replace(cm, replace_input.value, false);
+        PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.replace(cm, replace_input.value, false, find_input.value);
       });
 
       replace_all_btn.addEventListener('click', function() {
         // Replace all
         PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.addSearchHistoryItem(cm, find_input.value);
-        PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.replace(cm, replace_input.value, true);
+        PRDC_JSLAB_CODE_DIALOG_SEARCH_HELPER.replace(cm, replace_input.value, true, find_input.value);
       });
 
       match_case_btn.addEventListener('click', function() {

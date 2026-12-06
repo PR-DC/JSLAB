@@ -4,82 +4,96 @@
  * PR-DC, Republic of Serbia
  * info@pr-dc.com
  */
-const vm = require('node:vm');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { PRDC_JSLAB_LIB_ARRAY } = require('../../sandbox/array');
-const { unitOptions, convertUnitExpression } = require('./compiler-fixture').PRDC_JSLAB_SIMULATE_COMPILER.getLibrary();
-var tests = new PRDC_JSLAB_TESTS();
-var array = new PRDC_JSLAB_LIB_ARRAY({});
-
-/**
- * Class for checking converted expressions in an isolated workspace context.
- */
-class PRDC_JSLAB_SIMULATE_UNIT_TEST_HELPER {
-
-  /**
-   * Evaluates a converted expression using the workspace array API.
-   * @param {string} expression Converted expression.
-   * @returns {*} Evaluated value.
-   */
-  static evaluate(expression) {
-    return vm.runInNewContext(expression, { scale: array.scale.bind(array), plus: array.plus.bind(array) });
-  }
-}
-
-tests.add('Unit expressions preserve vectors, matrices and temperature offsets', function(assert) {
-  var length = unitOptions('Modelica.SIunits.Position');
-  var mm = length.find(function(unit) {
-    return unit.symbol == 'mm';
-  });
-  var converted = convertUnitExpression('[[10, 20], [30, 40]]', mm, length[0], [2, 2]);
-  assert.deepEqual(JSON.parse(JSON.stringify(PRDC_JSLAB_SIMULATE_UNIT_TEST_HELPER.evaluate(converted))), [[.01, .02], [.03, .04]]);
-  assert.equal(PRDC_JSLAB_SIMULATE_UNIT_TEST_HELPER.evaluate(convertUnitExpression('50', mm, length[0])), .05);
-  var temperature = unitOptions('Modelica.SIunits.Temperature');
-  var celsius = temperature.find(function(unit) {
-    return unit.symbol == 'degC';
-  });
-  var fahrenheit = temperature.find(function(unit) {
-    return unit.symbol == 'degF';
-  });
-  assert.ok(Math.abs(PRDC_JSLAB_SIMULATE_UNIT_TEST_HELPER.evaluate(convertUnitExpression('32', fahrenheit, temperature[0])) - 273.15) < 1e-10);
-  assert.ok(Math.abs(PRDC_JSLAB_SIMULATE_UNIT_TEST_HELPER.evaluate(convertUnitExpression('273.15', temperature[0], celsius))) < 1e-10);
-  assert.deepEqual(JSON.parse(JSON.stringify(PRDC_JSLAB_SIMULATE_UNIT_TEST_HELPER.evaluate(convertUnitExpression('[0, 100]', celsius, temperature[0], [2])))),
-    [273.15, 373.15]);
-  var difference = unitOptions('Modelica.SIunits.TemperatureDifference');
-  assert.equal(PRDC_JSLAB_SIMULATE_UNIT_TEST_HELPER.evaluate(convertUnitExpression('100', difference[1], difference[0])), 100);
-  var volts = unitOptions('Modelica.Units.SI.Voltage');
-  assert.equal(PRDC_JSLAB_SIMULATE_UNIT_TEST_HELPER.evaluate(convertUnitExpression('2', volts.find(function(unit) {
-    return unit.symbol == 'kV';
-  }), volts[0])), 2000);
-  assert.deepEqual(unitOptions('External.Voltage'), []);
-  assert.deepEqual(unitOptions('Real'), []);
-  assert.equal(convertUnitExpression('', mm, length[0]), '');
-}, { tags: ['unit', 'simulate', 'units'] });
-
-tests.add('Electrical unit menus distinguish active, reactive and apparent power', function(assert) {
-  assert.equal(unitOptions('Modelica.SIunits.ActivePower')[0].symbol, 'W');
-  assert.equal(unitOptions('Modelica.SIunits.ReactivePower')[0].symbol, 'var');
-  assert.equal(unitOptions('Modelica.SIunits.ApparentPower')[0].symbol, 'VA');
-}, { tags: ['unit', 'simulate', 'units'] });
-
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+const { withSimulateProject } = require('../../../tester/fixtures/simulate');
+const tests = new PRDC_JSLAB_TESTS();
 exports.MODULE_TESTS = tests;
 
-tests.add('Non-SI types retain their declared base units rather than being treated as SI values', function(assert) {
-  var degrees = unitOptions('Modelica.SIunits.Conversions.NonSIunits.Angle_deg');
-  assert.equal(degrees[0].symbol, 'deg');
-  assert.ok(Math.abs(PRDC_JSLAB_SIMULATE_UNIT_TEST_HELPER.evaluate(convertUnitExpression('1', degrees.find(function(unit) {
-    return unit.symbol == 'rad';
-  }), degrees[0])) - 180 / Math.PI) < 1e-10);
-  var celsius = unitOptions('Modelica.SIunits.Temp_C');
-  assert.equal(celsius[0].symbol, 'degC');
-  assert.ok(Math.abs(PRDC_JSLAB_SIMULATE_UNIT_TEST_HELPER.evaluate(convertUnitExpression('273.15', celsius.find(function(unit) {
-    return unit.symbol == 'K';
-  }), celsius[0]))) < 1e-10);
-  var fahrenheit = unitOptions('Modelica.Units.NonSI.Temperature_degF');
-  assert.equal(fahrenheit[0].symbol, 'degF');
-  assert.ok(Math.abs(PRDC_JSLAB_SIMULATE_UNIT_TEST_HELPER.evaluate(convertUnitExpression('0', fahrenheit.find(function(unit) {
-    return unit.symbol == 'degC';
-  }), fahrenheit[0])) - 32) < 1e-10);
-  assert.equal(unitOptions('External.Angle_deg').length, 0);
-  assert.equal(unitOptions('.Modelica.SIunits.Length')[0].symbol, 'm');
-}, { tags: ['unit', 'simulate', 'units'] });
+if(globalThis.gui_test_app) {
+  tests.add('Simulate displays compatible units and saves converted scalar and array bindings', async function(assert, fixtures) {
+    const model = 'model DisplayUnits\nequation\nend DisplayUnits;\n';
+    const library = `block UnitProbe
+  package External
+    type Voltage = Real;
+    type Angle_deg = Real;
+  end External;
+  parameter Modelica.SIunits.Position distances[2,2]={{1,2},{3,4}};
+  parameter .Modelica.SIunits.Length spacing=0;
+  parameter Modelica.SIunits.Temperature temperatures[2]={273.15,373.15};
+  parameter Modelica.SIunits.Temperature room=273.15;
+  parameter Modelica.SIunits.TemperatureDifference change=0;
+  parameter Modelica.Units.SI.Voltage voltage=0;
+  parameter Modelica.SIunits.ActivePower activePower=0;
+  parameter Modelica.SIunits.ReactivePower reactivePower=0;
+  parameter Modelica.SIunits.ApparentPower apparentPower=0;
+  parameter Modelica.SIunits.Conversions.NonSIunits.Angle_deg bearing=0;
+  parameter Modelica.SIunits.Temp_C centigrade=0;
+  parameter Modelica.Units.NonSI.Temperature_degF fahrenheit=32;
+  parameter External.Voltage customVoltage=0;
+  parameter External.Angle_deg customAngle=0;
+  parameter Real scalar=0;
+end UnitProbe;
+`;
+    const imported = await fixtures['file-input-sources'].write('UnitProbe.mo', library);
+    const updates = [
+      ['distances', 'm', 'mm', '[[10,20],[30,40]]', [[.01, .02], [.03, .04]]],
+      ['spacing', 'm', 'mm', '50', .05],
+      ['temperatures', 'K', 'degC', '[0,100]', [273.15, 373.15]],
+      ['room', 'K', 'degF', '32', 273.15],
+      ['change', 'K', 'degC', '100', 100],
+      ['voltage', 'V', 'kV', '2', 2000],
+      ['bearing', 'deg', 'rad', '1', 180 / Math.PI],
+      ['centigrade', 'degC', 'K', '273.15', 0],
+      ['fahrenheit', 'degF', 'degC', '0', 32]
+    ];
+    await withSimulateProject(assert, 'DisplayUnits', model, async (open, file) => {
+      await open(async editor => {
+        const row = name => '[data-property=' + JSON.stringify(name) + ']';
+        const selection = name => row(name) + ' .simulate-property-type select';
+        const field = name => row(name) + ' input.jslab-binding';
+        await editor.click('#simulate-library-open');
+        await editor.chooseFiles('#simulate-library-import-file', [imported]);
+        await editor.click('#simulate-library-items [data-library-type="UnitProbe"]');
+        await editor.doubleClick('#simulate-tree .simulate-tree-item[data-component="unitProbe"]');
+        await editor.waitVisible(field('room'));
+        const untouched = [['activePower', 'W'], ['reactivePower', 'var'], ['apparentPower', 'VA'],
+          ['customVoltage', null], ['customAngle', null], ['scalar', null]];
+        for(const [name, base] of [...updates.map(([name, base]) => [name, base]), ...untouched]) {
+          const actual = await editor.evaluate(selector => document.querySelector(selector)?.value ?? null, selection(name));
+          assert.equal(actual, base, name + ' starts with the declared unit');
+        }
+        await editor.selectOption(selection('room'), 'degC');
+        const room = await editor.evaluate(selector => {
+          const input = document.querySelector(selector);
+          return { value: input.value, placeholder: input.placeholder };
+        }, field('room'));
+        assert.deepEqual(room, { value: '', placeholder: '0' });
+        for(const [name, , unit, input] of updates) {
+          await editor.fill('#simulate-property-search', name);
+          await editor.selectOption(selection(name), unit);
+          await editor.fill(field(name), input);
+        }
+        await editor.click('#simulate-component-apply');
+        await editor.waitVisible('#simulate-component-dialog', false);
+        await editor.click('#simulate-save');
+        await editor.waitFor(() => !win_simulate.hasUnsavedProjectChanges(), 'the edited unit bindings are saved');
+      });
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'evaluate the serialized bindings in the real workspace',
+        fun: async function(assert, file, expected) {
+          const project = JSON.parse(readFile(file, 'utf8'));
+          const bindings = new Map(project.component_bindings);
+          assert.equal(bindings.size, expected.length);
+          for(const [name, value] of expected) {
+            const expression = bindings.get('unitProbe\u0000' + name);
+            assert.ok(expression, name + ' has a saved binding');
+            const actual = await jsl.inter.eval.evalString('(' + expression + ')');
+            if(Array.isArray(value)) assert.deepEqual(actual, value, name);
+            else assert.approx(actual, value, 1e-10, name);
+          }
+        }
+      }, assert, file, updates.map(([name, , , , value]) => [name, value]));
+    });
+  }, { tags: ['gui', 'simulate', 'simulate-display-units'], gui_overrides: ['file-input-sources'], timeout_ms: 100000 });
+}

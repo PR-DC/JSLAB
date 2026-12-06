@@ -164,7 +164,7 @@ class PRDC_JSLAB_WEB_RENDERER_ADAPTER {
         }
       }
     };
-    this.webUtils = { getPathForFile: file => file.path || file.name };
+    this.webUtils = { getPathForFile: file => file.path || browser_path.join('/workspace', file.name) };
     this.fs = {
       readFileSync: filename => bridge.readWorkspaceTextSync(filename),
       writeFileSync: (filename, text) => filename?.browser_target ? bridge.saveLocalFile(filename.browser_target, text, { mimeType: 'text/plain;charset=utf-8' }) : bridge.writeWorkspaceTextSync(filename, text),
@@ -233,7 +233,7 @@ class PRDC_JSLAB_WEB_RENDERER_ADAPTER {
   preventRedirect() {
     document.addEventListener('click', event => {
       const link = event.target.closest('a[href]');
-      if(link) {
+      if(link && !link.hasAttribute('download')) {
         event.preventDefault();
         globalThis.open(link.href, '_blank', 'noopener');
       }

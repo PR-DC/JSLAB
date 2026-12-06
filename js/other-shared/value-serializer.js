@@ -40,6 +40,8 @@ class PRDC_JSLAB_VALUE_SERIALIZER {
     try {
       var prototype = Object.getPrototypeOf(value);
       var constructor = prototype && Object.getOwnPropertyDescriptor(prototype, 'constructor');
+      var registered = constructor?.value && Object.getOwnPropertyDescriptor(constructor.value, '__jslab_class_name');
+      if(typeof registered?.value === 'string' && registered.value.length) return registered.value;
       var name = constructor?.value && Object.getOwnPropertyDescriptor(constructor.value, 'name');
       return name?.value || fallback;
     } catch(err) {

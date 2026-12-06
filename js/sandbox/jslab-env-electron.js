@@ -6,6 +6,7 @@
 ﻿ */
 
 const { PRDC_JSLAB_ELECTRON_PRESENTATION_TRANSPORT } = require('../backend-electron/presentation-transport');
+const { PRDC_JSLAB_ELECTRON_DATABASE_ADAPTER } = require('../backend-electron/database');
 
 require('../simulate/compiler').PRDC_JSLAB_SIMULATE_COMPILER.configure(
   require('../backend-electron/simulate-assets').PRDC_JSLAB_SIMULATE_ASSETS);
@@ -14,7 +15,7 @@ const RUNTIME_SCOPE = typeof self === 'object' && self ? self : globalThis;
 const IS_WORKER_CONTEXT = !!(RUNTIME_SCOPE && RUNTIME_SCOPE.is_worker);
 
 if(!IS_WORKER_CONTEXT) {
-  var { ipcRenderer, shell, clipboard } = require('electron');
+  var { ipcRenderer, shell } = require('electron');
   var { PRDC_JSLAB_SANDBOX_AUTOMATION } = require("../backend-electron/sandbox-automation");
 }
 
@@ -37,10 +38,11 @@ const udp = require('dgram');
 const cp = require("child_process");
 const path = require("path");
 const { pathToFileURL } = require('url');
+const { findPackageJSON } = require('node:module');
+const { globSync } = require('glob');
 const { PRDC_JSLAB_SYMBOLIC_MATH } = require('./sym-math');
-const { folder: giac_folder } = require('../../config/giac.json');
-const tcpPortUsed = require('tcp-port-used');
-const { pathEqual } = require('path-equal');
+const { PRDC_APP_CONFIG } = require('../../config/config');
+const { pathEqual } = require('../backend-electron/paths');
 const { Readable, Writable } = require('stream');
 const { extractFull } = require('node-7z');
 const seedrandom = require('seedrandom');
@@ -48,7 +50,6 @@ const bin7zip = require('7zip-bin').path7za;
 const PDFDocument = require('pdfkit');
 const SVGtoPDF = require('svg-to-pdfkit');
 const { PRDC_JSLAB_SVG_TO_PDF } = require('../other-shared/svg-to-pdf');
-const { PolynomialRegression } = require('ml-regression-polynomial');
 const recast = require('recast');
 const babel_parser = require('@babel/parser');
 var SourceMapConsumer = require("source-map").SourceMapConsumer;
@@ -147,11 +148,9 @@ class PRDC_JSLAB_ENV {
     this.process_pid = process.pid;
     this.math = this.context.math;
     this.fmin = this.context.fmin;
-    this.PolynomialRegression = PolynomialRegression;
     this.os = os;
     this.net = net;
     this.udp = udp;
-    this.tcpPortUsed = tcpPortUsed;
     this.recast = recast;
     this.babel_parser = babel_parser;
     this.SourceMapConsumer = SourceMapConsumer;
@@ -812,6 +811,619 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
+   * Opens a worker-owned SQLite database for the sandbox database module.
+   * @param {string} file_path Database path.
+   * @param {string} mode Requested access mode.
+   * @returns {Promise<Object>} SQLite adapter.
+   */
+  openSQLite(file_path, mode) {
+    return PRDC_JSLAB_ELECTRON_DATABASE_ADAPTER.open(file_path, mode);
+  }
+
+  /**
+   * Loads the shared MAT-file codec when first requested.
+   * @returns {Promise<Object>} Initialized Emscripten module.
+   */
+  async getMatFileWasm() {
+    if(!this._mat_file_wasm) {
+      const factory = require(path.join(this.jsl.app_path, 'build', 'wasm', 'native', 'mat_file.js'));
+      this._mat_file_wasm = factory();
+    }
+    return this._mat_file_wasm;
+  }
+
+  /**
+   * Loads the HDF5 codec with its in-memory filesystem.
+   * @returns {Promise<Object>} Initialized h5wasm module.
+   */
+  getHdf5Wasm() {
+    this._hdf5_wasm ??= this._loadHdf5Wasm();
+    return this._hdf5_wasm;
+  }
+
+  /**
+   * Selects h5wasm's native filesystem for direct reads of an existing file.
+   * @param {string} file_path Sandbox file path.
+   * @returns {Promise<Object|undefined>} Codec and native path when direct access is available.
+   */
+  async openHdf5Range(file_path) {
+    // The native HDF5 codec uses the Node filesystem and only supports the Electron window context.
+    if(this.is_worker) return;
+    this._hdf5_native_wasm ??= import('h5wasm/node').then(async codec => {
+      await codec.ready;
+      return codec;
+    });
+    return { codec: await this._hdf5_native_wasm, filename: this._resolveFsPath(file_path) };
+  }
+
+  /**
+   * Loads the in-memory HDF5 codec through Electron's Node loader.
+   * @returns {Promise<Object>} Initialized HDF5 codec.
+   */
+  async _loadHdf5Wasm() {
+    const manifest = findPackageJSON('h5wasm', pathToFileURL(__filename));
+    const metadata = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+    const codec = require(path.resolve(path.dirname(manifest), metadata.exports['.'].import));
+    await codec.ready;
+    return codec;
+  }
+
+  /**
+   * Applies a native HDF5 update to a sibling file and publishes it on success.
+   * @param {string} file_path Sandbox file path.
+   * @param {Function} update Synchronous operation on the staged path and header.
+   * @param {AbortSignal} [signal] Operation lifetime.
+   * @returns {Promise<void|false>} False when the caller should use the in-memory codec.
+   */
+  async updateHdf5Range(file_path, update, signal) {
+    if(this.is_worker) return false;
+    const { codec, filename } = await this.openHdf5Range(file_path);
+    const status = () => fs.promises.stat(filename, { bigint: true });
+    const before = await status();
+    const temporary = path.join(path.dirname(filename), '.jslab-hdf5-' + RUNTIME_SCOPE.crypto.randomUUID());
+    try {
+      await fs.promises.copyFile(filename, temporary, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+      const header = await this.readScientificFileHeader(temporary, 128);
+      update(codec, temporary, header);
+      const current = fs.statSync(filename, { bigint: true });
+      if(['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some(key => before[key] !== current[key])) {
+        throw new Error(/* lang-fixed */ 'The scientific file changed after it was opened');
+      }
+      signal?.throwIfAborted();
+      fs.renameSync(temporary, filename);
+    } finally {
+      await fs.promises.rm(temporary, { force: true });
+    }
+  }
+
+  /**
+   * Loads the shared Parquet codec and Arrow table bindings.
+   * @returns {Promise<Object>} Parquet and Arrow libraries.
+   */
+  getParquetCodecs() {
+    this._parquet_codecs ??= Promise.all([import('parquet-wasm/node'), import('apache-arrow')])
+      .then(([wasm, arrow]) => ({ wasm, arrow }));
+    return this._parquet_codecs;
+  }
+
+  /**
+   * Lazily loads the JavaScript FITS parser in the desktop runtime.
+   * @returns {Promise<Object>} FITS codec for workspace files.
+   */
+  getFITSCodec() {
+    this._fits_codec ??= import('jsfitsio');
+    return this._fits_codec;
+  }
+
+  /**
+   * Looks up civil time zones using the desktop's installed geographic boundary data.
+   * @param {number} latitude Latitude in degrees.
+   * @param {number} longitude Longitude in degrees.
+   * @returns {Promise<string[]>} Matching IANA identifiers.
+   */
+  async _timezoneAt(latitude, longitude) {
+    this._timezone_lookup ??= import('geo-tz');
+    return (await this._timezone_lookup).find(latitude, longitude);
+  }
+
+  /**
+   * Loads the runtime MAVLink v1/v2 library.
+   * @returns {Object} Dialect mappings and packet codec.
+   */
+  _mavlinkCodec() {
+    return require('node-mavlink');
+  }
+
+  /**
+   * Opens a serial port or UDP socket for a live MAVLink connection.
+   * @param {string} type UDP or Serial.
+   * @param {Object} options Local and remote UDP addresses, or serial settings.
+   * @param {Function} receive Callback receiving bytes and an optional remote endpoint.
+   * @param {Function} reportError Callback for errors after opening.
+   * @param {Function} onClosed Callback when the remote or driver closes the transport.
+   * @param {AbortSignal} signal Cancellation of the pending open.
+   * @returns {Promise<Object>} Open transport with send and close methods.
+   */
+  async _openMavlinkTransport(type, options, receive, reportError, onClosed, signal) {
+    signal.throwIfAborted();
+    const serial = type === 'Serial';
+    const port = serial ? this.jsl.inter.serial_device.connectSerialPorts(options.SerialPort, options.BaudRate,
+      { autoOpen: false }) : this.udp.createSocket('udp4');
+    const receive_event = serial ? 'data' : 'message';
+    const close = async () => {
+      port.removeListener(receive_event, receive);
+      port.removeListener('close', onClosed);
+      if(serial) {
+        if(port.isOpen) await this._closeSerialPort(port);
+      } else {
+        await new Promise((resolve, reject) => {
+          try { port.close(resolve); }
+          catch(error) {
+            if(error.code === 'ERR_SOCKET_DGRAM_NOT_RUNNING') resolve();
+            else reject(error);
+          }
+        });
+      }
+    };
+    port.on(receive_event, receive);
+    try {
+      await new Promise((resolve, reject) => {
+        const opened = error => {
+          port.removeListener('error', opened);
+          if(error) reject(error);
+          else resolve();
+        };
+        port.once('error', opened);
+        if(serial) port.open(opened);
+        else port.bind(options.LocalPort, options.LocalHost, opened);
+      });
+      signal.throwIfAborted();
+      port.on('error', reportError);
+      port.once('close', onClosed);
+      return {
+        address: serial ? { port: options.SerialPort } : port.address(),
+        close,
+        send: (bytes, remote) => new Promise((resolve, reject) => {
+          const complete = error => error ? reject(error) : resolve();
+          if(serial) port.write(bytes, complete);
+          else port.send(bytes, remote.port, remote.address, complete);
+        })
+      };
+    } catch(error) {
+      await close().catch(reportError);
+      throw error;
+    }
+  }
+
+  /**
+   * Lazily initializes the shared CFITSIO WebAssembly codec.
+   * @returns {Promise<Object>} Shared CFITSIO image codec.
+   */
+  getFitsFileWasm() {
+    this._fits_file_wasm ??= require(path.join(this.jsl.app_path, 'build', 'wasm', 'native', 'fits_file.js'))();
+    return this._fits_file_wasm;
+  }
+
+  /**
+   * Initializes the NetCDF-C WASM codec from packaged assets.
+   * @returns {Promise<Object>} NetCDF bindings and virtual filesystem.
+   */
+  getNetCDFWasm() {
+    this._netcdf_wasm ??= (async () => {
+      const folder = path.join(this.jsl.app_path, 'node_modules', '@earthyscience', 'netcdf4-wasm', 'dist');
+      const rebuilt = path.join(this.jsl.app_path, 'build', 'wasm', 'netcdf');
+      const use_rebuilt = ['netcdf4-wasm.mjs', 'netcdf4-wasm.wasm'].every(name => fs.existsSync(path.join(rebuilt, name)));
+      const assets = use_rebuilt ? rebuilt : folder;
+      const factory_name = use_rebuilt ? 'netcdf4-wasm.mjs' : 'netcdf4-wasm.js';
+      const { default: factory } = require(path.join(assets, factory_name));
+      const { WasmModuleLoader } = require(path.join(folder, 'wasm-module.js'));
+      const binary = await fs.promises.readFile(path.join(assets, 'netcdf4-wasm.wasm'));
+      const wasm = await WebAssembly.compile(binary);
+      const module = await factory({ instantiateWasm(imports, receiveInstance) {
+        const instance = new WebAssembly.Instance(wasm, imports);
+        receiveInstance(instance, wasm);
+        return instance.exports;
+      } });
+      return Object.assign(module, WasmModuleLoader.wrapModule(module));
+    })();
+    return this._netcdf_wasm;
+  }
+
+  /**
+   * Replaces a scientific data file with a complete snapshot on the same filesystem.
+   * @param {string} file_path Destination.
+   * @param {Uint8Array} bytes New file snapshot.
+   * @param {Uint8Array|undefined} previous Snapshot used when updating.
+   * @param {string} mode Create or update.
+   * @returns {void} The replacement is complete when the call returns.
+   */
+  writeScientificFile(file_path, bytes, previous, mode) {
+    const destination = this._resolveFsPath(file_path);
+    const temporary = path.join(path.dirname(destination), '.jslab-file-' + RUNTIME_SCOPE.crypto.randomUUID());
+    const descriptor = fs.openSync(temporary, 'wx');
+    try {
+      try {
+        fs.writeFileSync(descriptor, bytes);
+      } finally {
+        fs.closeSync(descriptor);
+      }
+      if(mode === 'update') {
+        let current;
+        try {
+          current = fs.readFileSync(destination);
+        } catch(error) {
+          if(error.code !== 'ENOENT') throw error;
+        }
+        if(current ? !previous || !current.equals(previous) : previous !== undefined) {
+          throw new Error(/* lang-fixed */ 'The scientific file changed after it was opened');
+        }
+      }
+      fs.renameSync(temporary, destination);
+    } finally {
+      if(fs.existsSync(temporary)) fs.unlinkSync(temporary);
+    }
+  }
+
+  /**
+   * Submits an SMTP delivery to the desktop host and cancels it when execution stops.
+   * @param {Object} request Message and transport options.
+   * @returns {Promise<Object>} Delivery result.
+   */
+  async sendMail(request) {
+    const signal = this.jsl.inter.execution?.signal?.();
+    signal?.throwIfAborted();
+    const id = RUNTIME_SCOPE.crypto.randomUUID();
+    const cancel = () => ipcRenderer.invoke('JSLAB_SMTP', 'cancel', id).catch(() => {});
+    const unregister = this.jsl.addForCleanup({ id }, cancel);
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const attachments = request.attachments.map(file => this._resolveFsPath(file));
+      const result = await ipcRenderer.invoke('JSLAB_SMTP', 'send', id, { ...request, attachments });
+      if(result.canceled) {
+        signal?.throwIfAborted();
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      }
+      return result;
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      unregister();
+    }
+  }
+
+  /**
+   * Opens a TIFF through a seekable native file source.
+   * @param {string} file_path Raster path.
+   * @returns {Promise<Object>} GeoTIFF file.
+   */
+  async openGeoTIFF(file_path) {
+    const { GeoTIFF } = await import('geotiff');
+    const file = await fs.promises.open(this._resolveFsPath(file_path), 'r');
+    try {
+      return await GeoTIFF.fromSource({
+        fetch: (slices, signal) => Promise.all(slices.map(async ({ offset, length }) => {
+          signal?.throwIfAborted();
+          const buffer = new Uint8Array(length);
+          let position = 0;
+          while(position < length) {
+            const { bytesRead } = await file.read(buffer, position, length - position, offset + position);
+            signal?.throwIfAborted();
+            if(!bytesRead) break;
+            position += bytesRead;
+          }
+          return position === length ? buffer.buffer : buffer.buffer.slice(0, position);
+        })),
+        close: () => file.close()
+      });
+    } catch(error) {
+      await file.close();
+      throw error;
+    }
+  }
+
+  /**
+   * Opens a sliceable file with a bounded lifetime for the Parquet codec.
+   * @param {string} file_path Sandbox file path.
+   * @returns {Promise<Object>} Blob-compatible slices and an explicit close method.
+   */
+  async openScientificFileBlob(file_path) {
+    const file = await fs.promises.open(this._resolveFsPath(file_path), 'r');
+    try {
+      const { size } = await file.stat();
+      return { size, close: () => file.close(), slice: (start = 0, end = size) => ({
+        async arrayBuffer() {
+          const length = Math.max(0, Math.min(end, size) - start);
+          const bytes = new Uint8Array(length);
+          let offset = 0;
+          while(offset < length) {
+            const { bytesRead } = await file.read(bytes, offset, length - offset, start + offset);
+            if(!bytesRead) throw new Error(/* lang-fixed */ 'Scientific file was truncated during a read');
+            offset += bytesRead;
+          }
+          return bytes.buffer;
+        }
+      }) };
+    } catch(error) {
+      await file.close();
+      throw error;
+    }
+  }
+
+  /**
+   * Reads a file header without retaining an open handle across workspace operations.
+   * @param {string} file_path Sandbox file path.
+   * @param {number} length Maximum bytes to read.
+   * @returns {Promise<Uint8Array>} Header bytes.
+   */
+  async readScientificFileHeader(file_path, length) {
+    const file = await fs.promises.open(this._resolveFsPath(file_path), 'r');
+    try {
+      const bytes = new Uint8Array(length);
+      const { bytesRead } = await file.read(bytes);
+      return bytes.subarray(0, bytesRead);
+    } finally {
+      await file.close();
+    }
+  }
+
+  /**
+   * Loads the installed Cesium ephemeris on first use in a desktop worker.
+   * @returns {Object} Cesium API.
+   */
+  getAstronomyCesium() {
+    const asset = pathToFileURL(path.join(this.jsl.app_path, 'lib', 'Cesium-1.124', 'Cesium.js'));
+    if(!this.Cesium?.Simon1994PlanetaryPositions && this.is_worker) {
+      importScripts(asset.href);
+      this.Cesium = this.runtime_scope.Cesium;
+    }
+    this.Cesium?.buildModuleUrl?.setBaseUrl(new URL('./', asset).href);
+    return this.Cesium;
+  }
+
+  /**
+   * Opens a binary file handle with explicit byte positions.
+   * @param {string} file_path Path to open.
+   * @param {string} mode Node file access mode.
+   * @returns {Object} Binary file adapter.
+   */
+  openBinaryFile(file_path, mode) {
+    const descriptor = fs.openSync(this._resolveFsPath(file_path), mode);
+    return {
+      size: () => fs.fstatSync(descriptor).size,
+      read: (buffer, position) => fs.readSync(descriptor, buffer, 0, buffer.length, position),
+      write: (buffer, position) => fs.writeSync(descriptor, buffer, 0, buffer.length, position),
+      close: () => fs.closeSync(descriptor)
+    };
+  }
+
+  /**
+   * Opens an OS-backed file view without exposing unmanaged memory to the workspace.
+   * @param {string} file_path File to map.
+   * @param {number} offset Absolute byte offset.
+   * @param {number} limit Requested byte length or Infinity.
+   * @param {boolean} writable Whether to allow writes.
+   * @returns {Object} Bounded file view adapter.
+   */
+  openMappedFile(file_path, offset, limit, writable) {
+    if(!Number.isSafeInteger(offset) || offset < 0 || limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 0)) {
+      throw new RangeError(/* lang-fixed */ 'Invalid file mapping range');
+    }
+    const filename = this._resolveFsPath(file_path);
+    if(process.platform === 'win32') return this._mapWindowsFile(filename, offset, limit, writable);
+    if(process.platform === 'linux' || process.platform === 'darwin') return this._mapPosixFile(filename, offset, limit, writable);
+    throw new Error(/* lang-fixed */ 'Native file mapping is unavailable on this platform');
+  }
+
+  /**
+   * Opens a bounded Windows file mapping with a system-aligned view of the file.
+   * @param {string} filename Resolved path.
+   * @param {number} offset Absolute byte offset.
+   * @param {number} limit Maximum byte length.
+   * @param {boolean} writable Whether to allow writes.
+   * @returns {Object} Native file view adapter.
+   */
+  _mapWindowsFile(filename, offset, limit, writable) {
+    if(!this._file_mapping_win) {
+      const koffi = require('koffi');
+      const lib = koffi.load('kernel32.dll');
+      const info_type = koffi.struct({ architecture: 'uint16_t', reserved: 'uint16_t', page_size: 'uint32_t',
+        min_address: 'void *', max_address: 'void *', processor_mask: 'uintptr_t', processors: 'uint32_t',
+        processor_type: 'uint32_t', granularity: 'uint32_t', processor_level: 'uint16_t', processor_revision: 'uint16_t' });
+      const sysinfo = lib.func('__stdcall', 'GetSystemInfo', 'void', [koffi.out(koffi.pointer(info_type))]);
+      const info = {};
+      sysinfo(info);
+      this._file_mapping_win = {
+        granularity: info.granularity,
+        open: lib.func('void * __stdcall CreateFileW(const char16_t *, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)'),
+        size: lib.func('int __stdcall GetFileSizeEx(void *, _Out_ int64_t *)'),
+        create: lib.func('void * __stdcall CreateFileMappingW(void *, void *, uint32_t, uint32_t, uint32_t, const char16_t *)'),
+        map: lib.func('void * __stdcall MapViewOfFile(void *, uint32_t, uint32_t, uint32_t, size_t)'),
+        unmap: lib.func('int __stdcall UnmapViewOfFile(const void *)'),
+        close: lib.func('int __stdcall CloseHandle(void *)'),
+        flush: lib.func('int __stdcall FlushViewOfFile(const void *, size_t)'),
+        flush_file: lib.func('int __stdcall FlushFileBuffers(void *)'),
+        process: lib.func('void * __stdcall GetCurrentProcess()')(),
+        read: lib.func('int __stdcall ReadProcessMemory(void *, const void *, uint8_t *, size_t, void *)'),
+        write: lib.func('int __stdcall WriteProcessMemory(void *, void *, const uint8_t *, size_t, void *)'),
+        error: lib.func('uint32_t __stdcall GetLastError()')
+      };
+    }
+    const api = this._file_mapping_win;
+    const fail = action => new Error(/* lang-fixed */ 'Could not ' + action + ' (Windows error ' + api.error() + ')');
+    const read_access = 0x80000000, write_access = 0x40000000;
+    const file = api.open(filename, writable ? read_access + write_access : read_access, 3, null, 3, 0x80, null);
+    if(file === null || BigInt.asIntN(64, file) === -1n || file === 0xffffffffn) throw fail('open mapped file');
+    let mapping, view;
+    const release = () => {
+      try {
+        if(view && !api.unmap(view)) throw fail('unmap file view');
+      } finally {
+        try {
+          if(mapping && !api.close(mapping)) throw fail('close file mapping');
+        } finally {
+          if(!api.close(file)) throw fail('close mapped file');
+        }
+      }
+    };
+    try {
+      const size = [0];
+      if(!api.size(file, size)) throw fail('get mapped file size');
+      const length = this._mappedLength(Number(size[0]), offset, limit);
+      const padding = offset % api.granularity;
+      if(length) {
+        mapping = api.create(file, null, writable ? 4 : 2, 0, 0, null);
+        if(!mapping) throw fail('create file mapping');
+        const aligned = BigInt(offset - padding);
+        view = api.map(mapping, writable ? 2 : 4, Number(aligned >> 32n), Number(aligned & 0xffffffffn), length + padding);
+        if(!view) throw fail('map file view');
+      }
+      const address = position => view + BigInt(padding + position);
+      return this._mappedAdapter(length, writable, {
+        read: (position, buffer) => {
+          if(!api.read(api.process, address(position), buffer, buffer.length, null)) throw fail('read mapped bytes');
+        },
+        write: (position, buffer) => {
+          if(!api.write(api.process, address(position), buffer, buffer.length, null)) throw fail('write mapped bytes');
+        },
+        flush: () => {
+          if(view && (!api.flush(view, length + padding) || !api.flush_file(file))) throw fail('flush mapped file');
+        },
+        release
+      });
+    } catch(error) {
+      release();
+      throw error;
+    }
+  }
+
+  /**
+   * Opens a shared POSIX file view, aligned to the system page size.
+   * @param {string} filename Resolved path.
+   * @param {number} offset Absolute byte offset.
+   * @param {number} limit Maximum byte length.
+   * @param {boolean} writable Whether to allow writes.
+   * @returns {Object} Native file view adapter.
+   */
+  _mapPosixFile(filename, offset, limit, writable) {
+    if(!this._file_mapping_posix) {
+      const koffi = require('koffi');
+      const mac = process.platform === 'darwin';
+      const lib = koffi.load(mac ? '/usr/lib/libSystem.B.dylib' : 'libc.so.6');
+      const symbol = !mac && ['ia32', 'arm'].includes(process.arch) ? 'mmap64' : 'mmap';
+      this._file_mapping_posix = {
+        page_size: lib.func('int getpagesize()')(), sync_flag: mac ? 0x10 : 0x04,
+        map: lib.func('void *' + symbol + '(void *, size_t, int, int, int, int64_t)'),
+        unmap: lib.func('int munmap(void *, size_t)'),
+        flush: lib.func('int msync(void *, size_t, int)'),
+        copy: lib.func('void *memcpy(void *, const void *, size_t)'),
+        error: koffi.errno
+      };
+    }
+    const api = this._file_mapping_posix;
+    const fail = action => new Error(/* lang-fixed */ 'Could not ' + action + ' (POSIX error ' + api.error() + ')');
+    const file = fs.openSync(filename, writable ? 'r+' : 'r');
+    const padding = offset % api.page_size;
+    let view, length;
+    const release = () => {
+      try {
+        if(view && api.unmap(view, length + padding) !== 0) throw fail('unmap file view');
+      } finally {
+        fs.closeSync(file);
+      }
+    };
+    try {
+      length = this._mappedLength(fs.fstatSync(file).size, offset, limit);
+      if(length) {
+        const address = api.map(null, length + padding, writable ? 3 : 1, 1, file, offset - padding);
+        if(address === null || BigInt.asIntN(64, address) === -1n || address === 0xffffffffn) throw fail('map file view');
+        view = address;
+      }
+      const address = (position, size) => {
+        if(fs.fstatSync(file).size < offset + position + size) throw new Error(/* lang-fixed */ 'Mapped file was truncated');
+        return view + BigInt(padding + position);
+      };
+      return this._mappedAdapter(length, writable, {
+        read: (position, buffer) => api.copy(buffer, address(position, buffer.length), buffer.length),
+        write: (position, buffer) => api.copy(address(position, buffer.length), buffer, buffer.length),
+        flush: () => {
+          if(view && api.flush(view, length + padding, api.sync_flag) !== 0) throw fail('flush file view');
+        },
+        release
+      });
+    } catch(error) {
+      release();
+      throw error;
+    }
+  }
+
+  /**
+   * Validates a byte range and clips its length to the remaining mapped file.
+   * @param {number} size File size in bytes.
+   * @param {number} offset Starting offset in bytes.
+   * @param {number} limit Requested length in bytes.
+   * @returns {number} Available byte length of the requested mapping.
+   */
+  _mappedLength(size, offset, limit) {
+    if(!Number.isSafeInteger(size) || offset > size) throw new RangeError(/* lang-fixed */ 'File mapping starts outside the file');
+    return Math.min(size - offset, limit);
+  }
+
+  /**
+   * Bounds all transfers and closes the native view exactly once.
+   * @param {number} length Mapped byte length.
+   * @param {boolean} writable Whether to allow writes.
+   * @param {Object} access Native transfer and cleanup functions.
+   * @returns {Object} A bounded native file adapter.
+   */
+  _mappedAdapter(length, writable, access) {
+    let closed = false, dirty = false;
+    const check = (position, count) => {
+      if(closed) throw new Error(/* lang-fixed */ 'The file mapping is closed');
+      if(!Number.isSafeInteger(position) || !Number.isSafeInteger(count) || position < 0 || count < 0 || count > length - position) {
+        throw new RangeError(/* lang-fixed */ 'Transfer exceeds the mapped range');
+      }
+    };
+    const flush = () => {
+      if(dirty) {
+        access.flush();
+        dirty = false;
+      }
+    };
+    return { native: true, length,
+      read: (position, count) => {
+        check(position, count);
+        const buffer = new Uint8Array(count);
+        if(count) access.read(position, buffer);
+        return buffer;
+      },
+      write: (position, bytes) => {
+        check(position, bytes.length);
+        if(!writable) throw new Error(/* lang-fixed */ 'The file mapping is read-only');
+        if(bytes.length) {
+          dirty = true;
+          access.write(position, bytes);
+        }
+      },
+      flush: () => { check(0, 0); flush(); },
+      close: () => {
+        if(closed) return;
+        closed = true;
+        try { flush(); } finally { access.release(); }
+      }
+    };
+  }
+
+  /**
+   * Resolves datastore wildcard patterns relative to the current workspace directory.
+   * @param {string} pattern File wildcard.
+   * @returns {string[]} Matching files.
+   */
+  globFiles(pattern) {
+    return globSync(pattern.replaceAll('\\', '/'), {
+      cwd: this.jsl.current_path, absolute: true, nodir: true
+    });
+  }
+
+  /**
    * Retrieves the platform-specific path separator.
    * @returns {string} The path separator.
    */
@@ -897,10 +1509,41 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
-   * Reads the content of a file synchronously.
-   * @param {string} file_path The path to the file.
-   * @param {...*} arg
-   * @returns {(Buffer|string|false)} The file content or false in case of an error.
+   * Uses the Electron chooser for device discovery or explicit selection.
+   * @param {string|null|undefined} identifier Device ID, address or name, or undefined for discovery.
+   * @param {Object} options Web Bluetooth request options.
+   * @param {number} timeout Discovery window in milliseconds.
+   * @param {AbortSignal} [signal] Workspace lifetime.
+   * @returns {Promise<Object|Array>} Selected device or discovered device rows.
+   */
+  async requestBluetooth(identifier, options, timeout, signal) {
+    if(this.is_worker || !this.navigator?.bluetooth) {
+      throw new Error(/* lang-fixed */ 'Web Bluetooth is unavailable in this workspace.');
+    }
+    if(identifier === null) {
+      throw new TypeError(/* lang-fixed */ 'Select a device by its Id, Address or Name from blelist.');
+    }
+    signal?.throwIfAborted();
+    const key = '__JSLAB_BLE_' + RUNTIME_SCOPE.crypto.randomUUID();
+    const pending = { select: settings => this.navigator.bluetooth.requestDevice(settings) };
+    RUNTIME_SCOPE[key] = pending;
+    const cancel = () => { void ipcRenderer.invoke('JSLAB_BLUETOOTH', 'cancel', { key }).catch(() => {}); };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const result = await ipcRenderer.invoke('JSLAB_BLUETOOTH', 'request', { identifier, options, timeout, key });
+      signal?.throwIfAborted();
+      if(result.error) throw new Error(result.error);
+      return identifier === undefined ? result.devices : pending.device;
+    } finally {
+      delete RUNTIME_SCOPE[key];
+      signal?.removeEventListener('abort', cancel);
+    }
+  }
+
+  /**
+   * Reads a file synchronously through the desktop host.
+   * @param {...*} arg File path and read options.
+   * @returns {*} File contents or false on failure.
    */
   readFileSync(...arg) {
     try {
@@ -1480,10 +2123,11 @@ class PRDC_JSLAB_ENV {
    * @returns {Promise<boolean>}
    */
   async copyText(text) {
-    if(this.is_worker || !clipboard) {
+    if(this.is_worker || !ipcRenderer) {
       throw new Error('Clipboard is not available in this context.');
     }
-    clipboard.writeText(String(text));
+    const result = await ipcRenderer.invoke('JSLAB_CLIPBOARD_WRITE', String(text));
+    if(!result.success) throw new Error(result.error);
     return true;
   }
 
@@ -1755,13 +2399,27 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
+   * Registers an owned subprocess's shutdown routine for bulk workspace cleanup.
+   * @param {ChildProcess} child Owned subprocess.
+   * @param {Function} shutdown Routine that releases the child, including forced termination if necessary.
+   * @returns {void}
+   */
+  _setSubprocessShutdown(child, shutdown) {
+    this._subprocess_shutdowns ??= new WeakMap();
+    this._subprocess_shutdowns.set(child, shutdown);
+  }
+
+  /**
    * Stops owned processes, including their descendants on Windows.
    * @returns {Promise<void>}
    */
   async stopSubprocesses() {
     const NativePromise = this.jsl?._Promise || Promise;
     const children = Array.from(this._subprocesses);
-    const results = await NativePromise.allSettled(children.map(async child => this._stopOwnedSubprocess(child)));
+    const results = await NativePromise.allSettled(children.map(async child => {
+      const shutdown = this._subprocess_shutdowns?.get(child);
+      return shutdown ? shutdown() : this._stopOwnedSubprocess(child);
+    }));
     const errors = results.filter(result => result.status === 'rejected');
     if(errors.length) {
       throw new Error(errors.map(({ reason }) => String(reason?.message || reason)).join('; '));
@@ -2102,6 +2760,21 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
+   * Runs Emscripten from the configured SDK or the application PATH.
+   * @param {string[]} args Compiler arguments.
+   * @param {Object} options Child process options.
+   * @returns {Object} Compiler process result.
+   */
+  spawnEmscripten(args, options) {
+    const sdk = process.env.EMSDK;
+    const script = sdk && path.join(sdk, 'upstream', 'emscripten', 'emcc.py');
+    if(script && fs.existsSync(script)) {
+      return this.spawnSync(process.env.EMSDK_PYTHON || 'python', [script, ...args], options);
+    }
+    return this.spawnSync('emcc', args, options);
+  }
+
+  /**
    * Spawns child process asynchronously.
    * @param {...*} args Command arguments.
    * @returns {*}
@@ -2210,7 +2883,7 @@ class PRDC_JSLAB_ENV {
    * @returns {Promise<*>}
    */
   async _loadGiac() {
-    const folder = path.join(this.jsl.app_path, 'lib', giac_folder);
+    const folder = path.join(this.jsl.app_path, 'lib', PRDC_APP_CONFIG.GIAC_BUNDLE);
     const wasm_binary = await fs.promises.readFile(path.join(folder, 'giac.wasm'));
     const factory = await PRDC_JSLAB_SYMBOLIC_MATH._loadSymbolicFactory(pathToFileURL(path.join(folder, 'giac.js')), 'createJslabGiac');
     return factory({ wasmBinary: wasm_binary });
@@ -2225,13 +2898,19 @@ class PRDC_JSLAB_ENV {
     const jsl = this.jsl;
     this._native_module_cache = Module._cache;
     this._preloaded_native_modules = new Set(Object.keys(Module._cache));
-    Module.prototype.require = function(...args) {
+    Module.prototype.require = function workspaceRequire(...args) {
       const name = jsl.pathResolve(args[0], this);
       if(!name) {
         return false;
       }
       args[0] = name;
-      const value = jsl._require.apply(this, args);
+      let value;
+      try {
+        value = jsl._require.apply(this, args);
+      } catch(error) {
+        try { jsl.inter.eval?.source_errors.captureRequireCaller(error, workspaceRequire); } catch {}
+        throw error;
+      }
       const filename = Module._cache[name] || Module.isBuiltin(name) ? name : Module._resolveFilename(name, this, false);
       if(Module._cache[filename]?.loaded !== false && !jsl.required_modules.includes(filename)) {
         jsl.required_modules.push(filename);
@@ -2275,6 +2954,7 @@ class PRDC_JSLAB_ENV {
       importScripts(internal_app_path + '/lib/luxon-3.4.4/luxon-3.4.4.min.js');
       importScripts(internal_app_path + '/lib/math-11.8.2/math-11.8.2.min.js');
       importScripts(internal_app_path + '/lib/sprintf-1.1.3/sprintf-1.1.3.min.js');
+      importScripts(internal_app_path + '/node_modules/fmin/build/fmin.min.js');
 
       const { PRDC_JSLAB_LIB } = require(internal_app_path + '/js/sandbox/jslab');
       const { PRDC_JSLAB_ENV } = require(internal_app_path + '/js/sandbox/jslab-env-electron');

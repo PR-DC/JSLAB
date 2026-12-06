@@ -26,6 +26,7 @@ class PRDC_JSLAB_AUTOMATION {
     this.ready = false;
     this.busy = false;
     this.active_id = null;
+    this.reserved_debugger = null;
     this.jobs = new Map();
     this.token = crypto.randomBytes(32).toString('hex');
     this.session_file = path.join(os.tmpdir(), 'jslab-mcp-' + process.pid + '.json');
@@ -181,6 +182,12 @@ class PRDC_JSLAB_AUTOMATION {
     job.duration_ms = Date.now() - job.started_at;
     this.active_id = null;
     this.busy = false;
+    const debugger_reservation = this.reserved_debugger;
+    this.reserved_debugger = null;
+    // A request rejected during argument validation never starts an execution.
+    if(debugger_reservation?.state === 'starting' && debugger_reservation === this.main.debugger) {
+      debugger_reservation.finish(null);
+    }
     if(this.main.win_main && !this.main.win_main.isDestroyed()) {
       this.main.win_main.send('MainWindow', 'code-evaluated', {});
     }
@@ -248,6 +255,7 @@ class PRDC_JSLAB_AUTOMATION {
     try {
       if(['evaluate_code', 'run_file', 'run_test_file'].includes(method)) {
         this.main.debugger.reserve();
+        this.reserved_debugger = this.main.debugger;
       }
       this.main.win_main.send('MainWindow', 'code-evaluating');
       this.main.win_sandbox.send('SandboxWindow', 'automation-request',

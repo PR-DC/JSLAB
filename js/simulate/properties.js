@@ -615,12 +615,16 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
       return;
     }
     var old_name = obj.property_component.name;
+    var current = obj.model?.components.find(component => component.name === old_name);
+    if(!current || current.inherited || current.type !== obj.property_component.type) {
+      return;
+    }
     var name_input = document.getElementById('simulate-component-name');
     var new_name = String(name_input && name_input.value || old_name).trim();
     if(!isModelicaIdentifier(new_name) || obj.model.parameters.some(function(parameter) {
       return parameter.name == new_name;
     }) || obj.model.components.some(function(component) {
-      return component !== obj.property_component && component.name == new_name;
+      return component !== current && component.name == new_name;
     })) {
       obj.setOutput(language.currentString("omjsl-8470"), true);
       return;
@@ -651,7 +655,7 @@ class PRDC_JSLAB_SIMULATE_PROPERTIES {
         }
       }
     });
-    var source = obj.applySourcePatches(obj.editor.getValue(), obj.componentSourcePatches(obj.property_component, changes));
+    var source = obj.applySourcePatches(obj.editor.getValue(), obj.componentSourcePatches(current, changes));
     if(new_name != old_name) {
       source = obj.replaceModelicaIdentifier(source, old_name, new_name);
       var renamed_bindings = [];

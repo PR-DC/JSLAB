@@ -13,26 +13,26 @@ tests.add('matrix constructor and size accessors work', function(assert) {
   assert.deepEqual(A.size(), [2, 2]);
   assert.equal(A.numel(), 4);
   assert.deepEqual(A.toArray(), [[1, 2], [3, 4]]);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('transpose swaps rows and columns', function(assert) {
   var A = jsl.mat.new([[1, 2, 3], [4, 5, 6]]);
   var T = A.transpose();
   assert.deepEqual(T.size(), [3, 2]);
   assert.deepEqual(T.toArray(), [[1, 4], [2, 5], [3, 6]]);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('identity matrix behaves as multiplicative identity', function(assert) {
   var A = jsl.mat.new([[2, 0], [1, 3]]);
   var I = jsl.mat.eye(2);
   assert.deepEqual(A.multiply(I).toArray(), A.toArray());
   assert.deepEqual(I.multiply(A).toArray(), A.toArray());
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('det computes determinant of 2x2 matrix', function(assert) {
   var A = jsl.mat.new([[1, 2], [3, 4]]);
   assert.approx(A.det(), -2, 1e-12);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('inv computes matrix inverse', function(assert) {
   var A = jsl.mat.new([[4, 7], [2, 6]]);
@@ -42,7 +42,7 @@ tests.add('inv computes matrix inverse', function(assert) {
   assert.approx(prod[0][1], 0, 1e-10);
   assert.approx(prod[1][0], 0, 1e-10);
   assert.approx(prod[1][1], 1, 1e-10);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('linsolve solves linear system', function(assert) {
   // [2 1; 1 3] * [x;y] = [8;13] => x=2.2, y=3.6
@@ -51,7 +51,7 @@ tests.add('linsolve solves linear system', function(assert) {
   var X = A.linsolve(B).toArray();
   assert.approx(X[0], 2.2, 1e-10);
   assert.approx(X[1], 3.6, 1e-10);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('linsolve preserves a square coefficient matrix for one unknown', function(assert) {
   assert.deepEqual(jsl.array.linsolve([2], [8], 1), [4]);
@@ -60,7 +60,7 @@ tests.add('linsolve preserves a square coefficient matrix for one unknown', func
   assert.deepEqual(result.toArray(), [4]);
   assert.equal(result.rows, 1);
   assert.equal(result.cols, 1);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('inverse, powers and exponential keep a one-by-one matrix shape', function(assert) {
   const A = jsl.mat.new([[2]]);
@@ -72,7 +72,7 @@ tests.add('inverse, powers and exponential keep a one-by-one matrix shape', func
   }
   assert.equal(A.det(), 2);
   assert.equal(A.trace(), 2);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('element-wise operations work with scalars and matrices', function(assert) {
   var A = jsl.mat.new([[1, 2], [3, 4]]);
@@ -80,13 +80,13 @@ tests.add('element-wise operations work with scalars and matrices', function(ass
   assert.deepEqual(A.multiplyEl(2).toArray(), [[2, 4], [6, 8]]);
   assert.deepEqual(A.divideEl(2).toArray(), [[0.5, 1], [1.5, 2]]);
   assert.deepEqual(A.multiplyEl(B).toArray(), [[2, 4], [6, 8]]);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('reshape preserves element order in column-major layout', function(assert) {
   var A = jsl.mat.new([[1, 2], [3, 4]]);
   var B = A.reshape(1, 4);
   assert.deepEqual(B.toArray(), [1, 3, 2, 4]);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('matrix reshape resolves inferred dimensions and copies column-major data', function(assert) {
   const inferred = jsl.context._;
@@ -102,7 +102,7 @@ tests.add('matrix reshape resolves inferred dimensions and copies column-major d
   assert.throws(() => matrix.reshape(inferred, 4), RangeError);
   assert.throws(() => matrix.reshape(inferred, inferred), RangeError);
   assert.deepEqual(jsl.mat.zeros(0, 2).reshape(inferred, 3).size(), [0, 3]);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('matrix arithmetic rejects incompatible dimensions even if element counts match', function(assert) {
   const { mat } = jsl;
@@ -115,7 +115,7 @@ tests.add('matrix arithmetic rejects incompatible dimensions even if element cou
   assert.throws(() => matrix.multiply(mat.ones(4, 2)), RangeError);
   assert.deepEqual(matrix.multiply(transposed).toArray(), [[14, 32], [32, 77]]);
   assert.deepEqual(mat.zeros(2, 0).multiply(mat.zeros(0, 3)).toArray(), [[0, 0, 0], [0, 0, 0]]);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('matrix concatenation validates shared dimensions and preserves empty shapes', function(assert) {
   const mat = jsl.mat;
@@ -129,7 +129,7 @@ tests.add('matrix concatenation validates shared dimensions and preserves empty 
   assert.throws(() => mat.concatRow(matrix, right), RangeError);
   assert.deepEqual(mat.concatCol(mat.new([], 0, 2), mat.new([], 0, 3)).size(), [0, 5]);
   assert.deepEqual(mat.concatRow(mat.new([], 2, 0), mat.new([], 3, 0)).size(), [5, 0]);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('repmat preserves column-major layout for both rectangular and large repeats', function(assert) {
   const matrix = jsl.mat.new([[1, 2, 3], [4, 5, 6]]);
@@ -149,7 +149,7 @@ tests.add('repmat preserves column-major layout for both rectangular and large r
   assert.equal(wide.data.at(-1), 7);
   assert.deepEqual(jsl.mat.new([], 2, 0).repmat(3, 2).size(), [6, 0]);
   assert.throws(() => cell.repmat(1.5, 1), RangeError);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('matrix row and column extraction work for single-row and single-column matrices', function(assert) {
   const row = jsl.mat.new([[1, 2, 3]]);
@@ -164,7 +164,7 @@ tests.add('matrix row and column extraction work for single-row and single-colum
   assert.deepEqual(matrix.column(2), [3, 6]);
   assert.equal(matrix.row(2), undefined);
   assert.deepEqual(matrix.column(3), [undefined, undefined]);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('getSub with one all-elements selector copies a column-major vector', function(assert) {
   const A = jsl.mat.new([[1, 2, 3], [4, 5, 6]]);
@@ -174,7 +174,7 @@ tests.add('getSub with one all-elements selector copies a column-major vector', 
   assert.deepEqual(selected.toFlatArray(), [1, 4, 2, 5, 3, 6]);
   selected.setSub(0, 99);
   assert.equal(A.toFlatArray()[0], 1);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 tests.add('empty matrix selections and fill operations preserve explicit dimensions', function(assert) {
   const { mat, context } = jsl;
@@ -195,6 +195,6 @@ tests.add('empty matrix selections and fill operations preserve explicit dimensi
     assert.equal(empty.numel(), 0);
   }
   assert.deepEqual(mat.zeros(2).toArray(), [[0, 0], [0, 0]]);
-}, { tags: ['unit', 'matrix'] });
+}, { tags: ['unit', 'matrix', 'command-window'] });
 
 exports.MODULE_TESTS = tests;

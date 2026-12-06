@@ -269,12 +269,21 @@ Object.assign(PRDC_JSLAB_COMMAND_WINDOW_INPUT.prototype, {
     async function sendCommand(force) {
       var cmd = obj.code_input.getValue();
       if(!force && cmd.trim()) {
-        var complete = await host.invoke('is-console-expression-complete', cmd);
-        if(complete === undefined || obj.code_input.getValue() !== cmd) return;
-        if(!complete) {
-          obj.code_input.replaceSelection('\n', 'end', '+input');
-          obj.code_input.execCommand('indentAuto');
-          return;
+        let debugger_command;
+        try {
+          debugger_command = obj.win.debugger?.isCommand(cmd);
+        } catch(error) {
+          // Let the debugger report invalid command arguments through the normal evaluator.
+          debugger_command = true;
+        }
+        if(!debugger_command) {
+          var complete = await host.invoke('is-console-expression-complete', cmd);
+          if(complete === undefined || obj.code_input.getValue() !== cmd) return;
+          if(!complete) {
+            obj.code_input.replaceSelection('\n', 'end', '+input');
+            obj.code_input.execCommand('indentAuto');
+            return;
+          }
         }
       }
       obj.win.eval.evalCommand(cmd);

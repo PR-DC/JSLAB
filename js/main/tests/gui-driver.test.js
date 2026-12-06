@@ -7,7 +7,7 @@
 
 const vm = require('node:vm');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { PRDC_JSLAB_GUI_TEST_BROWSER } = require('../../dev/gui-test-browser');
+const { PRDC_JSLAB_GUI_TEST_BROWSER } = require('../../../tester/gui/gui-test-browser');
 var tests = new PRDC_JSLAB_TESTS();
 
 tests.add('GUI driver serializes ordinary, async and method callbacks without changing their syntax', async function(assert) {

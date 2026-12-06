@@ -392,7 +392,9 @@ class PRDC_JSLAB_SIMULATE_WIRES {
    * @returns {void}
    */
   updateConnectionSource(connection) {
-    var patch = this.connectionSourcePatch(connection);
+    const current = this.diagramSourceModel()?.connections.find(item => this.connectionKey(item) === this.connectionKey(connection));
+    if(!current) return;
+    var patch = this.connectionSourcePatch({ ...current, points: connection.points });
     if(patch) {
       this.editor.setValue(this.applySourcePatches(this.editor.getValue(), [patch]));
     }

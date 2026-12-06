@@ -167,6 +167,7 @@ img.center {
 
 #slides-cont {
   background: #fff;
+  touch-action: pinch-zoom;
   transform-origin: left top;
   position: absolute;
   top: 50%;

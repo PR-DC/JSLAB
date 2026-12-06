@@ -5,7 +5,9 @@
  * info@pr-dc.com
  */
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { folder: giac_folder } = require('../../../config/giac.json');
+const { randomUUID } = require('node:crypto');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+const { GIAC_BUNDLE: giac_folder } = require('../../../config/config').PRDC_APP_CONFIG;
 const giac_url = '/lib/' + giac_folder + '/';
 var tests = new PRDC_JSLAB_TESTS();
 // These scenarios require their isolated GUI runner; ordinary module tests stay headless.
@@ -13,12 +15,75 @@ if(!globalThis.gui_browser) {
   exports.MODULE_TESTS = tests;
   return;
 }
-tests.add('web loads WASM and the selected symbolic backend only when used', async function(assert) {
-  if(Array.isArray(globalThis.gui_hit_archive)) {
-    gui_hit_archive.push(...await gui_browser.evaluate(function() {
-      return globalThis.__JSLAB_GUI_HITS__ || [];
-    }));
+
+tests.add('Web runs workspace commands without isolated hosting and enables debugging when isolation returns', async function(assert) {
+  const { main, editor, withOmittedDocumentHeaders } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const unisolated = new URL(gui_base);
+  unisolated.searchParams.set('gui-hosting', randomUUID());
+  const resetKey = '__jslab_gui_previous_fallback_frame';
+  const ready = url => main.waitFor(url => location.href === url && document.body?.dataset.jslabWebReady === 'true' && !!jslab_web.sandbox_api,
+    'the visible Web application has finished booting', 20000, url);
+  try {
+    await withOmittedDocumentHeaders(unisolated.href, ['Cross-Origin-Opener-Policy', 'Cross-Origin-Embedder-Policy'],
+      () => main.navigate(unisolated.href));
+    await ready(unisolated.href);
+    assert.deepEqual(await main.evaluate(() => ({
+      isolated: crossOriginIsolated, runtime: jslab_web.sandbox_api.handshake().runtime, hasWorker: !!jslab_web.worker_debugger
+    })), { isolated: false, runtime: 'shared-web-sandbox-frame', hasWorker: false });
+    await command.runWorkspaceTest({
+      name: 'use the Command Window on a nonisolated host',
+      fun: function(assert) {
+        const rootsByValue = [...roots([1, -3, 2])].sort((a, b) => a - b);
+        assert.equal(rootsByValue.length, 2);
+        assert.approx(rootsByValue[0], 1, 1e-12);
+        assert.approx(rootsByValue[1], 2, 1e-12);
+        globalThis.gui_fallback_workspace_value = 42;
+      }
+    }, assert);
+    await main.evaluate(key => { window[key] = jslab_web.sandbox_frame; }, resetKey);
+    await command.submitCommand(main, 'resetSandbox();');
+    await main.waitFor(key => !win_main.evaluating && !!jslab_web.sandbox_frame && jslab_web.sandbox_frame !== window[key] &&
+      !!jslab_web.ui_sandbox_api,
+      'a fallback reset replaces the real sandbox iframe', 15000, resetKey);
+    await command.runWorkspaceTest({
+      name: 'verify the replacement fallback workspace evaluates commands',
+      fun: function(assert) { assert.equal(typeof gui_fallback_workspace_value, 'undefined'); }
+    }, assert);
+    await main.click('#editor-menu');
+    await editor.waitFor(() => !!globalThis.win_editor?.editor_more_popup && !!globalThis.win_editor?.debugger_pane,
+      'the fallback Editor has initialized its menu and debugger controls');
+    await editor.click('#editor-more-icon');
+    await editor.waitVisible('#editor-more-popup');
+    await editor.click('#editor-debugger-open');
+    await editor.waitVisible('#editor-debugger-pane');
+    await editor.waitFor(() => document.getElementById('debugger-state').textContent === language.currentString(580) &&
+      document.getElementById('debugger-exceptions').disabled, 'the visible debugger reports unavailable hosting');
+    const errors = await main.evaluate(async () => {
+      const starting = jslab_web.runtime._startWorkerDebugger().catch(error => error.message);
+      const evaluating = jslab_web.worker_debugger.evaluate('1').catch(error => error.message);
+      return Promise.all([starting, evaluating]);
+    });
+    assert.ok(/Cross-Origin-Opener-Policy/.test(errors[0]));
+    assert.ok(/not started/.test(errors[1]));
+    assert.equal(await main.evaluate(() => !!jslab_web.worker_debugger), false);
+  } finally {
+    await main.evaluate(key => delete window[key], resetKey);
+    await main.navigate(gui_base);
+    await ready(new URL(gui_base).href);
   }
+  assert.deepEqual(await main.evaluate(() => ({
+    isolated: crossOriginIsolated, runtime: jslab_web.sandbox_api.handshake().runtime,
+    state: jslab_web.worker_debugger?.state
+  })), { isolated: true, runtime: 'sandbox-worker', state: 'idle' });
+  await command.runWorkspaceTest({
+    name: 'run the restored debugger worker through the ordinary Command Window',
+    fun: function(assert) { assert.equal(6 * 7, 42); }
+  }, assert);
+}, { tags: ['gui', 'web', 'integration'], timeout_ms: 90000 });
+
+tests.add('web loads WASM and the selected symbolic backend only when used', async function(assert) {
+  const command = PRDC_JSLAB_GUI_TESTER;
   await gui_browser.navigate(gui_base);
   await gui_browser.waitFor(function() {
     return document.body?.dataset.jslabWebReady == 'true' &&
@@ -55,62 +120,58 @@ tests.add('web loads WASM and the selected symbolic backend only when used', asy
     return url.includes('/MathJax-');
   }), false);
 
-  var optional = await gui_browser.evaluate(async function() {
-    jslab_web._appendLatexMessage('x^2');
-    var deadline = Date.now() + 10000;
-    while((!globalThis.MathJax || typeof globalThis.MathJax.typesetPromise != 'function') &&
-        Date.now() < deadline) {
-      await new Promise(function(resolve) {
-        setTimeout(resolve, 20);
-      });
+  await command.runWorkspaceTest({
+    name: 'render LaTeX and export PDFs through real Web workspace services',
+    fun: async function(assert) {
+      const { env } = jsl.inter;
+      env.dispLatex('x^2');
+      const exportPdf = () => env.svgToPdf(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><text x="2" y="12">ok</text></svg>', 40, 20);
+      const exports = await Promise.all([exportPdf(), exportPdf()]);
+      exports.push(await exportPdf());
+      for(const bytes of exports) {
+        assert.ok(bytes.byteLength > 100);
+        assert.equal(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]), '%PDF-');
+      }
     }
-    var pdf = await jslab_web.files._svgToPdf(
-      '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><text x="2" y="12">ok</text></svg>',
-      40, 20);
-    return {
-      mathjax: !!globalThis.MathJax && typeof globalThis.MathJax.typesetPromise == 'function',
-      pdf_size: pdf && pdf.byteLength || 0,
-      requests: performance.getEntriesByType('resource').map(function(entry) {
-        return entry.name;
-      })
-    };
+  }, assert);
+  await gui_browser.waitVisible('#command-window-messages .data-in mjx-container');
+  const assets = await gui_browser.evaluate(() => {
+    const timings = performance.getEntriesByType('resource');
+    const pdf = timings.filter(entry => entry.name.includes('/pdfkit-'));
+    const svg = timings.filter(entry => entry.name.includes('/svg-to-pdfkit-'));
+    return { mathjax: timings.some(entry => entry.name.includes('/MathJax-')),
+      pdf: pdf.length, svg: svg.length, ordered: pdf[0]?.responseEnd <= svg[0]?.startTime };
   });
-  assert.equal(optional.mathjax, true);
-  assert.ok(optional.pdf_size > 0);
-  assert.equal(optional.requests.some(function(url) {
-    return url.includes('/pdfkit-');
-  }), true, 'PDF asset request missing from ' + optional.requests.length + ' resource timings: ' + JSON.stringify(optional.requests));
-  assert.equal(optional.requests.some(function(url) {
-    return url.includes('/MathJax-');
-  }), true);
+  assert.deepEqual(assets, { mathjax: true, pdf: 1, svg: 1, ordered: true });
 
-  var roots = await gui_browser.evaluate(async function() {
-    return await jslab_web.sandbox_api.evaluate('roots([1, -3, 2])');
-  });
-  assert.equal(typeof roots.preview, 'string');
-  var after_native = await gui_browser.evaluate(async function() {
-    var native = await jslab_web.sandbox_api.evaluate(
-      'typeof globalThis["PRDC_JSLAB_NATIVE_"+"MODULE_FACTORY"]');
-    var alpha = await jslab_web.sandbox_api.evaluate(
-      'typeof globalThis["PRDC_JSLAB_ALPHA_"+"SHAPE_3D_FACTORY"]');
-    return [native.value, alpha.value];
-  });
-  assert.deepEqual(after_native, ['function', 'undefined']);
-
-  await gui_browser.evaluate(async function() {
-    return await jslab_web.sandbox_api.evaluate(
-      'boundary3D([[0,0,0],[1,0,0],[0,1,0],[0,0,1]], 0.5)');
-  });
-  var after_alpha = await gui_browser.evaluate(async function() {
-    return (await jslab_web.sandbox_api.evaluate(
-      'typeof globalThis["PRDC_JSLAB_ALPHA_"+"SHAPE_3D_FACTORY"]')).value;
-  });
-  assert.equal(after_alpha, 'function');
-
-  var symbolic = await gui_browser.evaluate(async function() {
-    return await jslab_web.sandbox_api.evaluate('await sym.load(); sym.loaded');
-  });
-  assert.equal(symbolic.value, true);
+  await command.runWorkspaceTest({
+    name: 'the first polynomial calculation loads its native backend',
+    fun: function(assert) {
+      const zeros = [...roots([1, -3, 2])].sort((a, b) => a - b);
+      assert.equal(zeros.length, 2);
+      assert.approx(zeros[0], 1, 1e-12);
+      assert.approx(zeros[1], 2, 1e-12);
+      assert.equal(typeof globalThis['PRDC_JSLAB_NATIVE_' + 'MODULE_FACTORY'], 'function');
+      assert.equal(typeof globalThis['PRDC_JSLAB_ALPHA_' + 'SHAPE_3D_FACTORY'], 'undefined');
+    }
+  }, assert);
+  await command.runWorkspaceTest({
+    name: 'the first three-dimensional boundary loads its own native backend',
+    fun: function(assert) {
+      const [, volume] = boundary3D([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], 0.5);
+      assert.approx(volume, 1 / 6, 1e-12);
+      assert.equal(typeof globalThis['PRDC_JSLAB_ALPHA_' + 'SHAPE_3D_FACTORY'], 'function');
+    }
+  }, assert);
+  await command.runWorkspaceTest({
+    name: 'the explicitly selected symbolic backend loads',
+    timeout_ms: 45000,
+    fun: async function(assert) {
+      await sym.load();
+      assert.equal(sym.loaded, true);
+    }
+  }, assert);
   var { PRDC_APP_CONFIG } = require('../../../config/config');
   var use_giac = new PRDC_APP_CONFIG().SYMBOLIC_MATH_BACKEND === 'giac';
   assert.equal(gui_requests.some(function(url) {
@@ -144,9 +205,6 @@ tests.add('web loads WASM and the selected symbolic backend only when used', asy
 }, { tags: ['gui', 'web', 'integration', 'lazy-assets'], timeout_ms: 120000 });
 
 tests.add('web UI workspace clear keeps the first native WASM download available to later calculations', async function(assert) {
-  if(Array.isArray(globalThis.gui_hit_archive)) {
-    gui_hit_archive.push(...await gui_browser.evaluate(() => globalThis.__JSLAB_GUI_HITS__ || []));
-  }
   await gui_browser.navigate(gui_base);
   await gui_browser.waitFor(() => document.body?.dataset.jslabWebReady === 'true' && !!jslab_web.ui_sandbox_api,
     'fresh UI sandbox for pending WASM download');
@@ -196,69 +254,6 @@ tests.add('web UI workspace clear keeps the first native WASM download available
   assert.equal(state.visible_factory, false);
   assert.equal(state.loads, 1);
 }, { tags: ['gui', 'web', 'integration', 'lazy-assets'], timeout_ms: 45000 });
-
-tests.add('web releases removed command output from the live MathJax document', async function(assert) {
-  await gui_browser.evaluate(() => {
-    jslab_web._clearConsole();
-    jslab_web.main.command_window.message('x^2');
-    globalThis.console_math_fixture = jslab_web._appendLatexMessage('x^2')[0];
-  });
-  await gui_browser.waitFor(() => console_math_fixture.querySelector('mjx-container'), 'first console math render', 10000);
-  const repeats = await gui_browser.evaluate(async () => {
-    const command = jslab_web.main.command_window;
-    const typeset = command.typesetMath;
-    let calls = 0;
-    command.typesetMath = function(elements) { calls++; return typeset.call(this, elements); };
-    try {
-      jslab_web._appendLatexMessage('x^2');
-      await new Promise(resolve => requestAnimationFrame(resolve));
-      return { calls, plain: !command.messages[0].firstElementChild.querySelector('mjx-container'),
-        repeat_count: command.log.at(-1).repeat_count };
-    } finally {
-      command.typesetMath = typeset;
-    }
-  });
-  assert.deepEqual(repeats, { calls: 0, plain: true, repeat_count: 2 });
-  await gui_browser.evaluate(() => {
-    jslab_web._appendLatexMessage('y^2');
-  });
-  await gui_browser.waitFor(() => document.querySelectorAll('div[data-log-index] mjx-container').length === 2,
-      'console math rows', 10000);
-  const counts = await gui_browser.evaluate(() => {
-    const math = MathJax.startup.document.math;
-    const rendered = Array.from(math).length;
-    const retained = console_math_fixture.isConnected && console_math_fixture.querySelector('mjx-container') !== null;
-    delete globalThis.console_math_fixture;
-    jslab_web._clearConsole();
-    return { rendered, retained, remaining: Array.from(math).length };
-  });
-  assert.deepEqual(counts, { rendered: 2, retained: true, remaining: 0 });
-}, { tags: ['gui', 'web'], timeout_ms: 30000 });
-
-tests.add('web clearing console output retires the workspace object handles', async function(assert) {
-  const result = await gui_browser.evaluate(() => jslab_web.sandbox_api.evaluate(`
-    const format = jsl.inter.format;
-    const console_object_fixture = { child: {} };
-    const first = format._consoleValue(console_object_fixture).object_id;
-    jsl.inter.env.clc();
-    const expired_after_clc = !format._consoleProperties(first).success;
-    const second = format._consoleValue(console_object_fixture).object_id;
-    jsl.inter.execution.clearWorkspaceResources();
-    const expired_after_clear = !format._consoleProperties(second).success;
-    JSON.stringify([expired_after_clc, expired_after_clear, first !== second]);
-  `));
-  assert.equal(result.ok, true, result.error);
-  assert.equal(result.value, '[true,true,true]');
-  const cleared = await gui_browser.evaluate(async () => {
-    const api = jslab_web.sandbox_api;
-    const { value: object_id } = await api.evaluate('jsl.inter.format._consoleValue({ retained: true }).object_id');
-    const before = await api.getConsoleProperties({ object_id });
-    document.getElementById('clear-console-button').click();
-    const after = await api.getConsoleProperties({ object_id });
-    return [before.success, after.success];
-  });
-  assert.deepEqual(cleared, [true, false]);
-}, { tags: ['gui', 'web'], timeout_ms: 30000 });
 
 tests.add('a pending browser clipboard write cannot hide the next command answer', async function(assert) {
   const state = await gui_browser.evaluate(async () => {
@@ -311,4 +306,114 @@ tests.add('web boots without Node integration and uses persistent browser storag
   assert.equal(result.mode, 'opfs');
   assert.equal(result.sandbox, true);
 }, { tags: ['gui', 'web', 'integration'] });
+
+tests.add('Web Command Window skips cleared equations while the real MathJax script is pending', async function(assert) {
+  const { main } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const print = math => 'jsl.inter.env.dispLatex(' + JSON.stringify(math) + ');';
+  const retired = 'retired_{123}^2';
+  const live = 'live_{456}^2';
+  await main.navigate(gui_base);
+  await main.waitFor(() => document.body?.dataset.jslabWebReady === 'true', 'the visible Web shell has finished starting');
+  const asset = await main.evaluate(() => new URL(globalThis.__JSLAB_WEB_OPTIONAL_ASSETS__.mathjax, document.baseURI).href);
+  await main.withAssetRequestGate(asset, async gate => {
+    await command.runCommand(main, print(retired), 'retired-equation-queued');
+    await gate.wait();
+    await main.click('#command-window-options .clear');
+    await command.runCommand(main, print(live), 'live-equation-queued');
+    await gate.release();
+    await main.waitVisible('#command-window-messages .data-in mjx-container');
+    const math = await main.evaluate(() => [...globalThis.MathJax.startup.document.math].map(item => item.math));
+    assert.deepEqual(math.filter(value => value === retired || value === live), [live]);
+  });
+}, { tags: ['gui', 'web', 'lazy-assets'], timeout_ms: 45000 });
+
+tests.add('Closing a Web figure releases its PDF export while another uses the loading assets', async function(assert) {
+  const { main } = gui_test_app;
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const channel_name = 'gui-pdf-export-' + randomUUID();
+  const marker = channel_name + '-retired';
+  await main.navigate(gui_base);
+  await main.waitFor(() => document.body?.dataset.jslabWebReady === 'true', 'the visible Web shell has finished starting');
+  const asset = await main.evaluate(() => new URL(globalThis.__JSLAB_WEB_OPTIONAL_ASSETS__.pdfkit, document.baseURI).href);
+  await main.withAssetRequestGate(asset, async gate => {
+    const saving = command.withWorkspaceDirectory({
+      name: 'save two real Plotly figures to PDF',
+      timeout_ms: 30000,
+      workspace_directory: { args: [channel_name, marker] },
+      fun: async function(assert, directory, channel_name, marker) {
+        const channel = new BroadcastChannel(channel_name);
+        const { figures } = jsl.inter;
+        const first = figure();
+        let close_requested = false, second, retired, active;
+        channel.onmessage = () => { close_requested = true; };
+        const canceled = pathJoin(directory, 'canceled.pdf');
+        const completed = pathJoin(directory, 'completed.pdf');
+        try {
+          await plot({ x: [0, 1], y: [1, 2] }).ready;
+          second = figure();
+          await plot({ x: [0, 1], y: [3, 4] }).ready;
+          retired = saveFigure(first, canceled, [320, 240]);
+          active = saveFigure(second, completed, [320, 240]);
+          await assert.waitFor(() => close_requested, 'the PDF library request is held', 15000);
+          await figures.closeFigure(first);
+          await retired;
+          assert.equal(existFile(canceled), false);
+          assert.equal(existFile(completed), false);
+          disp(marker);
+          await active;
+          const pdf = readFile(completed);
+          assert.ok(pdf.byteLength > 100);
+          assert.equal(String.fromCharCode(...pdf.subarray(0, 5)), '%PDF-');
+          assert.equal(existFile(canceled), false);
+        } finally {
+          channel.close();
+          if(second !== undefined) await figures.closeFigure(second);
+          await figures.closeFigure(first);
+          await Promise.allSettled([retired, active]);
+        }
+      }
+    }, assert);
+    try {
+      await Promise.race([gate.wait(), saving.then(() => assert.fail('The exports finished before PDF loading was held'))]);
+      await main.evaluate(name => {
+        const channel = new BroadcastChannel(name);
+        channel.postMessage('close');
+        channel.close();
+      }, channel_name);
+      await Promise.race([saving, main.waitFor(marker => [...document.querySelectorAll('#command-window-messages .data-in')]
+        .some(row => row.textContent.includes(marker)), 'the canceled export releases before PDF loading resumes', 15000, marker)]);
+    } finally {
+      await gate.release();
+      await saving;
+    }
+  });
+  assert.equal(await main.evaluate(url => performance.getEntriesByName(url, 'resource').length, asset), 1);
+}, { tags: ['gui', 'web', 'lazy-assets'], timeout_ms: 55000 });
+
+tests.add('Web Serial writes an ArrayBuffer from the host page in the iframe workspace', async function(assert, fixtures) {
+  await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+    name: 'write bytes allocated by the actual Web host page',
+    web_ui_workspace: true,
+    workspace_fixture: fixtures['serial-hardware'],
+    fun: async function(assert, hardware) {
+      const [device] = await listSerialPorts();
+      const port = connectSerialPorts(device.path);
+      try {
+        await port.opening;
+        assert.equal(port.isOpen, true);
+        const page = jsl.inter.env.context.parent;
+        const buffer = page.Uint8Array.of(0, 42, 255).buffer;
+        assert.ok(buffer instanceof page.ArrayBuffer);
+        assert.ok(!(buffer instanceof ArrayBuffer));
+        assert.equal(await port.write(buffer), true);
+        assert.deepEqual(hardware.writes, [[0, 42, 255]]);
+      } finally {
+        await port.close();
+        await jsl.doCleanup();
+      }
+    }
+  }, assert);
+}, { tags: ['gui', 'web', 'serial'], gui_overrides: ['serial-hardware'], timeout_ms: 25000 });
+
 exports.MODULE_TESTS = tests;

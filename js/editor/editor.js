@@ -176,7 +176,7 @@ class PRDC_JSLAB_EDITOR {
 
     // Keydown actions
     document.addEventListener("keydown", function(e) {
-      if(e.key == 'F11') {
+      if(e.key == 'F11' && obj.win.debugger_toolbar?.state.state !== 'paused') {
         obj.toggleFullscreen();
       }
       if(e.key == 'F12') {

@@ -5,303 +5,381 @@
  * info@pr-dc.com
  */
 
-const path = require('path');
+const fs = require('node:fs/promises');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { guiTest, sent, shortcut } = require('../../dev/component-test-utils');
-const { root } = require('../../dev/gui-test-fixture');
-var tests = new PRDC_JSLAB_TESTS();
-// These scenarios require their isolated GUI runner; ordinary module tests stay headless.
-if(!globalThis.__JSLAB_GUI_COMPONENT__) {
-  exports.MODULE_TESTS = tests;
-  return;
-}
-
-for(const [selector, action] of [
-  ['#editor-menu', 'show-editor'], ['#simulate-menu', 'show-simulate'],
-  ['#assistant-menu', 'show-assistant'],
-  ['#win-close', 'close-app'], ['#win-minimize', 'minimize-win']
-]) {
-  guiTest(tests, 'main', selector + ' sends ' + action, [selector], function(assert, f) {
-    f.click(selector);
-    sent(assert, f, 'MainProcess', action);
-  });
-}
-
-guiTest(tests, 'main', 'maximize and restore update state and resize icon', ['#win-restore'], function(assert, f, c) {
-  f.click('#win-restore');
-  sent(assert, f, 'MainProcess', 'maximize-win');
-  assert.equal(c.gui.maximized, true);
-  f.click('#win-restore');
-  sent(assert, f, 'MainProcess', 'restore-win');
-  assert.equal(c.gui.maximized, false);
-  f.setSyncResult('is-maximized-win', true);
-  f.window.dispatchEvent(new f.window.Event('resize'));
-  assert.ok(f.query('#win-restore img').src.endsWith('win-restore.svg'));
-});
-
-for(const name of ['help', 'info', 'settings', 'paths']) {
-  for(const close of ['button', 'escape']) {
-    guiTest(tests, 'main', name + ' dialog opens and closes with ' + close,
-      ['#' + name + '-menu', '#' + name + '-close'], function(assert, f, c) {
-        c.command_window.code_input.focus();
-        f.click('#' + name + '-menu');
-        assert.equal(f.visible('#' + name + '-container'), true);
-        if(close === 'button') {
-          f.click('#' + name + '-close');
-        } else {
-          f.key('#' + name + '-container', 'Escape');
-        }
-        assert.equal(f.visible('#' + name + '-container'), false);
-        assert.ok(c.command_window.code_input.hasFocus());
-      });
-  }
-}
-
-guiTest(tests, 'main', 'opening another dialog closes the previous dialog', ['#help-menu', '#settings-menu'], function(assert, f) {
-  f.click('#help-menu');
-  f.click('#settings-menu');
-  assert.equal(f.visible('#help-container'), false);
-  assert.equal(f.visible('#settings-container'), true);
-});
-
-guiTest(tests, 'main', 'shared dialogs keep their content in the dialog card layout', ['#settings-menu'], function(assert, f) {
-  f.click('#settings-menu');
-  var card = f.query('#settings-container .page-cont');
-  var content = f.query('#settings-container .page-panel');
-  var button = f.query('#settings-container .change-settings');
-  var card_bounds = card.getBoundingClientRect();
-  assert.equal(f.window.getComputedStyle(card).position, 'relative');
-  assert.notEqual(f.window.getComputedStyle(content).position, 'absolute');
-  assert.ok(card_bounds.height > 150);
-  assert.ok(button.getBoundingClientRect().bottom <= card_bounds.bottom);
-});
-
-guiTest(tests, 'main', 'language selector broadcasts the selected language', ['#settings-container .set-language'], function(assert, f) {
-  f.input('#settings-container .set-language', 'rs', 'change');
-  assert.equal(f.window.language.lang, 'rs');
-  assert.equal(sent(assert, f, 'EditorWindow', 'set-language'), 'rs');
-  assert.equal(sent(assert, f, 'SandboxWindow', 'set-language'), 'rs');
-  assert.equal(sent(assert, f, 'AssistantWindow', 'set-language'), 'rs');
-  assert.equal(sent(assert, f, 'TerminalWindow', 'set-language'), 'rs');
-  assert.equal(sent(assert, f, 'SimulateWindow', 'set-language'), 'rs');
-});
-
-guiTest(tests, 'main', 'history limit setting clamps low values and persists',
-  ['#settings-container .N-history-max', '#settings-container .change-settings'], function(assert, f, c) {
-    f.click('#settings-menu');
-    f.input('#settings-container .N-history-max', '2');
-    f.click('#settings-container .change-settings');
-    assert.equal(Number(c.command_history.N_history_max), 5);
-    assert.equal(Number(f.data.get('N_history_max')), 5);
-    assert.equal(f.visible('#settings-container'), false);
-  });
-
-guiTest(tests, 'main', 'Assistant API key setting saves and clears without retaining input text',
-  ['#settings-container .openai-api-key', '#settings-container .change-settings',
-    '#settings-container .clear-openai-api-key'], async function(assert, f) {
-    f.setDialogResult({ has_api_key: true });
-    f.input('#settings-container .openai-api-key', 'sk-test');
-    f.click('#settings-container .change-settings');
-    await f.tick();
-    var save = f.calls.find(function(call) {
-      return call[0] === 'JSLAB_ASSISTANT_SETTINGS_SET' && call[1] && call[1].api_key;
-    });
-    assert.equal(save[1].api_key, 'sk-test');
-    assert.equal(f.query('#settings-container .openai-api-key').value, '');
-    f.click('#settings-container .clear-openai-api-key');
-    await f.tick();
-    var clear = f.calls.find(function(call) {
-      return call[0] === 'JSLAB_ASSISTANT_SETTINGS_SET' && call[1] && call[1].clear;
-    });
-    assert.equal(clear[1].clear, true);
-  });
-
-for(const [suffix, expected] of [['change-dir', 'set-current-path'], ['save', 'set-saved-paths'], ['run', null]]) {
-  guiTest(tests, 'main', 'script directory dialog ' + suffix + ' resumes script', ['#script-path-dialog-' + suffix], function(assert, f, c) {
-    c.eval.last_script_path = path.join(root, 'js', 'fixture.jsl');
-    c.gui.openDialog(f.window.$('#script-path-container'));
-    f.calls.length = 0;
-    f.click('#script-path-dialog-' + suffix);
-    if(expected) {
-      sent(assert, f, 'SandboxWindow', expected);
-    }
-    sent(assert, f, 'SandboxWindow', 'run-last-script');
-    assert.equal(f.visible('#script-path-container'), false);
-  });
-}
-for(const close of ['button', 'escape']) {
-  guiTest(tests, 'main', 'script directory dialog dismisses with ' + close, ['#script-path-close'], function(assert, f, c) {
-    c.gui.openDialog(f.window.$('#script-path-container'));
-    if(close === 'button') {
-      f.click('#script-path-close');
-    } else {
-      f.key('#script-path-container', 'Escape');
-    }
-    assert.equal(f.visible('#script-path-container'), false);
-  });
-}
-
-for(const [name, property, store_key] of [['timestamp', 'show_timestamp', 'show_timestamp'], ['autoscroll', 'autoscroll', 'autoscroll']]) {
-  var selector = '#command-window-options .' + name;
-  guiTest(tests, 'main', name + ' button toggles and persists both states', [selector], function(assert, f, c) {
-    var original = c.command_window[property];
-    f.click('#command-window-options .' + name);
-    assert.equal(c.command_window[property], !original);
-    assert.equal(f.data.get(store_key), !original);
-    f.click('#command-window-options .' + name);
-    assert.equal(c.command_window[property], original);
-    assert.equal(f.query('#command-window-options .' + name).classList.contains('active'), original);
-  });
-}
-
-for(const [name, container] of [['settings', 'settings'], ['log', 'log']]) {
-  guiTest(tests, 'main', 'terminal ' + name + ' opens and closes',
-    ['#command-window-options .' + name, '#command-window-' + container + ' .options-close'], function(assert, f) {
-      f.click('#command-window-options .' + name);
-      assert.equal(f.visible('#command-window-' + container), true);
-      f.click('#command-window-' + container + ' .options-close');
-      assert.equal(f.visible('#command-window-' + container), false);
-      f.click('#command-window-options .' + name);
-      f.key('#command-window-' + container, 'Escape');
-      assert.equal(f.visible('#command-window-' + container), false);
-    });
-}
-
-guiTest(tests, 'main', 'terminal message limit applies and clamps to the minimum',
-  ['#command-window-settings .N-messages-max', '#command-window-settings .change-settings'], function(assert, f, c) {
-    f.click('#command-window-options .settings');
-    f.input('#command-window-settings .N-messages-max', '1');
-    f.click('#command-window-settings .change-settings');
-    assert.equal(c.command_window.N_messages_max, c.command_window.min_messages_max);
-    assert.equal(f.data.get('N_messages_max'), c.command_window.min_messages_max);
-    assert.equal(f.visible('#command-window-settings'), false);
-  });
-
-guiTest(tests, 'main', 'log timestamp checkbox and save button affect the exported log',
-  ['#command-window-log .write-timestamps', '#command-window-log .save-log'], async function(assert, f, c) {
-    c.command_window.message('GUI log sample');
-    f.click('#command-window-options .log');
-    f.click('#command-window-log .write-timestamps');
-    assert.equal(c.command_window.write_timestamps, false);
-    assert.equal(f.data.get('write_timestamps'), false);
-    f.setDialogResult({ canceled: false, filePath: 'gui-test.log' });
-    f.click('#command-window-log .save-log');
-    await f.tick();
-    assert.ok(f.files.get('gui-test.log').includes('GUI log sample'));
-    assert.equal(f.visible('#command-window-log'), false);
-  });
-
-guiTest(tests, 'main', 'terminal clear removes rendered messages', ['#command-window-options .clear'], function(assert, f, c) {
-  c.command_window.message('transient message');
-  f.click('#command-window-options .clear');
-  assert.equal(f.query('#command-window-messages').textContent.includes('transient message'), false);
-});
-guiTest(tests, 'main', 'scroll to bottom restores command input focus', ['#command-window-options .to-bottom'], function(assert, f, c) {
-  f.click('#command-window-options .to-bottom');
-  assert.ok(c.command_window.code_input.hasFocus());
-});
-
-for(const submit of ['button', 'enter']) {
-  guiTest(tests, 'main', 'command input submits with ' + submit,
-    ['#command-window-input', '#command-window-input-submit-cont'], async function(assert, f, c) {
-      c.command_window.code_input.setValue('2 + 3');
-      if(submit === 'button') {
-        f.click('#command-window-input-submit-cont');
-      } else {
-        c.command_window.code_input.getOption('extraKeys').Enter(c.command_window.code_input);
-      }
-      await f.tick();
-      assert.equal(sent(assert, f, 'SandboxWindow', 'eval-code')[0], '2 + 3');
-      assert.equal(c.command_window.code_input.getValue(), '');
-      assert.equal(c.command_history.history[0], '2 + 3');
-    });
-}
-
-guiTest(tests, 'main', 'main window shutdown ignores late folder and log picker results', [], async function(assert, f, c) {
-  const original_path = c.folder_navigation.current_path;
-  const selections = [], errors = [];
-  c.platform.host.invoke = () => new Promise((resolve, reject) => selections.push({ resolve, reject }));
-  c.command_window.errorInternal = error => errors.push(error);
-  c.command_window.message('Log snapshot');
-  f.click('#folder-navigation-container .open-folder');
-  f.click('#command-window-log .save-log');
-  f.click('#folder-navigation-container .open-folder');
-  assert.equal(selections.length, 3);
-  c.close();
-  selections[0].resolve({ canceled: false, filePaths: [path.join(root, 'js')] });
-  selections[1].resolve({ canceled: false, filePath: 'late-gui.log' });
-  selections[2].reject(Error('Late picker failure'));
-  await f.tick();
-  assert.equal(c.folder_navigation.current_path, original_path);
-  assert.equal(f.files.has('late-gui.log'), false);
-  assert.deepEqual(errors, []);
-
-  f.emit('MainWindow', 'app-close-canceled');
-  f.click('#folder-navigation-container .open-folder');
-  assert.equal(selections.length, 4);
-  selections[3].resolve({ canceled: false, filePaths: [path.join(root, 'js')] });
-  await f.tick();
-  assert.equal(c.folder_navigation.current_path, path.join(root, 'js') + path.sep);
-});
-
-guiTest(tests, 'main', 'stats popup opens and closes outside', ['#sandbox-stats-icon'], async function(assert, f, c) {
-  c.gui.setStats({ required_modules: 1, promises: 2, timeouts: 3, immediates: 0, intervals: 0, animation_frames: 0, idle_callbacks: 0 });
-  assert.equal(f.query('#sandbox-promises-num').textContent, '2');
-  assert.ok(f.query('#sandbox-stats-icon').classList.contains('async-busy'));
-  f.click('#sandbox-stats-icon');
-  await f.waitFor(() => f.visible('#sandbox-stats-popup'), 'stats popup');
-  await f.tick();
-  assert.equal(f.visible('#sandbox-stats-popup'), true);
-  f.document.body.click();
-  await f.waitFor(() => !f.visible('#sandbox-stats-popup'), 'stats popup dismissal');
-  assert.equal(f.visible('#sandbox-stats-popup'), false);
-});
-
-guiTest(tests, 'main', 'activity samples only redraw changed counters and icon state', [], function(assert, f) {
-  const stats = { required_modules: 2, promises: 3, timeouts: 0, immediates: 0, intervals: 1,
-    animation_frames: 0, idle_callbacks: 0 };
-  const icon = f.query('#sandbox-stats-icon');
-  f.emit('MainWindow', 'set-stats', stats);
-  const observer = new f.window.MutationObserver(() => {});
-  observer.observe(f.query('#sandbox-stats-popup'), { childList: true, subtree: true });
-  observer.observe(icon, { attributes: true, attributeFilter: ['class'] });
-  try {
-    for(let sample = 0; sample < 100; sample++) f.emit('MainWindow', 'set-stats', { ...stats });
-    assert.equal(observer.takeRecords().length, 0);
-    f.emit('MainWindow', 'set-stats', { ...stats, promises: 4 });
-    const mutations = observer.takeRecords();
-    assert.ok(mutations.length > 0);
-    assert.ok(mutations.every(record => record.target.id === 'sandbox-promises-num'));
-    assert.equal(f.query('#sandbox-promises-num').textContent, '4');
-    f.emit('MainWindow', 'set-stats', { ...stats, promises: 0, intervals: 0 });
-    assert.equal(icon.className, 'ready');
-  } finally {
-    observer.disconnect();
-  }
-});
-
-for(const [key, options, action] of [
-  ['F11', {}, 'set-fullscreen'], ['F12', {}, 'show-dev-tools'],
-  ['c', { ctrlKey: true }, 'interrupt-execution']
-]) {
-  guiTest(tests, 'main', 'main keyboard shortcut ' + key, [], function(assert, f) {
-    shortcut(assert, f, key, options, action);
-  });
-}
-for(const [key, dialog] of [['h', 'help'], ['i', 'info'], ['s', 'settings']]) {
-  guiTest(tests, 'main', 'Ctrl+' + key + ' opens ' + dialog, [], function(assert, f) {
-    assert.equal(f.key(null, key, { ctrlKey: true }).defaultPrevented, true);
-    assert.equal(f.visible('#' + dialog + '-container'), true);
-  });
-}
-
-guiTest(tests, 'main', 'main window links open externally without navigating the window', ['a[href]'], function(assert, f) {
-  var links = [...f.document.querySelectorAll('a[href]')];
-  for(const link of links) {
-    link.click();
-    assert.equal(f.calls.at(-1)[0], 'external');
-    assert.equal(f.calls.at(-1)[1], link.href);
-  }
-});
-
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+const { filePickerHostCommand } = require('../../../tester/fixtures/file-picker');
+const tests = new PRDC_JSLAB_TESTS();
 exports.MODULE_TESTS = tests;
+
+if(globalThis.gui_test_app) {
+  tests.add('Main-window maximize, restore, minimize and F12 reach the native window', async function(assert) {
+    const { main } = gui_test_app;
+    const windowState = action => PRDC_JSLAB_GUI_TESTER.nativeWindowState(main, action);
+    const icon = '#win-restore img';
+    const waitMaximized = async maximized => {
+      await assert.waitFor(async () => (await windowState('status')).maximized === maximized,
+        maximized ? 'the native Main window maximizes' : 'the native Main window returns to its normal size');
+      await main.waitFor(async (icon, maximized) => {
+        const button = document.querySelector(icon);
+        if(!button.src.endsWith(maximized ? '/win-restore.svg' : '/win-maximize.svg')) return false;
+        const bounds = () => JSON.stringify([window.screenX, window.screenY, window.outerWidth, window.outerHeight,
+          document.querySelector('#win-minimize').getBoundingClientRect()]);
+        const before = bounds();
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+        return bounds() === before;
+      }, 'the native resize and title-bar controls settle', 5000, icon, maximized);
+      await assert.waitFor(async () => {
+        const { normalBounds } = await windowState('status');
+        const saved = await main.evaluate(() => win_main.platform.store.get('mainWinBounds') || null);
+        return saved?.maximize === maximized &&
+          Object.keys(normalBounds).every(key => saved.bounds?.[key] === normalBounds[key]);
+      }, 'the settings store records the latest native window bounds');
+    };
+    const original = await windowState('status');
+    assert.equal(original.minimized, false);
+    assert.equal(original.devtools, false);
+    try {
+      await main.click('#win-restore');
+      await waitMaximized(!original.maximized);
+      await main.click('#win-restore');
+      await waitMaximized(original.maximized);
+      await main.click('#win-minimize');
+      await assert.waitFor(async () => (await windowState('status')).minimized, 'the native Main window minimizes');
+      await windowState('restore');
+      await assert.waitFor(async () => !(await windowState('status')).minimized, 'the native Main window restores');
+      await main.press('F12');
+      await assert.waitFor(async () => (await windowState('status')).devtools, 'the native Main window opens Developer Tools');
+    } finally {
+      await windowState('close-devtools');
+      if((await windowState('status')).minimized) await windowState('restore');
+      if((await windowState('status')).maximized !== original.maximized) {
+        await windowState(original.maximized ? 'maximize' : 'unmaximize');
+      }
+    }
+  }, { tags: ['gui', 'main-controls', 'main-controls-migration'], gui_requires: ['native-main-window-controls'], timeout_ms: 25000 });
+
+  tests.add('Info links open externally and leave the main window in place', async function(assert, fixtures) {
+    const { main } = gui_test_app;
+    const external = fixtures['external-link'];
+    const selector = '#info-container a[href="https://www.boost.org/"]';
+    const expected = ['https://www.boost.org/'];
+    if(!external.desktop) expected.push('https://github.com/PR-DC/JSLAB', 'https://github.com/PR-DC/JSLAB/releases');
+    const before = await main.evaluate(() => location.href);
+    await external.expect(expected);
+    try {
+      await main.click('#info-menu');
+      await main.waitFocused('#info-container');
+      const expanded = await main.evaluate(selector => document.querySelector(selector).closest('details').open, selector);
+      if(!expanded) await main.click('#info-container details:has(a[href="https://www.boost.org/"]) summary');
+      try {
+        await main.click(selector);
+      } finally {
+        if(!expanded) await main.click('#info-container details:has(a[href="https://www.boost.org/"]) summary');
+      }
+    } finally {
+      await main.click('#info-close');
+    }
+    if(!external.desktop) {
+      await main.click('#github-button');
+      await main.click('#download-button');
+    }
+    assert.deepEqual((await external.calls()).map(([url]) => url), expected);
+    assert.equal(await main.evaluate(() => location.href), before);
+  }, { tags: ['gui', 'main-controls', 'main-controls-migration'], gui_overrides: ['external-link'], timeout_ms: 25000 });
+
+  tests.add('Settings persists the history limit and updates the language of the running sandbox', async function(assert) {
+    const { main } = gui_test_app;
+    const panel = '#settings-container .page-panel';
+    const languageSelect = '#settings-container .set-language';
+    const original = await main.evaluate(() => {
+      const history = win_main.command_history;
+      return { max: history.N_history_max, full: history.full_history, recall: history.history, language: language.lang };
+    });
+    try {
+      await main.click('#settings-menu');
+      await main.waitFocused('#settings-container');
+      await main.waitVisible('#settings-container .N-history-max');
+      const layout = await main.evaluate(() => {
+        const card = document.querySelector('#settings-container .page-cont');
+        const content = card.querySelector('.page-panel');
+        const bounds = card.getBoundingClientRect();
+        return {
+          sharedStyles: !document.querySelector('.main-dialog .page-cont.panel, .main-dialog .page-panel.panel'),
+          cardPosition: getComputedStyle(card).position,
+          contentInFlow: getComputedStyle(content).position !== 'absolute',
+          fitsOverlay: bounds.bottom <= card.parentElement.getBoundingClientRect().bottom
+        };
+      });
+      assert.deepEqual(layout, { sharedStyles: true, cardPosition: 'relative', contentInFlow: true, fitsOverlay: true });
+      await main.scroll(panel, -1000);
+      await main.fill('#settings-container .N-history-max', '2');
+      await main.scroll(panel, 1000);
+      await main.waitFor(panel => {
+        const content = document.querySelector(panel);
+        const viewport = content.getBoundingClientRect();
+        const button = content.querySelector('.change-settings').getBoundingClientRect();
+        return button.top >= viewport.top && button.bottom <= viewport.bottom;
+      }, 'the Settings save button is reachable in the scroll panel', 5000, panel);
+      await main.click('#settings-container .change-settings');
+      await main.waitVisible('#settings-container', false);
+      const sizes = await main.evaluate(() => ({
+        current: Number(win_main.command_history.N_history_max),
+        saved: Number(win_main.platform.store.get('N_history_max')),
+        entries: win_main.command_history.full_history.length
+      }));
+      assert.equal(sizes.current, 5);
+      assert.equal(sizes.saved, 5);
+      assert.ok(sizes.entries <= 5);
+      await main.click('#settings-menu');
+      await main.waitVisible('#settings-container .N-history-max');
+      await main.scroll(panel, -1000);
+      assert.equal(await main.evaluate(() => document.querySelector('#settings-container .N-history-max').value), '5');
+      const selected = original.language === 'rs' ? 'en' : 'rs';
+      await main.selectOption(languageSelect, selected);
+      await main.click('#settings-close');
+      await main.waitVisible('#settings-container', false);
+      assert.equal(await main.evaluate(() => language.lang), selected);
+      assert.equal(await main.evaluate(() => language.langs[Number(win_main.platform.store.get('lang_index'))]), selected);
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'the live sandbox receives the UI language',
+        fun: function(assert, selected) { assert.equal(jsl.lang.lang, selected); }
+      }, assert, selected);
+      if(globalThis.gui_desktop) {
+        await gui_desktop.terminal.waitFor(selected => language.lang === selected,
+          'the desktop Terminal receives the UI language', 5000, selected);
+      }
+    } finally {
+      if(await main.evaluate(() => language.lang) !== original.language) {
+        if(!await main.evaluate(() => $('#settings-container').is(':visible'))) await main.click('#settings-menu');
+        await main.selectOption(languageSelect, original.language);
+      }
+      await main.evaluate(original => {
+        const history = win_main.command_history;
+        history.setMaxSize(original.max);
+        history.full_history = original.full;
+        history.history = original.recall;
+        history.renderHistory();
+        history.saveHistory();
+        if($('#settings-container').is(':visible')) win_main.gui.closeSettings();
+      }, original);
+      await main.waitVisible('#settings-container', false);
+    }
+  }, { tags: ['gui', 'main-controls', 'main-controls-migration'], timeout_ms: 25000 });
+
+  tests.add('Script directory prompt runs, saves the path, changes directory or dismisses', async function(assert) {
+    const { main } = gui_test_app;
+    const dialog = '#script-path-container';
+    const original = await main.evaluate(() => ({
+      current: win_main.folder_navigation.current_path, script: win_main.eval.last_script_path
+    }));
+    await PRDC_JSLAB_GUI_TESTER.withWorkspaceDirectory({
+      name: 'Create a script outside the current directory',
+      fun: function(assert, directory) {
+        const file = pathJoin(directory, 'prompt.jsl');
+        writeFile(file, 'globalThis.gui_script_prompt_runs = (globalThis.gui_script_prompt_runs || 0) + 1;\n' +
+          'disp("script-prompt-result-" + gui_script_prompt_runs);');
+        assert.ok(existFile(file));
+        return file;
+      },
+      workspace_directory: {
+        async verify(assert, file) {
+          const directory = await main.evaluate(file =>
+            win_main.folder_navigation.addPathSep(win_main.platform.path.dirname(file)), file);
+          const submit = async () => {
+            await PRDC_JSLAB_GUI_TESTER.submitCommand(main, 'run(' + JSON.stringify(file) + ');');
+            await main.waitFocused(dialog);
+            assert.equal(await main.evaluate(() => document.querySelector('#script-path').textContent), directory);
+          };
+          try {
+            for(const dismissal of ['button', 'Escape']) {
+              await submit();
+              if(dismissal === 'button') await main.click('#script-path-close');
+              else await main.press('Escape');
+              await main.waitVisible(dialog, false);
+              await PRDC_JSLAB_GUI_TESTER.runCommand(main,
+                'if(typeof gui_script_prompt_runs !== "undefined") throw Error("Dismissed script ran");',
+                'script-directory-dismissed-' + dismissal);
+            }
+            for(const [index, action] of ['run', 'save', 'change-dir'].entries()) {
+              await submit();
+              await main.click('#script-path-dialog-' + action);
+              await main.waitVisible(dialog, false);
+              await main.waitFor(marker => !win_main.evaluating && [...document.querySelectorAll('#command-window-messages .data-in')]
+                .some(row => row.textContent.includes(marker)), 'script finished', 10000, 'script-prompt-result-' + (index + 1));
+              const current = action === 'change-dir' ? directory : original.current;
+              const saved = action === 'save';
+              const folder = await main.evaluate(directory => ({
+                current: win_main.folder_navigation.current_path,
+                saved: win_main.folder_navigation.saved_paths.includes(directory)
+              }), directory);
+              assert.deepEqual(folder, { current, saved });
+              await PRDC_JSLAB_GUI_TESTER.runCommand(main,
+                'if(gui_script_prompt_runs !== ' + (index + 1) + ' || jsl.current_path !== ' + JSON.stringify(current) +
+                ' || jsl.saved_paths.includes(' + JSON.stringify(directory) + ') !== ' + saved +
+                ') throw Error("Script did not run in the expected directory");', 'script-directory-' + action);
+              if(saved) await main.evaluate(directory => win_main.folder_navigation.removePath(directory), directory);
+            }
+          } finally {
+            if(await main.evaluate(dialog => $(dialog).is(':visible'), dialog)) await main.click('#script-path-close');
+            await main.evaluate((original, directory) => {
+              win_main.folder_navigation.removePath(directory);
+              win_main.folder_navigation.setPath(original.current);
+              win_main.eval.last_script_path = original.script;
+            }, original, directory);
+            await PRDC_JSLAB_GUI_TESTER.runCommand(main, 'delete globalThis.gui_script_prompt_runs;', 'script-directory-restored');
+          }
+        }
+      }
+    }, assert);
+  }, { tags: ['gui', 'main-controls', 'directory-prompt'], timeout_ms: 50000 });
+
+  tests.add('Finishing a saved script flashes the Windows taskbar until JSLAB regains focus', async function(assert, fixtures) {
+    const { main } = gui_test_app;
+    const attention = fixtures['native-taskbar-attention'];
+    const focusMain = async () => {
+      await main.evaluate(() => win_main.platform.host.send('MainProcess', 'focus-win'));
+      await assert.waitFor(async () => (await attention.state()).main, 'the main window gains native focus');
+    };
+    await PRDC_JSLAB_GUI_TESTER.withWorkspaceDirectory({
+      name: 'Create real scripts to exercise taskbar attention',
+      fun: function(assert, directory) {
+        const focused = pathJoin(directory, 'focused.jsl');
+        const unfocused = pathJoin(directory, 'unfocused.jsl');
+        const release = pathJoin(directory, 'release');
+        writeFile(focused, 'disp("focused-taskbar-script-ran");');
+        writeFile(unfocused, 'disp("taskbar-script-waiting");\n' +
+          'while(!existFile(' + JSON.stringify(release) + ')) await new Promise(resolve => setTimeout(resolve, 20));');
+        assert.ok(existFile(focused) && existFile(unfocused));
+        return { focused, unfocused, release };
+      },
+      workspace_directory: {
+        async verify(assert, { focused, unfocused, release }) {
+          const run = file => 'await run(' + JSON.stringify(file) + ', undefined, true, true);';
+          await focusMain();
+          await PRDC_JSLAB_GUI_TESTER.runCommand(main, run(focused), 'focused-taskbar-script-finished');
+          assert.ok(!(await attention.state()).calls.includes(true), 'A focused script does not start taskbar flashing.');
+          let started;
+          try {
+            await PRDC_JSLAB_GUI_TESTER.submitCommand(main, run(unfocused) + '\ndisp("unfocused-taskbar-script-finished");');
+            await main.waitFor(() => win_main.evaluating && [...document.querySelectorAll('#command-window-messages .data-in')]
+              .some(row => row.textContent.includes('taskbar-script-waiting')), 'the saved script is waiting for release');
+            await attention.park();
+            await assert.waitFor(async () => {
+              const state = await attention.state();
+              return state.alternate && !state.main;
+            }, 'the independent native window takes focus');
+            await fs.writeFile(release, '');
+            await assert.waitFor(async () => (await attention.state()).calls.includes(true), 'the saved script starts the native flash');
+            await main.waitFor(() => !win_main.evaluating && [...document.querySelectorAll('#command-window-messages .data-in')]
+              .some(row => row.textContent.includes('unfocused-taskbar-script-finished')), 'the saved script finishes');
+            const { calls } = await attention.state();
+            started = calls.indexOf(true);
+            assert.deepEqual(calls.slice(started), [true]);
+          } finally {
+            await fs.writeFile(release, '');
+            await main.waitFor(() => !win_main.evaluating, 'the saved script releases the Command Window');
+            await focusMain();
+          }
+          await assert.waitFor(async () => (await attention.state()).calls.slice(started).includes(false), 'focus clears the native flash');
+          assert.deepEqual((await attention.state()).calls.slice(started), [true, false]);
+        }
+      }
+    }, assert);
+  }, { tags: ['gui', 'main-controls'], gui_requires: ['native-taskbar-attention'],
+    gui_overrides: ['native-taskbar-attention'], timeout_ms: 45000 });
+
+  tests.add('Command Window exports a log with and without timestamps', async function(assert, fixtures) {
+    const { main } = gui_test_app;
+    const picker = fixtures['file-picker'];
+    const dialog = '#command-window-log';
+    const checkbox = dialog + ' .write-timestamps';
+    const original = await main.evaluate(() => win_main.command_window.write_timestamps);
+    const title = await main.evaluate(() => language.currentString(150));
+    await filePickerHostCommand(main, picker, 'prepare', 'save', 'select', title);
+    try {
+      for(const enabled of [true, false]) {
+        const marker = 'command-window-log-timestamps-' + enabled + '-' + Date.now();
+        await PRDC_JSLAB_GUI_TESTER.runCommand(main, '', marker);
+        await main.click('#command-window-options .log');
+        await main.waitFocused(dialog);
+        if(await main.evaluate(checkbox => document.querySelector(checkbox).checked, checkbox) !== enabled) {
+          await main.click(dialog + ' .checkmark');
+        }
+        assert.equal(await main.evaluate(() => win_main.platform.store.get('write_timestamps')), enabled);
+        const commits = picker.electron ? null : await filePickerHostCommand(main, picker, 'save-commits');
+        await main.click(dialog + ' .save-log');
+        await main.waitVisible(dialog, false);
+        if(commits !== null) {
+          await assert.waitFor(async () => await filePickerHostCommand(main, picker, 'save-commits') > commits,
+            'the browser finishes writing the selected log');
+        }
+        const row = await assert.waitFor(async () => {
+          try {
+            const log = await filePickerHostCommand(main, picker, 'read-save');
+            return log.split(/\r?\n/).find(line => line.endsWith(marker));
+          } catch(error) {
+            if(!/ENOENT|NotFoundError/.test(error.message)) throw error;
+            return false;
+          }
+        }, 'export contains the new Command Window output');
+        assert.equal(/^[^:]+: \[[^\]]+\] /.test(row), enabled);
+      }
+    } finally {
+      await main.evaluate(original => {
+        const command = win_main.command_window;
+        command.write_timestamps = original;
+        command.setWriteTimestamps();
+        if($('#command-window-log').is(':visible')) command.closeTerminalDialog($('#command-window-log'));
+      }, original);
+    }
+  }, { tags: ['gui', 'main-controls', 'command-log-export'], gui_overrides: ['file-picker'], timeout_ms: 35000 });
+
+  tests.add('Assistant settings save and clear a credential through the main window', async function(assert) {
+    const { main } = gui_test_app;
+    const settings = '#settings-container';
+    const input = settings + ' .openai-api-key';
+    const clear = settings + ' .clear-openai-api-key';
+    const status = '#openai-api-key-status';
+    const credential = 'sk-jslab-credential-test';
+    const encrypted_key = 'openai-api-key-encrypted';
+    const readCredential = () => main.evaluate(async () =>
+      (await win_main.platform.host.invoke('JSLAB_ASSISTANT_SETTINGS_GET')).has_api_key);
+    assert.equal(await readCredential(), false, 'The test profile starts without a credential');
+    try {
+      await main.click('#settings-menu');
+      await main.fill(input, credential);
+      await main.click(settings + ' .change-settings');
+      await main.waitVisible(settings, false);
+      await main.click('#settings-menu');
+      await main.waitVisible(status);
+      assert.equal(await readCredential(), true);
+      assert.equal(await main.evaluate(input => document.querySelector(input).value, input), '');
+      if(globalThis.gui_desktop) {
+        const persisted = await fs.readFile(gui_test_app.scriptPath('config.json'), 'utf8');
+        const ciphertext = JSON.parse(persisted)[encrypted_key];
+        assert.ok(typeof ciphertext === 'string' && ciphertext.length > 0);
+        assert.equal(Buffer.from(ciphertext, 'base64').toString('base64'), ciphertext);
+        assert.ok(!persisted.includes(credential) && !Buffer.from(ciphertext, 'base64').includes(Buffer.from(credential)));
+      } else {
+        assert.equal(await main.evaluate(key => win_main.platform.store.has(key), encrypted_key), false);
+      }
+      await main.fill(input, 'unsaved test text');
+      await main.click(clear);
+      await main.waitVisible(status, false);
+      assert.equal(await readCredential(), false);
+      assert.equal(await main.evaluate(input => document.querySelector(input).value, input), '');
+      if(globalThis.gui_desktop) {
+        const persisted = JSON.parse(await fs.readFile(gui_test_app.scriptPath('config.json'), 'utf8'));
+        assert.equal(Object.hasOwn(persisted, encrypted_key), false);
+      }
+    } finally {
+      if(await readCredential()) {
+        await main.evaluate(() => win_main.platform.host.invoke('JSLAB_ASSISTANT_SETTINGS_SET', { clear: true }));
+      }
+      if(await main.evaluate(settings => $(settings).is(':visible'), settings)) await main.click('#settings-close');
+      await main.waitVisible(settings, false);
+    }
+  }, { tags: ['gui', 'main-controls', 'assistant-credential'], timeout_ms: 20000 });
+}

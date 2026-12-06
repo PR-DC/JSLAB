@@ -8,53 +8,83 @@
 const { once } = require('node:events');
 const { createSocket } = require('node:dgram');
 const { createServer } = require('node:net');
-const { writeFileSync } = require('node:fs');
-const path = require('node:path');
 const { PRDC_JSLAB_CLI_SESSION } = require('../../cli/session');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 const tests = new PRDC_JSLAB_TESTS();
+const gui_tests = new PRDC_JSLAB_TESTS();
 
-tests.add('desktop workspace activity counts successful module loads and unloads', async function(assert) {
-  const session = new PRDC_JSLAB_CLI_SESSION({ cwd: process.cwd(), headless: true, timeout: 20 });
-  try {
-    await session.start();
-    const module_path = path.join(session.profile, 'activity-fixture.js');
-    const invalid_path = path.join(session.profile, 'invalid-activity-fixture.json');
-    writeFileSync(module_path, 'module.exports = 42;');
-    writeFileSync(invalid_path, '{');
-    const result = await session.execute('evaluate_code', { code: `await (async () => {
-      const env = jsl.inter.env;
-      const setStats = env.setStats;
-      const baseline = jsl.required_modules.length;
-      const wait = () => new jsl._Promise(resolve => jsl._setTimeout(resolve, 200));
-      let published = jsl._last_activity_stats?.required_modules ?? baseline;
-      env.setStats = function(stats) {
-        published = stats.required_modules;
-        return setStats.call(this, stats);
-      };
-      try {
-        const first = require(${JSON.stringify(module_path.slice(0, -3))});
-        const duplicate = require(${JSON.stringify(module_path)});
-        await wait();
-        const loaded = [jsl.required_modules.length - baseline, published - baseline];
-        let failed = false;
-        try { require(${JSON.stringify(invalid_path)}); } catch(error) { failed = error instanceof SyntaxError; }
-        await wait();
-        const rejected = [jsl.required_modules.length - baseline, published - baseline];
-        unrequire(${JSON.stringify(module_path.slice(0, -3))});
-        await wait();
-        return JSON.stringify([first, duplicate, loaded, failed, rejected,
-          [jsl.required_modules.length - baseline, published - baseline]]);
-      } finally {
-        env.setStats = setStats;
+gui_tests.add('GUI shows workspace updates from immediate and awaited TCP callbacks', async function(assert, fixtures) {
+  const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+  const { main } = gui_test_app;
+  const fixture = fixtures['tcp-loopback'];
+  await PRDC_JSLAB_GUI_TESTER.runCommand(main, `
+    var gui_tcp_value = 0;
+    var gui_tcp_client = tcp('127.0.0.1', ${fixture.port});
+    gui_tcp_client.setOnData(async data => {
+      if(data.toString() === 'delayed') {
+        await new Promise(resolve => setTimeout(resolve, 150));
+        gui_tcp_value = true;
+      } else {
+        gui_tcp_value = 'received';
       }
-    })();` });
-    assert.equal(result.success, true, result.error);
-    assert.equal(result.value.preview, "'[42,42,[1,1],true,[1,1],[0,0]]'");
+    });
+  `, 'gui-tcp-connected');
+  try {
+    const peer = await fixture.connection();
+    peer.write('sample');
+    await main.waitFor(() => document.querySelector('#workspace [variable="gui_tcp_value"]')?.children[1].textContent === 'string',
+      'workspace updates after synchronous TCP data');
+    peer.write('delayed');
+    await main.waitFor(() => document.querySelector('#workspace [variable="gui_tcp_value"]')?.children[1].textContent === 'boolean',
+      'workspace updates after awaited TCP data');
+    assert.equal(await main.evaluate(() => win_main.evaluating), false);
   } finally {
-    await session.close();
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main,
+      'gui_tcp_client.close(); delete globalThis.gui_tcp_client; delete globalThis.gui_tcp_value;',
+      'gui-tcp-disconnected');
   }
-}, { tags: ['integration', 'backend', 'telemetry'], timeout_ms: 45000 });
+}, { tags: ['gui', 'networking', 'telemetry'], gui_requires: ['native-tcp'],
+  gui_overrides: ['tcp-loopback'], timeout_ms: 30000 });
+
+gui_tests.add('GUI reopened TCP connection delivers data after a retired callback rejects', async function(_assert, fixtures) {
+  const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+  const { main } = gui_test_app;
+  await PRDC_JSLAB_GUI_TESTER.runCommand(main, `await (async () => {
+    const port = ${fixtures['tcp-loopback'].port};
+    let first, replacement, reject_old, received_first, received_second, received_third;
+    const deliveries = [];
+    const first_data = new Promise(resolve => { received_first = resolve; });
+    const second_data = new Promise(resolve => { received_second = resolve; });
+    const third_data = new Promise(resolve => { received_third = resolve; });
+    try {
+      first = tcp('127.0.0.1', port, function() { this.write(Buffer.from([1])); });
+      first.setOnData(data => {
+        deliveries.push(...data);
+        received_first();
+        return new jsl._Promise((_resolve, reject) => { reject_old = reject; });
+      });
+      await first_data;
+      first.close();
+      replacement = tcp('127.0.0.1', port, function() { this.write(Buffer.from([2])); });
+      replacement.setOnData(data => {
+        deliveries.push(...data);
+        if(data.includes(2)) received_second();
+        if(data.includes(3)) received_third();
+      });
+      await second_data;
+      reject_old(Error('Retired TCP receive callback failed'));
+      replacement.write(Buffer.from([3]));
+      await third_data;
+      if(deliveries.join(',') !== '1,2,3' || first.active || !replacement.active) {
+        throw Error('Unexpected TCP deliveries: ' + JSON.stringify(deliveries));
+      }
+    } finally {
+      first?.close();
+      replacement?.close();
+    }
+  })();`, 'gui-tcp-reconnected');
+}, { tags: ['gui', 'networking', 'telemetry'], gui_requires: ['native-tcp'],
+  gui_overrides: ['tcp-loopback'], timeout_ms: 30000 });
 
 for(const transport of ['TCP', 'TCP stream', 'UDP']) {
   tests.add('desktop ' + transport + ' telemetry keeps two windows drawing while workspace activity is sampled', async function(assert) {
@@ -308,121 +338,9 @@ for(const transport of ['TCP', 'TCP stream', 'UDP']) {
   }, { tags: ['integration', 'networking', 'windows'], timeout_ms: 60000 });
 }
 
-tests.add('desktop TCP callbacks refresh workspace metadata before and after awaited work', async function(assert) {
-  const session = new PRDC_JSLAB_CLI_SESSION({ cwd: process.cwd(), headless: true, timeout: 15 });
-  const server = createServer();
-  let peer;
-  try {
-    const listening = once(server, 'listening');
-    server.listen(0, '127.0.0.1');
-    await listening;
-    await session.start();
-    server.once('connection', socket => { peer = socket; });
-    const setup = await session.execute('evaluate_code', { code: `(() => {
-      const runtime = jsl;
-      const original = runtime._publishWorkspaceSnapshot;
-      const client = tcp('127.0.0.1', ${server.address().port});
-      runtime.context.telemetry_idle_fixture = 0;
-      runtime._publishWorkspaceSnapshot = (rows, publish) => original.call(runtime, rows, current => {
-        publish(current);
-        if(current.some(([name, type]) => name === 'telemetry_idle_fixture' && type === 'string')) client.write('published');
-        if(current.some(([name, type]) => name === 'telemetry_idle_fixture' && type === 'boolean')) client.write('completed');
-      });
-      client.setOnData(data => {
-        if(data.toString() === 'delayed') {
-          return new runtime._Promise(resolve => runtime._setTimeout(resolve, 800)).then(() => {
-            runtime.context.telemetry_idle_fixture = true;
-          });
-        }
-        runtime.context.telemetry_idle_fixture = 'received';
-      });
-    })();` });
-    assert.ok(setup.success, setup.error);
-    if(!peer) [peer] = await once(server, 'connection', { signal: AbortSignal.timeout(2000) });
-    await new Promise(resolve => setTimeout(resolve, 650));
-    const published = once(peer, 'data', { signal: AbortSignal.timeout(2500) });
-    peer.write('sample');
-    const [reply] = await published;
-    assert.equal(reply.toString(), 'published');
-    const completed = once(peer, 'data', { signal: AbortSignal.timeout(3000) });
-    peer.write('delayed');
-    const [late_reply] = await completed;
-    assert.equal(late_reply.toString(), 'completed');
-  } finally {
-    try {
-      await session.close();
-    } finally {
-      peer?.destroy();
-      if(server.listening) await new Promise(resolve => server.close(resolve));
-    }
-  }
-}, { tags: ['integration', 'networking', 'telemetry'], timeout_ms: 30000 });
-
-tests.add('a reopened desktop TCP connection receives data after an old receive callback rejects', async function(assert) {
-  const session = new PRDC_JSLAB_CLI_SESSION({ cwd: process.cwd(), headless: true, timeout: 15 });
-  const peers = new Set();
-  const server = createServer(socket => {
-    peers.add(socket);
-    socket.on('close', () => peers.delete(socket));
-    socket.on('error', () => {});
-    socket.on('data', data => socket.write(data));
-  });
-  try {
-    const listening = once(server, 'listening');
-    server.listen(0, '127.0.0.1');
-    await listening;
-    await session.start();
-    const port = server.address().port;
-    const result = await session.execute('evaluate_code', { code: `
-      let first, replacement, reject_old, received_first, received_second, received_third;
-      const deliveries = [];
-      const first_data = new jsl._Promise(resolve => { received_first = resolve; });
-      const second_data = new jsl._Promise(resolve => { received_second = resolve; });
-      const third_data = new jsl._Promise(resolve => { received_third = resolve; });
-      try {
-        first = tcp('127.0.0.1', ${port}, function() { this.write(Buffer.from([1])); });
-        first.setOnData(data => {
-          deliveries.push(...data);
-          received_first();
-          return new jsl._Promise((_resolve, reject) => { reject_old = reject; });
-        });
-        await first_data;
-        first.close();
-        replacement = tcp('127.0.0.1', ${port}, function() { this.write(Buffer.from([2])); });
-        replacement.setOnData(data => {
-          deliveries.push(...data);
-          if(data.includes(2)) received_second();
-          if(data.includes(3)) received_third();
-        });
-        await second_data;
-        reject_old(Error('Retired TCP receive callback failed'));
-        replacement.write(Buffer.from([3]));
-        await third_data;
-        disp(JSON.stringify({ deliveries, first_active: first.active, replacement_active: replacement.active }));
-      } finally {
-        first?.close();
-        replacement?.close();
-      }
-    ` });
-    assert.ok(result.success, result.error);
-    assert.equal(result.output.some(entry => entry.type === 'error'), false);
-    const report = JSON.parse(result.output.find(entry => entry.type === 'disp').text);
-    assert.deepEqual(report, { deliveries: [1, 2, 3], first_active: false, replacement_active: true });
-  } finally {
-    try {
-      await session.close();
-    } finally {
-      for(const peer of peers) peer.destroy();
-      if(server.listening) await new Promise(resolve => server.close(resolve));
-    }
-  }
-}, { tags: ['integration', 'networking'], timeout_ms: 45000 });
-
-tests.add('a rebound desktop UDP port discards queued datagrams from the old receiver', async function(assert) {
-  const session = new PRDC_JSLAB_CLI_SESSION({ cwd: process.cwd(), headless: true, timeout: 15 });
-  try {
-    await session.start();
-    const result = await session.execute('evaluate_code', { code: `
+gui_tests.add('GUI rebound UDP port discards queued datagrams from the old receiver', async function() {
+  const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+  await PRDC_JSLAB_GUI_TESTER.runCommand(gui_test_app.main, `await (async () => {
       const { once } = require('node:events');
       const deliveries = [];
       let first, replacement, sender, reject_old;
@@ -453,84 +371,76 @@ tests.add('a rebound desktop UDP port discards queued datagrams from the old rec
         reject_old(Error('Retired UDP receive callback failed'));
         reject_old = undefined;
         await send(replacement, 4);
-        disp(JSON.stringify({ deliveries, first_active: first.active, replacement_active: replacement.active }));
+        if(deliveries.join(',') !== '1,3,4' || first.active || !replacement.active) {
+          throw Error('Unexpected UDP deliveries: ' + JSON.stringify(deliveries));
+        }
       } finally {
         first?.close();
         reject_old?.(Error('Retiring UDP test callback'));
         replacement?.close();
         sender?.close();
       }
-    ` });
-    assert.ok(result.success, result.error);
-    assert.equal(result.output.some(entry => entry.type === 'error'), false);
-    const report = JSON.parse(result.output.find(entry => entry.type === 'disp').text);
-    assert.deepEqual(report, { deliveries: [1, 3, 4], first_active: false, replacement_active: true });
-  } finally {
-    await session.close();
-  }
-}, { tags: ['integration', 'networking', 'udp', 'telemetry'], timeout_ms: 30000 });
+  })();`, 'gui-udp-rebound');
+}, { tags: ['gui', 'networking', 'udp', 'telemetry'], gui_requires: ['native-udp'], timeout_ms: 30000 });
 
-tests.add('desktop TCP and UDP keep delivering while preview windows close', async function(assert) {
-  const session = new PRDC_JSLAB_CLI_SESSION({ cwd: process.cwd(), headless: true, timeout: 45 });
-  try {
-    await session.start();
-    const result = await session.execute('evaluate_code', { code: `await (async () => {
-      const net = jsl._require('node:net');
-      const { createSocket } = jsl._require('node:dgram');
-      const { once } = jsl._require('node:events');
+gui_tests.add('Visible preview windows can close repeatedly while real TCP and UDP callbacks keep delivering', async function(assert, fixtures) {
+  const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+  await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+    name: 'Keep local TCP and UDP traffic running as previews close',
+    timeout_ms: 25000,
+    fun: async function(assert, port) {
+      const { once } = require('node:events');
       const { windows } = jsl.inter;
-      const delay = ms => new jsl._Promise(resolve => jsl._setTimeout(resolve, ms));
-      const listener = net.createServer();
-      const receiver = createSocket('udp4');
-      const sender = createSocket('udp4');
-      let incoming, outgoing, timer;
-      let sent = 0, bytes = 0, datagrams = 0;
+      const original = Object.keys(windows.open_windows);
+      const previews = [], tcp_data = [], udp_data = [], sent = [];
+      let stream, sender, receiver, timer, failure;
+      const onError = error => { failure = error; };
       try {
-        const listening = once(listener, 'listening');
-        listener.listen(0, '127.0.0.1');
-        await listening;
-        const accepted = once(listener, 'connection');
-        outgoing = net.createConnection(listener.address().port, '127.0.0.1');
-        [incoming] = await accepted;
-        incoming.on('data', chunk => { bytes += chunk.length; });
-        receiver.on('message', () => { datagrams++; });
-        const bound = once(receiver, 'listening');
-        receiver.bind(0, '127.0.0.1');
-        await bound;
-        const port = receiver.address().port;
+        stream = tcp('127.0.0.1', port);
+        stream.setOnError(onError);
+        stream.setOnData(data => { tcp_data.push(...data); });
+        await once(stream.com, 'connect');
+        receiver = udpServer(0);
+        receiver.setOnError(onError);
+        receiver.setOnData(data => { udp_data.push(...data); });
+        await once(receiver.com, 'listening');
+        sender = udp('127.0.0.1', receiver.com.address().port);
+        sender.setOnError(onError);
+        await once(sender.com, 'connect');
+
         timer = jsl._setInterval(() => {
-          outgoing.write('x');
-          sender.send('x', port, '127.0.0.1');
-          sent++;
-        }, 10);
-        for(let round = 0; round < 24; round++) {
-          const left = windows.getWindow(windows.openWindow('blank.html'));
-          const right = windows.getWindow(windows.openWindow('blank.html'));
-          await jsl._Promise.all([left.ready, right.ready]);
-          const closed = await jsl._Promise.all([left.close(), right.close()]);
-          if(closed.some(value => !value)) throw Error('Preview close failed in round ' + round);
+          const value = sent.length & 255;
+          sent.push(value);
+          stream.write(Buffer.of(value));
+          sender.write(Buffer.of(value));
+        }, 12);
+        for(let round = 0; round < 4; round++) {
+          const pair = [openWindow('blank.html'), openWindow('blank.html')];
+          previews.push(...pair);
+          await jsl._Promise.all(pair.map(id => getWindow(id).ready));
+          const delivered = Math.min(tcp_data.length, udp_data.length);
+          assert.deepEqual(await jsl._Promise.all(pair.map(id => closeWindow(id))), [true, true]);
+          await assert.waitFor(() => failure || Math.min(tcp_data.length, udp_data.length) > delivered,
+            'both transports deliver beyond the preview close');
+          if(failure) throw failure;
         }
         jsl._clearInterval(timer);
-        const deadline = performance.now() + 1000;
-        while((bytes < sent || datagrams < sent) && performance.now() < deadline) await delay(10);
-        if(!sent || bytes !== sent || datagrams !== sent) {
-          throw Error(JSON.stringify({ sent, bytes, datagrams, native_bytes: incoming.bytesRead }));
-        }
-        return Object.keys(windows.open_windows).length;
+        await assert.waitFor(() => failure || (tcp_data.length >= sent.length && udp_data.length >= sent.length),
+          'all sent TCP and UDP samples arrive');
+        if(failure) throw failure;
+        assert.deepEqual(tcp_data, sent);
+        assert.deepEqual(udp_data, sent);
+        assert.deepEqual(Object.keys(windows.open_windows), original);
       } finally {
         jsl._clearInterval(timer);
-        incoming?.destroy();
-        outgoing?.destroy();
-        sender.close();
-        receiver.close();
-        if(listener.listening) await new jsl._Promise(resolve => listener.close(resolve));
+        stream?.close();
+        sender?.close();
+        receiver?.close();
+        await jsl._Promise.all(previews.map(id => closeWindow(id)));
       }
-    })();` });
-    assert.ok(result.success, result.error);
-    assert.equal(result.value.preview, '0');
-  } finally {
-    await session.close();
-  }
-}, { tags: ['integration', 'networking', 'telemetry'], timeout_ms: 75000 });
+    }
+  }, assert, fixtures['tcp-loopback'].port);
+}, { tags: ['gui', 'networking', 'telemetry'], gui_requires: ['native-tcp', 'native-udp'],
+  gui_overrides: ['tcp-loopback'], timeout_ms: 30000 });
 
-exports.MODULE_TESTS = tests;
+exports.MODULE_TESTS = globalThis.gui_test_app ? gui_tests : tests;

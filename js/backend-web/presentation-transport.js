@@ -91,6 +91,19 @@ class PRDC_JSLAB_WEB_PRESENTATION_TRANSPORT {
   }
 
   /**
+   * Resolves the rendered viewer inside the managed preview window.
+   * @param {Window} context Managed preview.
+   * @param {number} wid Managed preview window identifier.
+   * @returns {Promise<Window>} Embedded viewer with initialized slides.
+   */
+  async getCaptureContext(context, wid) {
+    const iframe = context.document.querySelector('iframe');
+    const viewer = iframe.contentWindow;
+    await this.jsl.inter.windows._waitForWindowCondition(wid, () => !!viewer.presentation);
+    return viewer;
+  }
+
+  /**
    * Builds a browser preview document for one workspace presentation.
    * @param {string} root_path Workspace project directory.
    * @param {AbortSignal} signal Lifetime of the preview window.
@@ -295,7 +308,8 @@ class PRDC_JSLAB_WEB_PRESENTATION_TRANSPORT {
       if(/\/res\/internal\/presentation\.js$/i.test(resolved_path)) {
         js_value = obj.presentation._buildPresentationRuntimeSource(config);
       } else if(/\/res\/internal\/globals\.js$/i.test(resolved_path)) {
-        js_value = obj.presentation._buildPresentationGlobalsSource();
+        const flags = obj.presentation._readPresentationResourceFlags(normalized_root_path);
+        js_value = obj.presentation._buildPresentationGlobalsSource(flags);
       } else {
         js_value = obj.jsl.inter.env.readFileSync(resolved_path, 'utf8');
       }

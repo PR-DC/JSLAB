@@ -18,6 +18,7 @@ class PRDC_JSLAB_LIB_ARRAY {
   constructor(jsl) {
     var obj = this;
     this.jsl = jsl;
+    this._empty_shapes = new WeakMap();
   }
 
   /**
@@ -932,6 +933,29 @@ class PRDC_JSLAB_LIB_ARRAY {
   }
 
   /**
+   * Returns the number of array dimensions, excluding trailing singleton axes.
+   * @param {*} A Array or scalar.
+   * @returns {number} Rank of at least two.
+   */
+  ndims(A) {
+    const shape = this._shapeND(A);
+    while(shape.length > 2 && shape.at(-1) === 1) shape.pop();
+    return Math.max(2, shape.length);
+  }
+
+  /**
+   * Flips an array along its first dimension.
+   * @param {*} A Array or scalar.
+   * @returns {*} Flipped array with the same shape.
+   */
+  flipud(A) {
+    const shape = this._shapeND(A);
+    if(!shape.length) return A;
+    if(ArrayBuffer.isView(A)) return Uint8Array.prototype.slice.call(A).reverse();
+    return this._buildND(shape, ([row, ...rest]) => this._readND(A, [shape[0] - row - 1, ...rest], shape.length));
+  }
+
+  /**
    * Moves the first `n` elements of the array to the end.
    * @param {Array} array - The array to be modified.
    * @param {number} n - The number of elements to move from the start to the end.
@@ -1028,6 +1052,10 @@ class PRDC_JSLAB_LIB_ARRAY {
 
 
     const subtractTwo = (a, b) => {
+      const geometry = this.jsl.inter.geometry;
+      if(geometry?._quaternion_data.has(a) || geometry?._quaternion_data.has(b)) {
+        return geometry._quaternionAlgebra('minus', a, b);
+      }
       // Array - Array
       if(Array.isArray(a) && Array.isArray(b)) {
         if(a.length !== b.length) {
@@ -1405,38 +1433,17 @@ class PRDC_JSLAB_LIB_ARRAY {
   }
 
   /**
-   * Reshapes an array into a new dimension.
-   * @param {Array} A - The array to reshape.
-   * @param {number|symbol} rows Number of rows, or the workspace `_` selector to infer it.
-   * @param {number|symbol} cols Number of columns, or the workspace `_` selector to infer it.
+   * Reshapes an array in column-major order.
+   * @param {*} A The array or scalar to reshape.
+   * @param {...*} dimensions Size vector or separate dimensions. Use one empty array or
+   * the workspace `_` selector to infer a dimension.
    * @returns {Array} The reshaped array.
    * @throws {RangeError} If the input is ragged or the requested dimensions are incompatible.
    */
-  reshape(A, rows, cols) {
-    const nested = Array.isArray(A[0]);
-    const source_rows = A.length;
-    const source_cols = nested ? A[0].length : 1;
-    if(nested) {
-      for(let row = 0; row < source_rows; row++) {
-        if(A[row]?.length !== source_cols) {
-          throw new RangeError('@reshape: ' + this.jsl.inter.lang.string(178));
-        }
-      }
-    }
-    const length = source_rows * source_cols;
-    [rows, cols] = this._resolveReshapeDimensions(length, rows, cols);
-
-    const valueAt = nested ? index => A[index % source_rows][Math.floor(index / source_rows)] : index => A[index];
-    if(rows === 1 || cols === 1) return Array.from({ length }, (_, index) => valueAt(index));
-    const reshaped = Array.from({ length: rows }, () => Array(cols));
-    if(length === 0) return reshaped;
-    let index = 0;
-    for(let col = 0; col < cols; col++) {
-      for(let row = 0; row < rows; row++) {
-        reshaped[row][col] = valueAt(index++);
-      }
-    }
-    return reshaped;
+  reshape(A, ...dimensions) {
+    const size_vector = dimensions.length <= 2 && dimensions[1] === undefined &&
+      this._isNDSequence(dimensions[0]);
+    return this._reshapeND(A, size_vector ? dimensions[0] : dimensions, !size_vector && dimensions.length === 2);
   }
 
   /**
@@ -1447,13 +1454,335 @@ class PRDC_JSLAB_LIB_ARRAY {
    * @returns {number[]} Validated row and column counts.
    */
   _resolveReshapeDimensions(length, rows, cols) {
-    const infer = this.jsl.context._;
-    if(rows === infer && Number.isSafeInteger(cols)) rows = length / cols;
-    if(cols === infer && Number.isSafeInteger(rows)) cols = length / rows;
-    if(!Number.isSafeInteger(rows) || rows < 0 || !Number.isSafeInteger(cols) || cols < 0 || length !== rows * cols) {
+    return this._resolveReshapeShape(length, [rows, cols]);
+  }
+
+  /**
+   * Resolves the shape of an array or matrix reshape.
+   * @param {number} length Number of elements.
+   * @param {Array|TypedArray} dimensions Requested dimensions.
+   * @returns {number[]} Validated output size.
+   */
+  _resolveReshapeShape(length, dimensions) {
+    const selector = this.jsl.context?._;
+    const is_inferred = dimension => (typeof selector === 'symbol' && dimension === selector) ||
+      (Array.isArray(dimension) && !dimension.length);
+    const infer = dimensions.findIndex(is_inferred);
+    const sizes = Array.from(dimensions, dimension => is_inferred(dimension) ? 1 : dimension);
+    if(sizes.length < 2 || (infer !== -1 && dimensions.findLastIndex(is_inferred) !== infer)) {
       throw new RangeError('@reshape: ' + this.jsl.inter.lang.string(178));
     }
-    return [rows, cols];
+    const specified = this._countND(sizes);
+    if(infer !== -1) sizes[infer] = specified === 0 ? (length === 0 ? 0 : NaN) : length / specified;
+    if(this._countND(sizes) !== length) {
+      throw new RangeError('@reshape: ' + this.jsl.inter.lang.string(178));
+    }
+    return sizes;
+  }
+
+  /**
+   * Copies an array in column-major order into the requested shape.
+   * @param {*} value Input array or scalar.
+   * @param {Array|TypedArray} dimensions Requested dimensions.
+   * @param {boolean} flat_vectors Flatten singleton matrix results for the two-size signature.
+   * @returns {Array} Reshaped array.
+   */
+  _reshapeND(value, dimensions, flat_vectors) {
+    const shape = this._shapeND(value);
+    const length = this._countND(shape);
+    const sizes = this._resolveReshapeShape(length, dimensions);
+    const output_shape = flat_vectors && sizes.includes(1) ? [length] : sizes;
+    const decode = Array(shape.length);
+    return this._buildND(output_shape, (indices) => {
+      let offset = 0;
+      for(let dimension = output_shape.length - 1; dimension >= 0; dimension--) {
+        offset = offset * output_shape[dimension] + indices[dimension];
+      }
+      for(let dimension = 0; dimension < shape.length; dimension++) {
+        decode[dimension] = offset % shape[dimension];
+        offset = Math.floor(offset / shape[dimension]);
+      }
+      return this._readND(value, decode, shape.length);
+    });
+  }
+
+  /**
+   * Reorders the dimensions of a rectangular array.
+   * @param {*} value Array or scalar to permute.
+   * @param {Array|TypedArray} order One-based source axis for each output axis.
+   * @returns {Array} Permuted array.
+   */
+  permute(value, order) {
+    return this._permuteND(value, this._checkPermutation(order));
+  }
+
+  /**
+   * Inverts a dimension permutation.
+   * @param {*} value Array or scalar to permute.
+   * @param {Array|TypedArray} order One-based permutation previously applied.
+   * @returns {Array} Array with its original axis order restored.
+   */
+  ipermute(value, order) {
+    order = this._checkPermutation(order);
+    const inverse = Array(order.length);
+    order.forEach((source, index) => { inverse[source - 1] = index + 1; });
+    return this._permuteND(value, inverse);
+  }
+
+  /**
+   * Transposes each matrix page, preserving the page dimensions.
+   * @param {*} value Array or scalar to transpose.
+   * @returns {Array} Page-wise transpose.
+   */
+  pagetranspose(value) {
+    const rank = Math.max(2, this._shapeND(value).length);
+    const order = Array.from({ length: rank }, (_, index) => index + 1);
+    [order[0], order[1]] = [order[1], order[0]];
+    return this._permuteND(value, order);
+  }
+
+  /**
+   * Multiplies matrix pages with singleton expansion across the page dimensions.
+   * Flat vectors are treated as columns.
+   * @param {*} A Left scalar, matrix, or paged array.
+   * @param {*} B Right operand, or left transpose option in the four-argument form.
+   * @param {*} [right] Right operand in the four-argument form.
+   * @param {string} [right_operation] none, transpose, or ctranspose.
+   * @returns {Array} Page-wise matrix product.
+   */
+  pagemtimes(A, B, right, right_operation) {
+    let left_operation = 'none';
+    if(arguments.length === 4) {
+      left_operation = B;
+      B = right;
+    } else if(arguments.length === 2) {
+      right_operation = 'none';
+    }
+    const valid = ['none', 'transpose', 'ctranspose'];
+    const dimension_error = () => new RangeError('@pagemtimes: ' + this.jsl.inter.lang.string(178));
+    if(!valid.includes(left_operation) || !valid.includes(right_operation)) throw dimension_error();
+
+    const left_shape = this._shapeND(A), right_shape = this._shapeND(B);
+    const sizes = (shape, operation) => {
+      const dimensions = [shape[0] ?? 1, shape[1] ?? 1];
+      return operation === 'none' ? dimensions : dimensions.reverse();
+    };
+    const [left_rows, left_cols] = sizes(left_shape, left_operation);
+    const [right_rows, right_cols] = sizes(right_shape, right_operation);
+    const scalar_side = left_rows === 1 && left_cols === 1 ? 1 :
+      (right_rows === 1 && right_cols === 1 ? 2 : 0);
+    if(!scalar_side && left_cols !== right_rows) throw dimension_error();
+    const rows = scalar_side === 1 ? right_rows : left_rows;
+    const cols = scalar_side === 2 ? left_cols : right_cols;
+    const page_sizes = Array.from({ length: Math.max(left_shape.length, right_shape.length, 2) - 2 }, (_, index) => {
+      const a = left_shape[index + 2] ?? 1, b = right_shape[index + 2] ?? 1;
+      if(a === b || b === 1) return a;
+      if(a === 1) return b;
+      throw dimension_error();
+    });
+    const output_shape = [rows, cols, ...page_sizes];
+    if(!this._countND(output_shape)) return this._buildND(output_shape, () => undefined);
+
+    const native = this.jsl.inter.env.native_module;
+    const math = this.jsl.inter.env.math;
+    const products = this._buildND(page_sizes, page => {
+      const left = this._matrixPage(A, left_shape, left_rows, left_cols, page, left_operation);
+      const right = this._matrixPage(B, right_shape, right_rows, right_cols, page, right_operation);
+      const complex = left.complex || right.complex;
+      const encode = matrix => {
+        if(!complex) return matrix.values;
+        const interleaved = new Float64Array(matrix.values.length * 2);
+        matrix.values.forEach((value, index) => {
+          const is_complex = typeof value !== 'number';
+          interleaved[index * 2] = is_complex ? value.re : value;
+          interleaved[index * 2 + 1] = is_complex ? value.im * matrix.imag_sign : 0;
+        });
+        return interleaved;
+      };
+      return { complex, values: native.pageProduct(encode(left), encode(right), rows, left_cols, cols, scalar_side, complex) };
+    });
+    return this._buildND(output_shape, indices => {
+      let product = products;
+      for(let dimension = 2; dimension < indices.length; dimension++) product = product[indices[dimension]];
+      const index = indices[0] * cols + indices[1];
+      return product.complex ? math.complex(product.values[2 * index], product.values[2 * index + 1]) : product.values[index];
+    });
+  }
+
+  /**
+   * Extracts a single matrix page in row-major order.
+   * @param {*} value Paged array.
+   * @param {number[]} shape Source dimensions.
+   * @param {number} rows Page row count after applying the operation.
+   * @param {number} cols Page column count after applying the operation.
+   * @param {number[]} page Broadcast page indices.
+   * @param {string} operation Matrix transpose operation.
+   * @returns {Object} Page values and complex metadata.
+   */
+  _matrixPage(value, shape, rows, cols, page, operation) {
+    const input = [0, 0];
+    for(let axis = 2; axis < shape.length; axis++) input[axis] = shape[axis] === 1 ? 0 : page[axis - 2];
+    const values = new Array(rows * cols);
+    let complex = false;
+    for(let row = 0; row < rows; row++) {
+      for(let col = 0; col < cols; col++) {
+        input[0] = operation === 'none' ? row : col;
+        input[1] = operation === 'none' ? col : row;
+        const entry = this._readND(value, input, shape.length);
+        if(typeof entry !== 'number') {
+          if(!this._isComplex(entry)) throw new TypeError('@pagemtimes: ' + this.jsl.inter.lang.string(178));
+          complex = true;
+        }
+        values[row * cols + col] = entry;
+      }
+    }
+    return { values, complex, imag_sign: operation === 'ctranspose' ? -1 : 1 };
+  }
+
+  /**
+   * Builds rectangular coordinate grids with each vector varying along its own axis.
+   * @param {...*} vectors Grid vectors. Use `ndgrid(vector, { Dimensions: n })` to reuse one vector.
+   * @returns {Array} One coordinate grid per input vector.
+   */
+  ndgrid(...vectors) {
+    const options = vectors.at(-1);
+    const repeat = vectors.length === 2 && options && Object.hasOwn(options, 'Dimensions');
+    if(repeat) {
+      if(!Number.isSafeInteger(options.Dimensions) || options.Dimensions < 1 || options.Dimensions > 0xFFFFFFFF) {
+        throw new RangeError('@ndgrid: ' + this.jsl.inter.lang.string(178));
+      }
+      vectors = Array(options.Dimensions).fill(vectors[0]);
+    }
+    const coordinates = vectors.map(vector => {
+      const shape = this._shapeND(vector);
+      if(shape.length > 2 || (shape.length === 2 && !shape.includes(1)) ||
+          (!shape.length && typeof vector !== 'number' && !this._isComplex(vector))) {
+        throw new TypeError('@ndgrid: ' + this.jsl.inter.lang.string(178));
+      }
+      if(!shape.length) return [vector];
+      if(shape.length === 1) return vector;
+      return shape[0] === 1 ? vector[0] : vector.map(row => row[0]);
+    });
+    const sizes = coordinates.map(vector => vector.length);
+    this._countND(sizes);
+    return coordinates.map((vector, axis) => this._buildND(sizes, indices => vector[indices[axis]]));
+  }
+
+  /**
+   * Rejects repeated or invalid one-based dimension numbers.
+   * @param {Array|TypedArray} order Dimension order.
+   * @returns {number[]} Validated permutation.
+   */
+  _checkPermutation(order) {
+    if(!this._isNDSequence(order) || order.length < 2 || new Set(order).size !== order.length ||
+        order.some(axis => !Number.isInteger(axis) || axis < 1 || axis > order.length)) {
+      throw new RangeError('@permute: ' + this.jsl.inter.lang.string(178));
+    }
+    return Array.from(order);
+  }
+
+  /**
+   * Copies a rectangular array with reordered axes, including implicit singleton axes.
+   * @param {*} value Input array or scalar.
+   * @param {number[]} order Validated one-based dimension order.
+   * @returns {Array} Permuted array.
+   */
+  _permuteND(value, order) {
+    const shape = this._shapeND(value);
+    if(shape.slice(order.length).some(size => size !== 1)) {
+      throw new RangeError('@permute: ' + this.jsl.inter.lang.string(178));
+    }
+    const source_indices = Array(shape.length).fill(0);
+    return this._buildND(order.map(axis => shape[axis - 1] ?? 1), indices => {
+      for(let dimension = 0; dimension < order.length; dimension++) {
+        const source_axis = order[dimension] - 1;
+        if(source_axis < shape.length) source_indices[source_axis] = indices[dimension];
+      }
+      return this._readND(value, source_indices, shape.length);
+    });
+  }
+
+  /**
+   * Tests whether a value is an indexable array dimension.
+   * @param {*} value Candidate dimension.
+   * @returns {boolean} True for arrays and typed arrays.
+   */
+  _isNDSequence(value) {
+    return Array.isArray(value) || (ArrayBuffer.isView(value) && typeof value.length === 'number');
+  }
+
+  /**
+   * Validates rectangular dimensions and recovers axes behind an empty dimension.
+   * @param {*} input Input array or scalar.
+   * @returns {number[]} Observed shape.
+   */
+  _shapeND(input) {
+    const saved = this._empty_shapes.get(input);
+    const shape = [];
+    let terminal_depth;
+    const inspect = (value, depth) => {
+      if(!this._isNDSequence(value)) {
+        if(shape.length > depth || (terminal_depth !== undefined && terminal_depth !== depth)) {
+          throw new RangeError('@array: ' + this.jsl.inter.lang.string(178));
+        }
+        terminal_depth = depth;
+        return;
+      }
+      if(terminal_depth === depth || (shape[depth] !== undefined && shape[depth] !== value.length)) {
+        throw new RangeError('@array: ' + this.jsl.inter.lang.string(178));
+      }
+      shape[depth] = value.length;
+      for(let index = 0; index < value.length; index++) inspect(value[index], depth + 1);
+    };
+    inspect(input, 0);
+    return saved && shape.every((size, axis) => saved[axis] === size) ? saved.slice() : shape;
+  }
+
+  /**
+   * Counts the elements of a shape with checked dimensions.
+   * @param {number[]} sizes Dimension lengths.
+   * @returns {number} Element count.
+   */
+  _countND(sizes) {
+    if(sizes.some(size => !Number.isSafeInteger(size) || size < 0 || size > 0xFFFFFFFF)) {
+      throw new RangeError('@array: ' + this.jsl.inter.lang.string(178));
+    }
+    const count = sizes.includes(0) ? 0 : sizes.reduce((product, size) => product * size, 1);
+    if(!Number.isSafeInteger(count)) throw new RangeError('@array: ' + this.jsl.inter.lang.string(178));
+    return count;
+  }
+
+  /**
+   * Reads an element at a multidimensional index.
+   * @param {*} value Source array or scalar.
+   * @param {number[]} indices Zero-based indices.
+   * @param {number} rank Source dimension count.
+   * @returns {*} Indexed value.
+   */
+  _readND(value, indices, rank) {
+    for(let axis = 0; axis < rank; axis++) value = value[indices[axis]];
+    return value;
+  }
+
+  /**
+   * Builds nested arrays and retains any dimensions hidden behind empty axes.
+   * @param {number[]} sizes Array dimensions.
+   * @param {Function} read Function mapping an index to an output value.
+   * @returns {Array} Nested result.
+   */
+  _buildND(sizes, read) {
+    this._countND(sizes);
+    const indices = Array(sizes.length);
+    const build = axis => axis === sizes.length ? read(indices) :
+      Array.from({ length: sizes[axis] }, (_, index) => {
+        indices[axis] = index;
+        return build(axis + 1);
+      });
+    const result = build(0);
+    if(sizes.indexOf(0) >= 0 && sizes.indexOf(0) < sizes.length - 1) {
+      this._empty_shapes.set(result, sizes.slice());
+    }
+    return result;
   }
 
   /**

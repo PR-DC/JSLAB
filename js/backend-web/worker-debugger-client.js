@@ -75,6 +75,7 @@ class PRDC_JSLAB_WEB_WORKER_DEBUGGER_CLIENT extends PRDC_JSLAB_DEBUGGER_STATE {
           showSaveDialog: { value: (options, signal) => roots.bridge.showSaveDialog(options, ownerSignal(signal)) },
           saveLocalFile: { value: (target, data, options, signal) =>
             roots.bridge.saveLocalFile(target, data, options, ownerSignal(signal)) },
+          compileLatex: { value: (file, signal) => roots.bridge.compileLatex(file, ownerSignal(signal)) },
           svgToPdf: { value: (data, width, height, fonts, signal) =>
             roots.bridge.svgToPdf(data, width, height, fonts, ownerSignal(signal)) }
         });
@@ -178,6 +179,13 @@ class PRDC_JSLAB_WEB_WORKER_DEBUGGER_CLIENT extends PRDC_JSLAB_DEBUGGER_STATE {
     const target = new PRDC_JSLAB_WEB_WORKER_DEBUGGER_CLIENT({
       remoteRoots: this.callbacks.remoteRoots,
       log: this.callbacks.log,
+      ui: (operation, defer_frame) => {
+        if(['open-file-blob', 'patch-file-ranges', 'read-file-snapshot', 'replace-file-snapshot'].includes(operation.kind) &&
+            this.callbacks.ui) {
+          return this.callbacks.ui(operation, defer_frame);
+        }
+        throw new Error(/* lang-fixed */ 'This operation is unavailable in a child worker');
+      },
       state: state => {
         if(!isCurrent()) return;
         if(state.state === 'unavailable') {
@@ -467,6 +475,9 @@ class PRDC_JSLAB_WEB_WORKER_DEBUGGER_CLIENT extends PRDC_JSLAB_DEBUGGER_STATE {
       this.settings_queue = queued;
       queued.catch(() => {});
       return Promise.all([queued, ...children]).then(results => results[0]);
+    }
+    if(this.state === 'idle' && this.worker) {
+      return Promise.all([this.operation('debug-settings', settings), ...children]).then(() => ({ success: true }));
     }
     return Promise.all(children).then(() => ({ success: true }));
   }

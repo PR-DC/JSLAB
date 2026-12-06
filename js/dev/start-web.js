@@ -44,6 +44,7 @@ class PRDC_JSLAB_DEV_WEB_PREVIEW {
     if(test_url) {
       const url = new URL(test_url.slice('--gui-test-url='.length));
       if(url.protocol !== 'http:' || url.hostname !== '127.0.0.1') throw new Error('Invalid GUI test URL');
+      require('../../tester/gui/gui-test-window').PRDC_JSLAB_GUI_TEST_WINDOW.watchOwner();
       return this.open(url.origin, 'about:blank', true);
     }
     const port_arg = process.argv.find(argument => argument.startsWith('--port='));
@@ -79,9 +80,13 @@ class PRDC_JSLAB_DEV_WEB_PREVIEW {
       title: 'JSLAB Web', icon: path.join(root, process.platform === 'win32' ? 'icons/icon.ico' : 'icons/icon.png'),
       width: 1360, height: 900, minWidth: 760, minHeight: 520, show: false,
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false,
-        backgroundThrottling: !testing, preload: testing ? path.join(__dirname, 'gui-test-window-preload.js') : undefined }
+        backgroundThrottling: !testing, preload: testing ? path.join(root, 'tester/gui/gui-test-window-preload.js') : undefined }
     });
-    if(testing) require('./gui-test-window').PRDC_JSLAB_GUI_TEST_WINDOW.install(target => target === win);
+    if(testing) {
+      const { PRDC_JSLAB_GUI_TEST_WINDOW } = require('../../tester/gui/gui-test-window');
+      PRDC_JSLAB_GUI_TEST_WINDOW.install(target => target === win);
+      PRDC_JSLAB_GUI_TEST_WINDOW.installDownloadHost(win);
+    }
     win.setMenuBarVisibility(false);
     const local = url => new URL(url).origin === base;
     for(const event_name of ['will-navigate', 'will-redirect']) {

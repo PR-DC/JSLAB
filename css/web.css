@@ -478,6 +478,10 @@ body.has-minimized-windows #taskbar-container {
   float: none;
 }
 
+.main-dialog {
+  z-index: 11;
+}
+
 #help-container,
 #info-container,
 #settings-container,

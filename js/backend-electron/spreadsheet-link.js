@@ -58,7 +58,9 @@ class PRDC_JSLAB_SPREADSHEET_LINK {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true
       });
-    this._unregister_cleanup = this.jsl.addForCleanup?.(host, () => this._cleanup(host));
+    const cleanup = () => this._cleanup(host);
+    env._setSubprocessShutdown?.(host, cleanup);
+    this._unregister_cleanup = this.jsl.addForCleanup?.(host, cleanup);
     host.stdout.setEncoding('utf8');
     host.stderr.setEncoding('utf8');
     host.stdout.on('data', data => {

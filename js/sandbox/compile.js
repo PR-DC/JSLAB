@@ -66,29 +66,18 @@ class PRDC_JSLAB_LIB_COMPILE {
           this.jsl.inter.env.error('@compileNapi: ' + this.jsl.inter.lang.string(171));
           return [result, undefined];
         }
-        var exe = this.jsl.inter.env.exe_path;
-        var node_gyp_path = this.jsl.app_path + '/node_modules/node-gyp/bin/node-gyp.js';
-        var npm_path = this.jsl.inter.env.pathJoin(this.jsl.app_path, 'node_modules', 'npm', 'bin', 'npm-cli.js');
-        var msg = this.jsl.inter.system.system('set ELECTRON_RUN_AS_NODE=1 & "' + exe + '" "' + npm_path + '" cache clean --force & "' + exe + '" "' + npm_path + '" install --build-from-source=false & "' + exe + '" "' + node_gyp_path + '" rebuild --target=' + process.version + ' 2>&1', {cwd: path, shell: false});
-        if(msg === false) return [result, undefined];
-        const summary = msg.trimEnd();
-
-        if(summary.endsWith('gyp info ok')) {
-          if(show_output) {
-            this.jsl.inter.env.disp(msg.replaceAll('\n', '<br>'));
-          }
-          result = true;
-        } else if(!summary.endsWith('gyp ERR! not ok')) {
-          this.jsl.inter.env.error('@compileNapi: ' + this.jsl.inter.lang.string(121) + '. ' + msg.replaceAll('\n', '<br>'));
-        } else {
-          this.jsl.inter.env.error('@compileNapi: ' + this.jsl.inter.lang.string(170) + '. ' + msg.replaceAll('\n', '<br>'));
+        const npm_path = env.pathJoin(this.jsl.app_path, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+        const node_gyp_path = env.pathJoin(this.jsl.app_path, 'node_modules', 'node-gyp', 'bin', 'node-gyp.js');
+        const options = { cwd: path, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true };
+        const install = env.spawnSync(env.exe_path, [npm_path, 'install'], options);
+        if(!this._checkCompilerResult(install, show_output, '@compileNapi', this.jsl.inter.lang.string(121) + '. ')) {
+          return [false, undefined];
         }
-
-        if(result) {
-          return [result, targets];
-        } else {
-          return [result, undefined];
+        const build = env.spawnSync(env.exe_path, [node_gyp_path, 'rebuild', '--target=' + process.versions.node], options);
+        if(!this._checkCompilerResult(build, show_output, '@compileNapi', this.jsl.inter.lang.string(170) + '. ')) {
+          return [false, undefined];
         }
+        return [true, targets];
       } else {
         this.jsl.inter.env.error('@compileNapi: ' + this.jsl.inter.lang.string(122) + '.');
         return [result, undefined];
@@ -229,7 +218,9 @@ class PRDC_JSLAB_LIB_COMPILE {
     var output_base = this.jsl.inter.env.pathBaseName(sources[0]);
     var wasm_path = this.jsl.inter.env.pathJoin(workdir, output_base + '.wasm');
     var args = [].concat(sources, ['-O3', '-s', 'WASM=1', '-o', wasm_path]);
-    var spawn_result = this.jsl.inter.env.spawnSync('emcc', args, {cwd: workdir});
+    const { env } = this.jsl.inter;
+    var spawn_result = env.spawnEmscripten ? env.spawnEmscripten(args, {cwd: workdir}) :
+      env.spawnSync('emcc', args, {cwd: workdir});
     if(!this._checkCompilerResult(spawn_result, show_output, '@compileWasm')) {
       return [result, undefined];
     }

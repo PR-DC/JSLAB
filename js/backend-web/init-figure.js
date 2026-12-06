@@ -20,7 +20,8 @@
       var menu_container = document.getElementById('figure-menu-container');
       if(menu_button && menu_container) {
         menu_button.addEventListener('click', function() {
-          menu_container.classList.toggle('collapsed');
+          const open = menu_container.classList.toggle('active');
+          menu_button.classList.toggle('active', open);
         });
       }
 

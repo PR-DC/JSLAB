@@ -7,6 +7,7 @@
 
 const { PRDC_JSLAB_ENV } = require('../sandbox/jslab-env-web');
 const { PRDC_JSLAB_EXECUTION } = require('../sandbox/jslab-execution');
+const { PRDC_JSLAB_WEB_SANDBOX_STARTUP } = require('./sandbox-startup');
 
 const { PRDC_JSLAB_LANGUAGE } = require('../other-shared/language');
 
@@ -28,11 +29,13 @@ class PRDC_JSLAB_WEB_INIT_WORKER {
       globalThis.document = remote.root('document');
       globalThis.__JSLAB_WEB_MEDIA__ = remote.root('media');
     }
+    const host = remote?.root('bridge');
     const locateFile = name => new URL('../wasm/native/' + name, location.href).href;
     function lazyWorkerWasmFactory(global_name, entry) {
       return function() {
         if(typeof globalThis[global_name] != 'function') {
-          var version = wasm_manifest.version ? '?v=' + encodeURIComponent(wasm_manifest.version) : '';
+          var build = wasm_manifest.generated_at || wasm_manifest.version;
+          var version = build ? '?v=' + encodeURIComponent(build) : '';
           importScripts(new URL('../wasm/native/' + entry + version, location.href).href);
         }
         return globalThis[global_name]({ locateFile });
@@ -61,7 +64,6 @@ class PRDC_JSLAB_WEB_INIT_WORKER {
       }
     };
     if(remote) {
-      const host = remote.root('bridge');
       globalThis.__JSLAB_WEB_BRIDGE__ = new Proxy(globalThis.__JSLAB_WEB_BRIDGE__, {
         get(target, key) {
           return key in target ? target[key] : host[key];
@@ -70,6 +72,7 @@ class PRDC_JSLAB_WEB_INIT_WORKER {
     }
     ChildWorker = createWorkerClass(() => jsl, files, send);
     globalThis.Worker = ChildWorker;
+    await PRDC_JSLAB_WEB_SANDBOX_STARTUP.loadLuxon(new URL('../', location.href));
     jsl = new PRDC_JSLAB_LIB('', false, PRDC_JSLAB_ENV);
     jsl.inter.execution._send = send;
     if(options.child_source === undefined) {
@@ -117,7 +120,6 @@ class PRDC_JSLAB_WEB_INIT_WORKER {
     };
     const bridge = globalThis.__JSLAB_WEB_BRIDGE__;
     if(remote) {
-      const host = remote.root('bridge');
       const refreshWorkspaceFiles = async (paths, signal) => {
         const imported = await ui.request({ kind: 'read-workspace-selection', paths });
         if(signal?.aborted) return;
@@ -145,10 +147,28 @@ class PRDC_JSLAB_WEB_INIT_WORKER {
         withHostSignal(owner => host.showSaveDialog(options, owner), signal);
       bridge.saveLocalFile = (target, data, options, signal) =>
         withHostSignal(owner => host.saveLocalFile(target, data, options, owner), signal);
+      bridge.compileLatex = (file, signal) => withHostSignal(owner => host.compileLatex(file, owner), signal);
       bridge.svgToPdf = (data, width, height, fonts, signal) =>
         withHostSignal(owner => host.svgToPdf(data, width, height, fonts, owner), signal);
       const cachedPath = path => files.has(path) ? path :
         Array.from(files.keys()).find(name => name.toLowerCase() === path.toLowerCase());
+      bridge.prepareWorkspaceBinaryFileSync = (path, mode) => {
+        const changed = host.prepareWorkspaceBinaryFileSync(path, mode);
+        if(changed) files.set(cachedPath(path) || path, new Uint8Array());
+        return changed;
+      };
+      bridge.writeWorkspaceBinaryRangeSync = (path, bytes, offset) => {
+        const start = host.writeWorkspaceBinaryRangeSync(path, bytes, offset);
+        const filename = cachedPath(path) || path;
+        const previous = files.get(filename);
+        const original = typeof previous === 'string' ? new TextEncoder().encode(previous) : previous;
+        const size = JSON.parse(host.getWorkspacePathMetadataSync(path, false)).size;
+        const updated = new Uint8Array(size);
+        if(original) updated.set(original.subarray(0, size));
+        updated.set(bytes, start);
+        files.set(filename, updated);
+        return start;
+      };
       bridge.copyWorkspaceFileSync = (source, destination) => {
         const to = host.copyWorkspaceFileSync(source, destination);
         if(!to) return false;
@@ -181,22 +201,51 @@ class PRDC_JSLAB_WEB_INIT_WORKER {
         return folder;
       };
     }
+    const pending_writes = new Map();
+    const publishWorkspaceWrite = (path, data, operation) => {
+      files.set(path, data);
+      const pending = ui.request(operation);
+      pending_writes.set(path, pending);
+      const settle = () => {
+        if(pending_writes.get(path) === pending) pending_writes.delete(path);
+      };
+      pending.then(settle, settle);
+      return true;
+    };
+    // Keep same-command reads of a pending write while observing writes from other workers.
+    if(host) {
+      const { readWorkspaceTextSync } = bridge;
+      const hasPendingFile = path => pending_writes.has(path) && files.has(path);
+      bridge.readWorkspaceTextSync = path => hasPendingFile(path)
+        ? readWorkspaceTextSync(path) : host.readWorkspaceTextSync(path);
+      bridge.existsWorkspaceFileSync = path => hasPendingFile(path) || host.existsWorkspaceFileSync(path);
+    }
     bridge.writeWorkspaceTextSync = (path, value) => {
       if(!String(path).startsWith('/workspace/')) {
         throw Error('Expected a workspace path.');
       }
-      files.set(path, String(value));
-      ui.request({ kind: 'write-text', path, text: String(value) });
-      return true;
+      const text = String(value);
+      if(host && options.child_source !== undefined) {
+        const written = host.writeWorkspaceTextSync(path, text);
+        if(written) files.set(path, text);
+        return written;
+      }
+      return publishWorkspaceWrite(path, text, { kind: 'write-text', path, text });
     };
     bridge.writeWorkspaceBytesSync = (path, bytes) => {
       if(!String(path).startsWith('/workspace/')) {
         throw Error('Expected a workspace path.');
       }
       const data = new Uint8Array(bytes);
-      files.set(path, data);
-      ui.request({ kind: 'write-bytes', path, bytes: data });
-      return true;
+      return publishWorkspaceWrite(path, data, { kind: 'write-bytes', path, bytes: data });
+    };
+    bridge.readWorkspaceFileSnapshot = path => ui.request({ kind: 'read-file-snapshot', path }, false);
+    bridge.openWorkspaceFileBlob = path => ui.request({ kind: 'open-file-blob', path }, false);
+    bridge.patchWorkspaceFile = (path, change) => ui.request({ kind: 'patch-file-ranges', path, change }, false);
+    bridge.readWorkspaceFileRange = (path, offset, count) => ui.request({ kind: 'read-file-range', path, offset, count }, false);
+    bridge.replaceWorkspaceFileSnapshot = async (path, bytes, expected) => {
+      await ui.request({ kind: 'replace-file-snapshot', path, bytes, expected }, false);
+      files.set(path, bytes);
     };
     for(const [path, value] of Object.entries(options.files || {})) {
       files.set(path, value);
@@ -319,9 +368,6 @@ addEventListener('message', async event => {
         } else if(request.method === 'console-preview') {
           result = jsl.inter.basic._getConsolePreview(
             request.args.expression);
-        } else if(request.method === 'console-expression-complete') {
-          result =
-          jsl.inter.basic._isConsoleExpressionComplete(request.args.code);
         } else if(request.method === 'simulate-resolve') {
           result = await jsl.inter.env._resolveSimulateValue(request.args.expression, request.args.request_id);
         } else if(request.method === 'simulate-result') {
@@ -329,6 +375,9 @@ addEventListener('message', async event => {
         } else if(request.method === 'language') {
           globalThis.language.lang = request.args.lang;
           jsl.inter.windows._updateLanguage();
+          result = true;
+        } else if(request.method === 'debug-settings') {
+          debugger_runtime.configure(request.args);
           result = true;
         } else if(request.method === 'window-closed') {
           jsl.inter.windows._closedWindow(request.args.wid);

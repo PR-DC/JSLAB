@@ -5,737 +5,976 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for serial device test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER {
-
-  /**
-   * Creates serial harness.
-   * @returns {Object}
-   */
-  static createSerialHarness() {
-    MockSerialPort.instances = [];
-    var cleanup_callbacks = [];
-
-    var jsl = {
-      debug: false,
-      inter: {
-        env: {
-          SerialPort: MockSerialPort
-        }
-      },
-      addForCleanup: function(_target, callback) {
-        cleanup_callbacks.push(callback);
-        return () => cleanup_callbacks.splice(cleanup_callbacks.indexOf(callback), 1);
-      }
-    };
-
-    var serial = new PRDC_JSLAB_LIB_SERIAL_DEVICE(jsl);
-    return { serial, cleanup_callbacks };
-  }
-}
-
-
-const { PRDC_JSLAB_LIB_SERIAL_DEVICE } = require('../serial-device');
-const { PRDC_JSLAB_LIB_WINDOWS } = require('../windows');
-const { PRDC_JSLAB_LIB_FILE_SYSTEM } = require('../file-system');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { EventEmitter } = require('node:events');
-var tests = new PRDC_JSLAB_TESTS();
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+const tests = new PRDC_JSLAB_TESTS();
 
 /**
- * Class for mock serial port.
+ * Runs serial commands with external hardware isolated by the shared GUI tester.
+ * @param {string} name Scenario name.
+ * @param {Function} fun Scenario body submitted to the Command Window.
+ * @param {Object} [options] Host requirements and expected diagnostics.
+ * @returns {void}
  */
-class MockSerialPort extends EventEmitter {
-
-  /**
-   * Lists.
-   * @returns {Promise<*>}
-   */
-  static async list() {
-    return MockSerialPort._list_result;
-  }
-
-  /**
-   * Initializes mock serial port.
-   * @param {Object} options Options.
-   */
-  constructor(options) {
-    super();
-    this.options = options;
-    this.isOpen = true;
-    this.set_calls = [];
-    this.closed = false;
-    MockSerialPort.instances.push(this);
-  }
-
-  /**
-   * Updates the current value.
-   * @param {Object} options Options.
-   * @returns {void}
-   */
-  set(options) {
-    this.set_calls.push(options);
-  }
-
-  /**
-   * Closes.
-   * @returns {void}
-   */
-  close() {
-    this.closed = true;
-    this.isOpen = false;
-    this.emit('close');
-  }
+function addSerialHardwareScenario(name, fun, options = {}) {
+  tests.add(name, (assert, fixtures) => PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+    name, fun, timeout_ms: 20000, workspace_fixture: fixtures['serial-hardware']
+  }, assert), { tags: ['gui', 'serial'], gui_overrides: ['serial-hardware'], timeout_ms: 25000, ...options });
 }
 
-MockSerialPort.instances = [];
-MockSerialPort._list_result = [];
+tests.add('listSerialPorts returns the devices reported by the active host driver', async function(assert) {
+  const expected = await jsl.inter.env.SerialPort.list();
+  const ports = await listSerialPorts();
+  const fields = devices => devices.map(({ path, vendorId, productId }) => ({ path, vendorId, productId }));
+  assert.ok(Array.isArray(ports));
+  assert.deepEqual(fields(ports), fields(expected));
+}, { tags: ['command-window', 'serial'] });
 
+addSerialHardwareScenario('USB device checks match vendor/product pairs', async function(assert) {
+  const devices = await listSerialPorts();
+  assert.equal(devices.length, 2);
+  assert.ok(devices.every(device => typeof device.path === 'string' && device.path.length > 0));
+  assert.ok(devices[0].path !== devices[1].path);
+  assert.equal(await checkDeviceUSB('0483', '5740'), true);
+  assert.equal(await checkDeviceUSB('0483', '0000'), false);
+  assert.equal(await checkDeviceSTM(), true);
+  assert.equal(await checkDeviceCH340(), true);
+});
 
-tests.add('listSerialPorts proxies SerialPort.list()', async function(assert) {
-  MockSerialPort._list_result = [{ path: 'COM1' }, { path: 'COM2' }];
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER.createSerialHarness();
-  var ports = await harness.serial.listSerialPorts();
-  assert.deepEqual(ports, [{ path: 'COM1' }, { path: 'COM2' }]);
-}, { tags: ['unit', 'serial'] });
+addSerialHardwareScenario('Web Serial keeps device identity after an identical USB device disappears', async function(assert, hardware) {
+  hardware.setBrowserDevices([0, 1], true);
+  const [removed, retained] = await listSerialPorts();
+  assert.equal(removed.vendorId, retained.vendorId);
+  assert.equal(removed.productId, retained.productId);
+  assert.notEqual(removed.path, retained.path);
 
-tests.add('USB device checks match vendor/product pairs', async function(assert) {
-  MockSerialPort._list_result = [
-    { path: 'COM3', vendorId: '0483', productId: '5740' },
-    { path: 'COM4', vendorId: '1A86', productId: '7523' }
-  ];
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER.createSerialHarness();
+  hardware.setBrowserDevices([1], true);
+  assert.deepEqual((await listSerialPorts()).map(port => port.path), [retained.path]);
 
-  assert.equal(await harness.serial.checkDeviceUSB('0483', '5740'), true);
-  assert.equal(await harness.serial.checkDeviceUSB('0483', '0000'), false);
-  assert.equal(await harness.serial.checkDeviceSTM(), true);
-  assert.equal(await harness.serial.checkDeviceCH340(), true);
-}, { tags: ['unit', 'serial'] });
-
-tests.add('connectSerialPorts opens port with merged options and cleanup closes it', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER.createSerialHarness();
-  var port = harness.serial.connectSerialPorts('COM8', 115200, { parity: 'odd', flowControl: true });
-
-  assert.equal(port.options.path, 'COM8');
-  assert.equal(port.options.baudRate, 115200);
-  assert.equal(port.options.dataBits, 8);
-  assert.equal(port.options.parity, 'odd');
-  assert.equal(port.options.stopBits, 1);
-  assert.equal(port.options.flowControl, true);
-
-  // Simulate open event to verify DTR/RTS setup.
-  port.emit('open');
-  assert.deepEqual(port.set_calls[0], { dtr: true, rts: false });
-
-  assert.equal(harness.cleanup_callbacks.length, 1);
-  harness.cleanup_callbacks[0]();
-  assert.equal(port.closed, true);
-  assert.equal(harness.cleanup_callbacks.length, 0);
-  port.isOpen = true;
-  port.emit('open');
-  assert.equal(harness.cleanup_callbacks.length, 1);
-  port.close();
-  assert.equal(harness.cleanup_callbacks.length, 0);
-}, { tags: ['unit', 'serial'] });
-
-tests.add('A serial port that opens after workspace cleanup is closed', function(assert) {
-  const { serial, cleanup_callbacks } = PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER.createSerialHarness();
-  const port = serial.connectSerialPorts('COM8');
-  port.isOpen = false;
-  cleanup_callbacks[0]();
-  assert.equal(port.closed, false);
-  port.isOpen = true;
-  port.emit('open');
-  assert.equal(port.closed, true);
-  assert.equal(cleanup_callbacks.length, 0);
-  assert.deepEqual(port.set_calls, []);
-}, { tags: ['unit', 'serial'] });
-
-tests.add('serial cleanup closes a port still opening through the SerialPort driver', async function(assert) {
-  const { once, errorMonitor } = require('node:events');
-  const { randomUUID } = require('node:crypto');
-  const { SerialPortMock } = require('serialport');
-  const { serial, cleanup_callbacks } = PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER.createSerialHarness();
-  Object.assign(serial.jsl.inter.env, { SerialPort: SerialPortMock, serial_port_error_monitor: errorMonitor });
-  const path = 'JSLAB-pending-serial-' + randomUUID();
-  const binding = SerialPortMock.binding;
-  binding.createPort(path);
-  let allow_open;
-  const gate = new Promise(resolve => { allow_open = resolve; });
-  const port = serial.connectSerialPorts(path, 9600, { binding: {
-    ...binding, async open(options) {
-      await gate;
-      return binding.open(options);
-    }
-  } });
-  const closed = once(port, 'close', { signal: AbortSignal.timeout(2000) });
-  let control_writes = 0;
-  port.prependListener('open', () => {
-    port.port.set = async () => { control_writes++; };
-  });
+  const errors = [];
+  const stale = connectSerialPorts(removed.path);
+  const retired = connectSerialPorts(removed.path);
+  stale.on('error', error => errors.push(error.message));
+  retired.on('error', error => errors.push(error.message));
   try {
-    assert.equal(port.opening, true);
-    cleanup_callbacks[0]();
-    allow_open();
-    await closed;
+    await jsl._Promise.all([stale.opening, retired.close()]);
+    assert.deepEqual(errors, ['Serial port "' + removed.path + '" is not available.']);
+    assert.deepEqual(hardware.opened, []);
+
+    const live = connectSerialPorts(retained.path);
+    live.on('error', error => errors.push(error.message));
+    await live.opening;
+    assert.equal(live.isOpen, true);
+    assert.equal(await live.write('retained'), true);
+    assert.deepEqual(hardware.writers, ['1A86']);
+  } finally {
+    await jsl._Promise.all([stale.close(), retired.close(), jsl.doCleanup()]);
+  }
+}, { gui_requires: ['browser-runtime'] });
+
+addSerialHardwareScenario('connectSerialPorts opens port with merged options and cleanup closes it', async function(assert, hardware) {
+  const [device] = await listSerialPorts();
+  for(let attempt = 1; attempt <= 2; attempt++) {
+    const port = connectSerialPorts(device.path, 115200, { ...hardware.connect_options, parity: 'odd', flowControl: true });
+    const callbacks = [];
+    let error;
+    port.on('error', failure => { error = failure; });
+    port.on('open', function() { callbacks.push(['open', this === port]); });
+    port.on('data', function(bytes) { callbacks.push(['data', this === port, ...bytes]); });
+    port.on('close', function() { callbacks.push(['close', this === port]); });
+    try {
+      await assert.waitFor(() => port.isOpen || error, 'physical serial port to open');
+      if(error) throw error;
+      const { baudRate, dataBits, parity, stopBits, flowControl } = hardware.opened.at(-1);
+      assert.deepEqual({ baudRate, dataBits, parity, stopBits, flowControl }, {
+        baudRate: 115200, dataBits: 8, parity: 'odd', stopBits: 1, flowControl: hardware.native ? true : 'hardware'
+      });
+      if(hardware.native) {
+        await assert.waitFor(() => hardware.signals.length === attempt, 'automatic serial control flags');
+        assert.equal(hardware.signals.at(-1).dtr, true);
+        assert.equal(hardware.signals.at(-1).rts, false);
+      }
+      assert.ok(jsl.cleanup_registry.some(entry => entry.obj === port));
+      port.write(Uint8Array.of(1, 128, 255));
+      await assert.waitFor(() => hardware.writes.length === attempt || error, 'serial write to reach hardware');
+      if(error) throw error;
+      assert.deepEqual(hardware.writes.at(-1), [1, 128, 255]);
+      await assert.waitFor(() => hardware.receive(device, Uint8Array.of(42)), 'the real port can receive data');
+      await assert.waitFor(() => callbacks.some(([event]) => event === 'data'), 'the serial port calls the receive listener');
+
+      hardware.pauseClose();
+      const requestClose = jsl.inter.serial_device._close_requests.get(port);
+      let finished = false;
+      const closing = requestClose();
+      const cleanup = jsl.doCleanup().then(() => { finished = true; });
+      try {
+        await assert.waitFor(() => hardware.closing.length >= attempt, 'the host asks the serial driver to close');
+        await new jsl._Promise(resolve => jsl._setTimeout(resolve, 0));
+        assert.equal(finished, false);
+        assert.equal(hardware.closing.length, attempt);
+        assert.equal(hardware.closed.length, attempt - 1);
+      } finally {
+        hardware.resumeClose();
+        await jsl._Promise.all([closing, cleanup]);
+      }
+      assert.equal(finished, true);
+      assert.equal(hardware.closing.length, attempt);
+    } finally {
+      await jsl.doCleanup();
+    }
     assert.equal(port.isOpen, false);
-    assert.equal(cleanup_callbacks.length, 0);
-    assert.equal(control_writes, 0);
-  } finally {
-    allow_open();
-    await closed.catch(() => {});
-    if(port.isOpen) await new Promise(resolve => port.close(resolve));
+    assert.equal(hardware.closed.length, attempt);
+    assert.equal(jsl.cleanup_registry.some(entry => entry.obj === port), false);
+    await assert.waitFor(() => callbacks.some(([event]) => event === 'close'), 'the serial port calls the close listener');
+    assert.deepEqual(callbacks, [['open', true], ['data', true, 42], ['close', true]]);
   }
-}, { tags: ['unit', 'serial'] });
+});
 
-tests.add('unsupported automatic serial control flags leave the open port usable', async function(assert) {
-  const { once, errorMonitor } = require('node:events');
-  const { randomUUID } = require('node:crypto');
-  const { SerialPortMock } = require('serialport');
-  const { serial, cleanup_callbacks } = PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER.createSerialHarness();
-  Object.assign(serial.jsl.inter.env, { SerialPort: SerialPortMock, serial_port_error_monitor: errorMonitor });
-  const path = 'JSLAB-control-flags-' + randomUUID();
-  SerialPortMock.binding.createPort(path);
-  const port = serial.connectSerialPorts(path, 9600, { autoOpen: false });
-  const errors = [];
-  const calls = [];
-  const unsupported = Error('Serial driver does not support this control flag');
-  port.on('error', error => errors.push(error));
-  port.prependListener('open', () => {
-    port.port.set = async flags => { calls.push(flags.dtr); throw unsupported; };
-  });
-  const signal = AbortSignal.timeout(3000);
+addSerialHardwareScenario('serial writes reach the device in order while an earlier write is pending', async function(assert, hardware) {
+  const [device] = await listSerialPorts();
+  const port = connectSerialPorts(device.path, 9600, hardware.connect_options);
+  let error;
+  port.on('error', failure => { error = failure; });
   try {
-    const opened = once(port, 'open', { signal });
-    port.open();
-    await opened;
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(calls, [true]);
+    await assert.waitFor(() => port.isOpen || error, 'the serial port opens');
+    if(error) throw error;
+    hardware.holdNextWrite();
+    const chunks = Array.from({ length: 100 }, (_, index) => [index, 255 - index]);
+    const writes = chunks.map(bytes => port.write(Uint8Array.from(bytes)));
+    const done = jsl._Promise.all(writes).catch(failure => { error = failure; });
+    await assert.waitFor(() => hardware.writes.length || error, 'the first write reaches the device');
+    if(error) throw error;
+    hardware.releaseWrite();
+    await assert.waitFor(() => hardware.writes.reduce((size, bytes) => size + bytes.length, 0) >= chunks.length * 2 || error,
+      'all writes reach the device');
+    const results = await done;
+    if(error) throw error;
+    assert.deepEqual(hardware.writes.flat(), chunks.flat());
+    if(!hardware.native) {
+      assert.deepEqual(hardware.writes, chunks);
+      assert.ok(results.every(Boolean));
+      assert.equal(port.port.writable.locked, false);
+    }
+  } finally {
+    hardware.releaseWrite();
+    await jsl.doCleanup();
+  }
+}, { tags: ['gui', 'serial', 'serial-write-migration'] });
+
+addSerialHardwareScenario('Web Serial cleanup aborts a pending write after graceful close starts', async function(assert, hardware) {
+  const [device] = await listSerialPorts();
+  for(const abort of [false, true]) {
+    const port = connectSerialPorts(device.path, 9600, hardware.connect_options);
+    const writes = hardware.writes.length;
+    const closes = hardware.closed.length;
+    let error;
+    port.on('error', failure => { error = failure; });
+    try {
+      await assert.waitFor(() => port.isOpen || error, 'the browser serial port opens');
+      if(error) throw error;
+      const stream = port.port.writable;
+      hardware.holdNextWrite();
+      const sending = port.write('stalled');
+      await assert.waitFor(() => hardware.writes.length > writes || error, 'the write reaches the browser stream');
+      if(error) throw error;
+      assert.equal(stream.locked, true);
+      const queued = port.write('queued');
+      const graceful = port.close();
+      assert.equal(await queued, false);
+      assert.equal(await port.write('retired'), false);
+      const cleanup = abort ? jsl.doCleanup() : undefined;
+      if(!abort) hardware.releaseWrite();
+      assert.deepEqual(await jsl._Promise.all([sending, graceful, port.close()]), [!abort, true, true]);
+      await cleanup;
+      assert.equal(stream.locked, false);
+      assert.equal(hardware.writes.length, writes + 1);
+      assert.equal(hardware.closed.length, closes + 1);
+      assert.equal(hardware.closed.at(-1), device.vendorId);
+      assert.deepEqual(hardware.write_aborts, abort ? [device.vendorId] : []);
+      assert.deepEqual(hardware.closed_with_writer, []);
+    } finally {
+      hardware.releaseWrite();
+      await jsl.doCleanup();
+    }
+  }
+}, { tags: ['gui', 'serial', 'serial-write-migration'], gui_requires: ['browser-runtime'] });
+
+addSerialHardwareScenario('Unplugging a Web Serial device cancels its reader and queued writes', async function(assert, hardware) {
+  const [device] = await listSerialPorts();
+  const port = connectSerialPorts(device.path);
+  const errors = [];
+  let finishReceive, closed = false;
+  port.on('error', error => errors.push(error.message));
+  port.on('close', () => { closed = true; });
+  port.on('data', () => new jsl._Promise(resolve => { finishReceive = resolve; }));
+  try {
+    await port.opening;
+    assert.equal(port.isOpen, true);
+    const { readable, writable } = port.port;
+    hardware.holdNextWrite();
+    const active = port.write('active');
+    assert.equal(hardware.receive(device, [42]), true);
+    await assert.waitFor(() => finishReceive && hardware.writes.length, 'the read callback and hardware write are pending');
+    assert.ok(readable.locked && writable.locked);
+
+    const queued = port.write('queued');
+    hardware.disconnectBrowserDevice(0);
+    await assert.waitFor(() => closed, 'disconnect closes the port before the receive callback completes');
+    assert.deepEqual(await jsl._Promise.all([active, queued]), [false, false]);
+    assert.equal(port.isOpen, false);
+    assert.equal(readable.locked, false);
+    assert.equal(writable.locked, false);
+    assert.equal(hardware.receive(device, [43]), false);
+    assert.deepEqual(hardware.write_aborts, [device.vendorId]);
+    assert.deepEqual(hardware.closed, [device.vendorId]);
     assert.deepEqual(errors, []);
-    assert.equal(port.isOpen, true);
-    const error = await new Promise(resolve => port.set({ dtr: false }, resolve));
-    assert.equal(error, unsupported);
-    assert.deepEqual(calls, [true, false]);
   } finally {
-    if(port.isOpen) {
-      const closed = once(port, 'close', { signal });
-      port.close();
-      await closed;
-    }
+    finishReceive?.();
+    hardware.releaseWrite();
+    await port.close({ abortWrite: true });
+    await jsl.doCleanup();
   }
-  assert.equal(cleanup_callbacks.length, 0);
-}, { tags: ['unit', 'serial'] });
+}, { gui_requires: ['browser-runtime'] });
 
-tests.add('Serial startup observes a failed opening thenable once and releases cleanup ownership', async function(assert) {
-  const { serial, cleanup_callbacks } = PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER.createSerialHarness();
-  let reads = 0, fail;
-  const opening = {
-    get then() {
-      if(++reads > 1) throw Error('then read twice');
-      return (_resolve, reject) => { fail = reject; };
-    }
-  };
-  serial.jsl.inter.env.SerialPort = new Proxy(MockSerialPort, {
-    construct(target, args) {
-      const port = Reflect.construct(target, args);
-      port.isOpen = false;
-      port.opening = opening;
-      return port;
-    }
-  });
-  serial.connectSerialPorts('COM9');
-  assert.equal(cleanup_callbacks.length, 1);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(reads, 1);
-  fail(Error('Opening failed'));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(cleanup_callbacks.length, 0);
-}, { tags: ['unit', 'serial'] });
-
-tests.add('Failed native serial opens release cleanup ownership and allow retry on the same port', async function(assert) {
-  const { errorMonitor, once } = require('node:events');
-  const { randomUUID } = require('node:crypto');
-  const { SerialPortMock } = require('serialport');
-  const { serial, cleanup_callbacks } = PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER.createSerialHarness();
-  Object.assign(serial.jsl.inter.env, { SerialPort: SerialPortMock, serial_port_error_monitor: errorMonitor });
-  const path = 'JSLAB-audit-' + randomUUID();
-  const signal = AbortSignal.timeout(3000);
-  let port;
+addSerialHardwareScenario('Web Serial recovers from a read error on the replacement hardware stream', async function(assert, hardware) {
+  const [device] = await listSerialPorts();
+  const port = connectSerialPorts(device.path);
+  const received = [], errors = [];
+  port.on('data', bytes => received.push(...bytes));
+  port.on('error', error => errors.push(error.name));
   try {
-    for(let i = 0; i < 10; i++) {
-      port = serial.connectSerialPorts(path);
-      assert.equal(cleanup_callbacks.length, 1);
-      assert.equal(port.listenerCount('error'), 0);
-      if(i === 9) cleanup_callbacks[0]();
-      const [error] = await once(port, 'error', { signal });
-      assert.ok(error instanceof Error);
-      assert.equal(port.isOpen, false);
-      assert.equal(cleanup_callbacks.length, 0);
-    }
-    SerialPortMock.binding.createPort(path);
-    const opened = once(port, 'open', { signal });
-    port.open();
-    await opened;
+    await port.opening;
     assert.equal(port.isOpen, true);
-    assert.equal(cleanup_callbacks.length, 1);
-  } finally {
-    if(port?.isOpen) {
-      const closed = once(port, 'close', { signal });
-      port.close();
-      await closed;
-    }
-  }
-  assert.equal(cleanup_callbacks.length, 0);
-}, { tags: ['unit', 'serial'] });
+    const initial = port.port.readable;
+    assert.equal(hardware.receive(device, [1]), true);
+    await assert.waitFor(() => received.length, 'the original serial stream delivers its first byte');
+    assert.equal(initial.locked, true);
 
-tests.add('clearing the workspace during serial terminal startup closes its unfinished window', async function(assert) {
-  const { serial } = PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER.createSerialHarness();
-  const { jsl } = serial;
-  const workspace = new AbortController();
-  const closed = new AbortController();
-  jsl.awaitResource = promise => promise;
-  jsl.inter.execution = { signal: () => workspace.signal };
-  jsl.inter.lang = { string: String };
-  const windows = jsl.inter.windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-  windows.openWindow = () => 1;
-  let finish_load;
-  windows.open_windows[1] = {
-    ready: new Promise(resolve => { finish_load = resolve; }),
-    _closedSignal: () => closed.signal,
-    _rejectClosed: () => closed.abort(),
-    addUI() { assert.fail('Initialized retired serial terminal'); },
-    onClosed() {},
-    close() { windows._closedWindow(1); }
-  };
-  const opening = serial.openSerialTerminal('COM1').then(() => 'opened', error => error.name);
-  workspace.abort();
-  const afterTurn = require('node:timers/promises').setImmediate;
-  try {
-    assert.equal(await Promise.race([opening, afterTurn('pending')]), 'JslabInterrupted');
-    assert.equal(closed.signal.aborted, true);
-    assert.equal(windows.getWindow(1), false);
+    const end = hardware.replaceBrowserReader(0, new DOMException('Serial frame was invalid', 'FramingError'));
+    const replacement = port.port.readable;
+    assert.equal(hardware.receive(device, [2]), true);
+    end();
+    await assert.waitFor(() => received.length === 2 && !replacement.locked, 'the replacement stream is consumed and released');
+    assert.deepEqual(received, [1, 2]);
+    assert.deepEqual(errors, ['FramingError']);
+    assert.equal(initial.locked, false);
   } finally {
-    finish_load();
-    await opening;
+    await port.close();
+    await jsl.doCleanup();
   }
-  assert.equal(MockSerialPort.instances.length, 0);
-}, { tags: ['unit', 'serial'] });
+}, { gui_requires: ['browser-runtime'] });
 
-tests.add('Serial terminals keep separate ports and codecs and close only their own port', async function(assert) {
-  const { serial } = PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER.createSerialHarness();
-  const { inter } = serial.jsl;
+addSerialHardwareScenario('Web Serial waits for each data callback and retires pending callbacks on close', async function(assert, hardware) {
+  const [device] = await listSerialPorts();
+  const port = connectSerialPorts(device.path);
   const errors = [];
-  let samples = 0;
-  serial.jsl.ready = true;
-  serial.jsl._scheduleActivityWorkspaceRefresh = () => { samples++; };
-  inter.env.error = (message, throw_flag) => errors.push([message, throw_flag]);
-  inter.lang = { currentString: () => 'Serial' };
-  const windows = inter.windows = {
-    open_windows: {},
-    async _prepareWindow(wid) { return this.open_windows[wid]; },
-    _requireCurrentWindow(wid, win) { assert.equal(this.open_windows[wid], win); },
-    async _waitForWindowCondition(_wid, condition) { assert.ok(condition()); },
-    openWindow() {
-      const id = Object.keys(this.open_windows).length + 1;
-      const closed = new AbortController();
-      const messages = [];
-      const controls = new Map();
-      const terminal = {
-        messages, setOptions() {}, addMessage(_time, value) { messages.push(value); },
-        autoResizeInput() {}, message_input: { value: 'payload', addEventListener() {} }
-      };
-      this.open_windows[id] = {
-        ready: Promise.resolve(),
-        _closedSignal: () => closed.signal,
-        close() { closed.abort(); this.onClosed?.(); },
-        addUI() {}, addScript() {}, _updateLanguage() {},
-        context: {
-          terminal, controls, setTitle() {}, setSize() {},
-          document: { getElementById(name) {
-            return { addEventListener(_event, handler) { controls.set(name, handler); } };
-          } }
+  let then_reads = 0, reject_first, reject_second;
+  const nextTurn = () => new jsl._Promise(resolve => jsl._setTimeout(resolve, 0));
+  port.on('error', error => errors.push(error.message));
+  port.on('data', bytes => {
+    if(bytes[0] === 1) {
+      return {
+        get then() {
+          then_reads++;
+          return (_resolve, reject) => { reject_first = reject; };
         }
       };
-      return id;
     }
-  };
-  const first = await serial.openSerialTerminal('COM1', 9600, {
-    encodeData: value => {
-      if(value === 'invalid') throw Error('Invalid serial input');
-      return value;
-    },
-    decodeData: value => {
-      if(value === 'malformed') throw Error('Invalid serial packet');
-      return 'one-' + value;
-    }
+    return new jsl._Promise((_resolve, reject) => { reject_second = reject; });
   });
-  const second = await serial.openSerialTerminal('COM2', 9600, { decodeData: value => {
-    if(value === 'partial') return [];
-    if(value === 'complete') return ['two-frame-1', 'two-frame-2'];
-    return 'two-' + value;
-  } });
-  const [one, two] = MockSerialPort.instances;
-  one.emit('data', 'malformed');
-  one.emit('data', 'input');
-  two.emit('data', 'input');
-  assert.equal(samples, 3);
-  assert.deepEqual(errors, [['Error: Invalid serial packet', false]]);
-  assert.deepEqual(first.terminal.messages, ['one-input']);
-  assert.deepEqual(second.terminal.messages, ['two-input']);
-  const addMessage = first.terminal.addMessage;
-  first.terminal.addMessage = () => { throw Error('Serial terminal renderer failed'); };
   try {
-    one.emit('data', 'render failure');
-    assert.deepEqual(errors.pop(), ['Error: Serial terminal renderer failed', false]);
-  } finally {
-    first.terminal.addMessage = addMessage;
-  }
-  const written = [];
-  one.write = data => { written.push(data); return true; };
-  two.write = () => { throw new Error('wrong port'); };
-  const send = first.controls.get('send-button');
-  const resolve = Promise.resolve;
-  let resolutions = 0;
-  Promise.resolve = function(value) {
-    resolutions++;
-    return resolve.call(this, value);
-  };
-  try {
-    send();
-  } finally {
-    Promise.resolve = resolve;
-  }
-  assert.deepEqual(written, ['payload']);
-  assert.equal(resolutions, 0);
-  first.terminal.message_input.value = 'invalid';
-  send();
-  assert.deepEqual(written, ['payload']);
-  assert.equal(first.terminal.message_input.value, 'invalid');
-  assert.deepEqual(errors.splice(0), [['Error: Invalid serial packet', false], ['Error: Invalid serial input', false]]);
-  assert.equal(samples, 6);
+    await port.opening;
+    assert.equal(port.isOpen, true);
+    const { readable } = port.port;
+    const promise_id = jsl.last_promise_id;
+    assert.equal(hardware.receive(device, [1]), true);
+    assert.equal(hardware.receive(device, [2]), true);
+    const sending = port.write('while receiving');
+    await assert.waitFor(() => reject_first, 'the first data callback exposes its thenable');
+    assert.equal(await sending, true);
+    assert.deepEqual(hardware.writes, [Array.from(new TextEncoder().encode('while receiving'))]);
+    assert.equal(jsl.last_promise_id, promise_id);
+    await nextTurn();
+    assert.equal(then_reads, 1);
+    assert.equal(reject_second, undefined);
 
-  first.terminal.message_input.value = 'async payload';
-  one.write = () => Promise.reject(Error('Serial write rejected'));
-  send();
-  const nextTurn = require('node:timers/promises').setImmediate;
-  await nextTurn();
-  assert.deepEqual(errors.splice(0), [['Error: Serial write rejected', false]]);
-  const caller_data = [];
-  const caller = value => caller_data.push(value);
-  one.on('data', caller);
-  let rejectWrite;
-  one.write = () => new Promise((_resolve, reject) => { rejectWrite = reject; });
-  send();
-  let close_notifications = 0;
-  windows.open_windows[1].onClosed = () => { close_notifications++; };
-  windows.open_windows[1].close();
-  rejectWrite(Error('Late serial write error'));
-  await nextTurn();
-  assert.deepEqual(errors, []);
-  assert.equal(close_notifications, 1);
-  assert.equal(one.closed, true);
-  assert.equal(one.listenerCount('data'), 1);
-  assert.equal(one.listeners('data')[0], caller);
-  one.emit('data', 'after close');
-  one.emit('error', Error('late serial error'));
-  assert.deepEqual(caller_data, ['after close']);
-  assert.deepEqual(first.terminal.messages, ['one-input']);
-  assert.equal(two.closed, false);
-  for(let index = 0; index < 64; index++) two.emit('data', 'partial');
-  assert.deepEqual(second.terminal.messages, ['two-input']);
-  two.emit('data', 'complete');
-  assert.deepEqual(second.terminal.messages, ['two-input', 'two-frame-1', 'two-frame-2']);
-  two.isOpen = false;
-  windows.open_windows[2].close();
-  two.isOpen = true;
-  two.emit('open');
-  assert.equal(two.closed, true);
+    reject_first(Error('live data handler'));
+    await assert.waitFor(() => reject_second, 'the next data callback starts after the rejection');
+    assert.equal(await port.close(), true);
+    assert.equal(readable.locked, false);
+    reject_second(Error('retired data handler'));
+    await nextTurn();
+    assert.deepEqual(errors, ['live data handler']);
+  } finally {
+    reject_first?.(Error('live data handler'));
+    reject_second?.(Error('retired data handler'));
+    await port.close();
+    await jsl.doCleanup();
+  }
+}, { gui_requires: ['browser-runtime'] });
 
-  const third = await serial.openSerialTerminal('COM3', 9600, {
-    decodeData: () => {
-      windows.open_windows[3].close();
-      return 'decoded after close';
+addSerialHardwareScenario('Web Serial reports live open and close callback errors', async function(assert, hardware) {
+  const [device] = await listSerialPorts();
+  hardware.pauseOpen();
+  const port = connectSerialPorts(device.path);
+  const errors = [];
+  let opened = 0, then_reads = 0, reject_retired;
+  const retired = new jsl._Promise((_resolve, reject) => { reject_retired = reject; });
+  port.on('error', error => errors.push(error.message));
+  port.on('open', () => ({
+    get then() {
+      then_reads++;
+      return (_resolve, reject) => reject(Error('Live serial open callback failed'));
     }
-  });
-  MockSerialPort.instances[2].emit('data', 'input');
-  assert.deepEqual(third.terminal.messages, []);
-
-  const fourth = await serial.openSerialTerminal('COM4', 9600, {
-    encodeData: value => {
-      windows.open_windows[4].close();
-      return value;
-    }
-  });
-  MockSerialPort.instances[3].write = data => written.push(data);
-  fourth.controls.get('send-button')();
-  assert.deepEqual(written, ['payload']);
-  assert.equal(fourth.terminal.message_input.value, 'payload');
-
-  let workspace = new AbortController();
-  inter.execution = { signal: () => workspace.signal };
-  let encoded = 0;
-  const fifth = await serial.openSerialTerminal('COM5', 9600, {
-    encodeData: value => { encoded++; return value; }
-  });
-  const port = MockSerialPort.instances[4];
-  const custom_codec_samples = samples;
-  const utf8 = Buffer.from('A\u00e9\u{1f642}');
-  port.emit('data', utf8.subarray(0, 2));
-  port.emit('data', utf8.subarray(2, 3));
-  port.emit('data', utf8.subarray(3, 6));
-  assert.deepEqual(fifth.terminal.messages, ['A', '\u00e9']);
-  port.emit('data', utf8.subarray(6));
-  assert.deepEqual(fifth.terminal.messages, ['A', '\u00e9', '\u{1f642}']);
-  assert.equal(samples, custom_codec_samples);
-  let select_path, language_updates = 0;
-  const writes = [];
-  serial.jsl.awaitResource = promise => promise;
-  inter.time = { getDateTimeStr: () => 'now' };
-  inter.file_system = new PRDC_JSLAB_LIB_FILE_SYSTEM(serial.jsl);
-  inter.env.showSaveDialog = () => new Promise(resolve => { select_path = resolve; });
-  let fallback_dialogs = 0;
-  inter.env.showSaveDialogSync = () => { fallback_dialogs++; return 'fallback.log'; };
-  inter.env.writeFileSync = (...args) => writes.push(args);
-  fifth.terminal.getLog = () => 'serial log';
-  const win = windows.open_windows[5];
-  win._updateLanguage = () => { language_updates++; };
-  const timers = new Map();
-  let timer_id = 0;
-  serial.jsl._setTimeout = callback => { timers.set(++timer_id, callback); return timer_id; };
-  serial.jsl._clearTimeout = id => timers.delete(id);
-  const active_save = fifth.controls.get('save-log')();
-  select_path('active.log');
-  await active_save;
-  assert.deepEqual(writes.splice(0), [['active.log', 'serial log']]);
-  const afterTurn = require('node:timers/promises').setImmediate;
-  let fail_browser_save, save_signal;
-  inter.env.saveLocalFile = (_target, _data, _options, signal) =>
-    new Promise((_resolve, reject) => { save_signal = signal; fail_browser_save = reject; });
-  const browser_save = fifth.controls.get('save-log')();
-  select_path({ filePath: 'browser.log' });
-  await afterTurn();
-  assert.equal(typeof fail_browser_save, 'function');
-  workspace.abort();
+  }));
+  port.on('open', () => retired);
+  port.on('open', () => { opened++; });
+  port.on('close', async () => { throw Error('Close callback failed'); });
   try {
-    assert.equal(await Promise.race([browser_save.then(() => true), afterTurn(false)]), true);
+    hardware.resumeOpen();
+    await port.opening;
+    await assert.waitFor(() => errors.length, 'the first serial open callback error is reported');
+    assert.equal(then_reads, 1);
+    assert.equal(opened, 1);
+    assert.deepEqual(errors, ['Live serial open callback failed']);
+
+    assert.equal(await port.close(), true);
+    reject_retired(Error('Closed serial open callback failed'));
+    await assert.waitFor(() => errors.length >= 2, 'the serial close callback error is reported');
+    await new jsl._Promise(resolve => jsl._setTimeout(resolve, 0));
+    assert.deepEqual(errors, ['Live serial open callback failed', 'Close callback failed']);
   } finally {
-    fail_browser_save(Error('Late browser save error'));
-    await browser_save;
+    hardware.resumeOpen();
+    await port.close();
+    await jsl.doCleanup();
   }
-  assert.equal(save_signal?.aborted, true);
-  assert.deepEqual(errors, []);
-  workspace = new AbortController();
-  const messages_before_clear = fifth.terminal.messages.slice();
-  fifth.controls.get('send-button')();
-  port.emit('data', Buffer.from('late serial data'));
-  port.emit('error', Error('late serial error'));
-  assert.equal(encoded, 0);
-  assert.equal(fifth.terminal.message_input.value, 'payload');
-  assert.deepEqual(fifth.terminal.messages, messages_before_clear);
-  assert.deepEqual(errors, []);
-  const saved_log = fifth.controls.get('save-log')();
-  select_path('after-clear.log');
-  await saved_log;
-  assert.deepEqual(writes.splice(0), [['after-clear.log', 'serial log']]);
-  const saving = fifth.controls.get('save-log')();
-  fifth.controls.get('timestamp')();
-  fifth.controls.get('autoscroll')();
-  assert.equal(timers.size, 1);
-  const delayed = [...timers.values()][0];
-  win.close();
-  assert.equal(timers.size, 0);
-  delayed();
+}, { gui_requires: ['browser-runtime'] });
+
+addSerialHardwareScenario('Web Serial snapshots queued binary views before a device finishes opening', async function(assert, hardware) {
+  const [device] = await listSerialPorts();
+  hardware.pauseOpen();
+  const port = connectSerialPorts(device.path, 9600, hardware.connect_options);
+  let error;
+  port.on('error', failure => { error = failure; });
   try {
-    assert.equal(await Promise.race([saving.then(() => true), afterTurn(false)]), true);
+    const reused = Uint8Array.of(9, 1, 2, 8);
+    const array = [3, 4];
+    const writes = [port.write(reused.subarray(1, 3)), port.write(new DataView(reused.buffer, 1, 2)), port.write(array)];
+    reused.set([5, 6], 1);
+    array[0] = 7;
+    writes.push(port.write(reused.buffer));
+    reused.fill(0);
+    const done = jsl._Promise.all(writes).catch(failure => { error = failure; });
+    await assert.waitFor(() => hardware.opened.length || error, 'the browser driver starts opening the port');
+    if(error) throw error;
+    assert.equal(hardware.writes.length, 0);
+    hardware.resumeOpen();
+    const results = await done;
+    if(error) throw error;
+    assert.deepEqual(results, [true, true, true, true]);
+    assert.deepEqual(hardware.writes, [[1, 2], [1, 2], [3, 4], [9, 5, 6, 8]]);
+
+    const closing = [0];
+    Object.defineProperty(closing, 0, { get() { void port.close(); return 0; } });
+    assert.equal(await port.write(closing), false);
+    assert.equal(hardware.writes.length, 4);
   } finally {
-    select_path(false);
-    await saving;
+    hardware.resumeOpen();
+    await jsl.doCleanup();
   }
-  await afterTurn();
-  assert.equal(fallback_dialogs, 0);
-  assert.deepEqual(writes, []);
-  assert.equal(language_updates, 0);
-}, { tags: ['unit', 'serial'] });
+}, { tags: ['gui', 'serial', 'serial-write-migration'], gui_requires: ['web-serial-binary-views'] });
 
-tests.add('Serial choosers settle as cancelled when closed during layout', async function(assert) {
-  const { serial } = PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER.createSerialHarness();
-  const { inter } = serial.jsl;
-  MockSerialPort._list_result = [{ path: 'COM1', friendlyName: 'Test' }];
-  inter.lang = { currentString: () => 'Serial' };
-  inter.windows = {
-    open_windows: {},
-    async openWindowBlank() {
-      const body = {};
-      Object.defineProperty(body, 'offsetHeight', { get: () => { throw Error('Window is closed'); } });
-      this.open_windows[1] = { addUI() {}, _updateLanguage() {} };
-      return { wid: 1, setTitle() {}, setSize() {}, document: { body } };
-    },
-    _isWindowCurrent(wid, win) { return this.open_windows[wid] === win; }
-  };
-  inter.non_blocking = { async waitMSeconds() { delete inter.windows.open_windows[1]; } };
-
-  assert.equal(await serial.chooseSerialPort(), false);
-  assert.deepEqual(await serial.chooseSerialOptions(), [false, false]);
-}, { tags: ['unit', 'serial'] });
-
-tests.add('workspace clear retires serial choosers during discovery or authorization', async function(assert) {
-  const afterTurn = require('node:timers/promises').setImmediate;
-  for(const method of ['chooseSerialPort', 'chooseSerialOptions']) {
-    for(const pending_operation of ['list', 'authorize']) {
-      const { serial } = PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER.createSerialHarness();
-      const workspace = new AbortController();
-      const { inter } = serial.jsl;
-      inter.execution = { signal: () => workspace.signal };
-      inter.windows = { openWindowBlank() { assert.fail('A retired chooser opened a window'); } };
-      let finish, started;
-      let lists = 0, requests = 0;
-      const entered = new Promise(resolve => { started = resolve; });
-      const delay = new Promise(resolve => { finish = resolve; });
-      serial.listSerialPorts = () => {
-        lists++;
-        if(pending_operation !== 'list') return [];
-        started();
-        return delay;
-      };
-      serial.requestSerialPort = () => {
-        requests++;
-        started();
-        return delay;
-      };
-      const choosing = serial[method]();
-      const result = choosing.catch(error => error.message);
-      await entered;
-      workspace.abort();
-      const fallback = method === 'chooseSerialPort' ? false : [false, false];
-      try {
-        assert.deepEqual(await Promise.race([result, afterTurn('pending')]), fallback);
-      } finally {
-        finish(pending_operation === 'list' ? [] : {});
-        await result;
-      }
-      assert.equal(lists, 1);
-      assert.equal(requests, pending_operation === 'list' ? 0 : 1);
-      assert.deepEqual(await result, fallback);
+addSerialHardwareScenario('serial cleanup closes a port still opening through the SerialPort driver', async function(assert, hardware) {
+  const [device] = await listSerialPorts();
+  hardware.pauseOpen();
+  const port = connectSerialPorts(device.path, 9600, hardware.connect_options);
+  let error;
+  let openEvents = 0;
+  port.on('error', failure => { error = failure; });
+  port.on('open', () => { openEvents++; });
+  try {
+    await assert.waitFor(() => hardware.opened.length === 1 || error, 'serial open to reach hardware');
+    if(error) throw error;
+    assert.equal(port.isOpen, false);
+    assert.ok(jsl.cleanup_registry.some(entry => entry.obj === port));
+    let completedWrites;
+    if(!hardware.native) {
+      const limit = port.constructor._max_pending_writes;
+      assert.ok(Number.isInteger(limit) && limit > 0);
+      const queued = Array.from({ length: limit }, () => port.write('queued'));
+      void jsl._Promise.all(queued).then(values => { completedWrites = values; });
+      await assert.rejects(port.write('overflow'), /Serial write queue is full/);
     }
+    const retiring = jsl.doCleanup();
+    if(!hardware.native) {
+      const values = await assert.waitFor(() => Array.isArray(completedWrites) && completedWrites,
+        'cleanup settles queued writes before the browser serial port opens');
+      assert.ok(values.every(value => value === false));
+      assert.deepEqual(hardware.writes, []);
+    }
+    hardware.resumeOpen();
+    await retiring;
+    await assert.waitFor(() => hardware.closed.length === 1 || error, 'late serial open to release hardware');
+    if(error) throw error;
+    assert.equal(port.isOpen, false);
+    // Native SerialPort can emit one open event before it closes the completed request.
+    assert.ok(openEvents <= (hardware.native ? 1 : 0));
+    assert.equal(jsl.cleanup_registry.some(entry => entry.obj === port), false);
+    assert.deepEqual(hardware.signals, []);
+  } finally {
+    hardware.resumeOpen();
+    if(port.isOpen) await jsl.inter.env._closeSerialPort(port);
   }
-}, { tags: ['unit', 'serial'] });
+});
 
-tests.add('workspace clear retires a serial chooser while its window loads', async function(assert) {
-  for(const [method, fallback] of [['chooseSerialPort', false], ['chooseSerialOptions', [false, false]]]) {
-    const { serial } = PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER.createSerialHarness();
-    const { jsl } = serial;
-    const { inter } = jsl;
-    const workspace = new AbortController();
-    const windows = inter.windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-    inter.execution = { signal: () => workspace.signal };
-    inter.lang = { string: String };
-    jsl.awaitResource = promise => promise;
-    serial.listSerialPorts = async () => [{ path: 'COM1', friendlyName: 'Test' }];
-    let starting, finish;
-    const started = new Promise(resolve => { starting = resolve; });
-    const loading = new Promise(resolve => { finish = resolve; });
-    const closed = [];
-    Object.assign(inter.env, {
-      pathIsAbsolute: () => false,
-      checkFile: () => true,
-      openWindow(wid) {
-        starting(wid);
-        return [{ get document() { assert.fail('A retired chooser touched its document'); } }, loading];
+addSerialHardwareScenario('unsupported automatic serial control flags leave the open port usable', async function(assert, hardware) {
+  const [device] = await listSerialPorts();
+  const message = 'Serial driver does not support this control flag';
+  hardware.failNextControl(message);
+  const port = connectSerialPorts(device.path, 9600, hardware.connect_options);
+  const errors = [];
+  port.on('error', error => errors.push(error));
+  try {
+    await assert.waitFor(() => hardware.signals.length === 1 || errors.length, 'automatic flags to reach the hardware');
+    assert.equal(hardware.signals[0]?.dtr, true);
+    assert.equal(port.isOpen, true);
+    port.write(Uint8Array.of(97));
+    await assert.waitFor(() => hardware.writes.length === 1, 'the port to remain writable');
+    assert.deepEqual(hardware.writes[0], [97]);
+    hardware.failNextControl(message);
+    const error = await new jsl._Promise(resolve => port.set({ dtr: false }, resolve));
+    assert.equal(error.message, message);
+    assert.deepEqual(hardware.signals.map(flags => flags.dtr), [true, false]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await jsl.doCleanup();
+  }
+  assert.equal(port.isOpen, false);
+  assert.equal(hardware.closed.length, 1);
+}, { gui_requires: ['serial-hardware-signals'] });
+
+addSerialHardwareScenario('Serial startup observes a failed opening thenable once and releases cleanup ownership', async function(assert, hardware) {
+  const [device] = await listSerialPorts();
+  const observed = hardware.watchNextOpening();
+  hardware.pauseOpen();
+  hardware.failNextOpen('Observed serial hardware open failed');
+  const port = connectSerialPorts(device.path);
+  let error;
+  port.on('error', failure => { error = failure; });
+  try {
+    await assert.waitFor(() => hardware.opened.length === 1, 'Web Serial to enter the physical open');
+    assert.equal(observed(), 1);
+    assert.ok(jsl.cleanup_registry.some(entry => entry.obj === port));
+    hardware.resumeOpen();
+    await assert.waitFor(() => error && !jsl.cleanup_registry.some(entry => entry.obj === port),
+      'the failed open to settle and release cleanup ownership');
+    assert.equal(error.message, 'Observed serial hardware open failed');
+    assert.equal(observed(), 1);
+  } finally {
+    hardware.resumeOpen();
+    if(port.isOpen) await jsl.inter.env._closeSerialPort(port);
+  }
+}, { gui_requires: ['serial-opening-thenable'] });
+
+addSerialHardwareScenario('Failed serial opens release cleanup ownership and allow retry on the same port', async function(assert, hardware) {
+  const [device] = await listSerialPorts();
+  for(let attempt = 0; attempt < 3; attempt++) {
+    hardware.failNextOpen('Serial hardware rejected the open');
+    const port = connectSerialPorts(device.path, 9600, hardware.connect_options);
+    let received;
+    port.on('error', error => { received = error; });
+    await assert.waitFor(() => received, 'the serial adapter to report the rejected open');
+    assert.equal(received.message, 'Serial hardware rejected the open');
+    assert.equal(port.isOpen, false);
+    await assert.waitFor(() => !jsl.cleanup_registry.some(entry => entry.obj === port), 'failed open to release cleanup ownership');
+  }
+  const retry = connectSerialPorts(device.path, 9600, hardware.connect_options);
+  let error;
+  retry.on('error', failure => { error = failure; });
+  try {
+    await assert.waitFor(() => retry.isOpen || error, 'the same serial device to reopen');
+    if(error) throw error;
+    assert.ok(jsl.cleanup_registry.some(entry => entry.obj === retry));
+  } finally {
+    await jsl.doCleanup();
+  }
+  assert.equal(retry.isOpen, false);
+  assert.equal(hardware.closed.length, 1);
+  assert.equal(jsl.cleanup_registry.some(entry => entry.obj === retry), false);
+});
+
+addSerialHardwareScenario('clearing the workspace during serial terminal startup closes its unfinished window', async function(assert, hardware) {
+  const { windows, execution } = jsl.inter;
+  const [device] = await listSerialPorts();
+  const before = new Set(Object.keys(windows.open_windows));
+  const opening = openSerialTerminal(device.path).then(() => 'opened', error => error.name);
+  const id = Object.keys(windows.open_windows).find(id => !before.has(id));
+  try {
+    assert.ok(id, 'The serial terminal window started opening');
+    const terminal = windows.open_windows[id];
+    assert.equal(terminal.dom, undefined);
+    execution.clearWorkspaceResources();
+    assert.equal(await opening, 'JslabInterrupted');
+    assert.equal(terminal._closedSignal().aborted, true);
+    assert.equal(windows.getWindow(Number(id)), false);
+    assert.deepEqual(hardware.opened, []);
+  } finally {
+    if(id && Object.hasOwn(windows.open_windows, id)) await windows.closeWindow(Number(id));
+  }
+});
+
+addSerialHardwareScenario('Visible serial terminals route bytes to their own device and release only the closed port', async function(assert, hardware) {
+  const [device_a, device_b] = await listSerialPorts();
+  const { windows } = jsl.inter;
+  const encode = new TextEncoder();
+  const prefix = 'encoded-B:';
+  let first_id, second_id;
+  try {
+    const first = await openSerialTerminal(device_a.path, 9600);
+    first_id = first.getWindow().wid;
+    const second = await openSerialTerminal(device_b.path, 115200, {
+      encodeData: value => encode.encode(prefix + value),
+      decodeData: bytes => ['decoded-B:' + new TextDecoder().decode(bytes)]
+    });
+    second_id = second.getWindow().wid;
+    const first_port = jsl.cleanup_registry.find(entry => entry.obj?.path === device_a.path)?.obj;
+    assert.ok(first_port, 'The first terminal owns an open serial port');
+    const listener_calls = [];
+    let caller_bytes = 0;
+    const caller = chunk => { listener_calls.push('caller'); caller_bytes += chunk.length; };
+    first_port.on('data', caller);
+    assert.equal(first.document.getElementById('terminal-title').textContent, device_a.path + ' (9600)');
+    assert.equal(second.document.getElementById('terminal-title').textContent, device_b.path + ' (115200)');
+    const text = 'Serial A \u00e9 \u{1f642}';
+    const bytes = encode.encode(text);
+    await assert.waitFor(() => hardware.receive(device_a, bytes.subarray(0, 10)), 'the first port to begin receiving bytes');
+    assert.equal(hardware.receive(device_a, bytes.subarray(10)), true);
+    await assert.waitFor(() => hardware.receive(device_b, encode.encode('Serial B')), 'the second port to begin receiving bytes');
+    const messages = context => context.document.getElementById('messages-container').textContent;
+    await assert.waitFor(() => messages(first).includes(text) && messages(second).includes('decoded-B:Serial B'),
+      'the two visible terminals to render their independent decoded messages');
+    assert.equal(messages(first).includes('Serial B'), false);
+    assert.equal(messages(second).includes('Serial A'), false);
+    assert.equal(caller_bytes, bytes.length);
+
+    listener_calls.length = 0;
+    const once = () => {
+      listener_calls.push('once');
+      first_port.removeListener('data', once);
+    };
+    first_port.removeListener('data', caller);
+    first_port.on('data', once).on('data', caller).on('data', caller);
+    assert.equal(first_port.removeListener('data', caller), first_port);
+    first_port.removeListener('unused', caller);
+    first_port.on('constructor', caller).removeListener('constructor', caller);
+    assert.equal(hardware.receive(device_a, Uint8Array.of(65)), true);
+    await assert.waitFor(() => listener_calls.length >= 2, 'the first byte reaches both listeners');
+    assert.equal(hardware.receive(device_a, Uint8Array.of(66)), true);
+    await assert.waitFor(() => listener_calls.length >= 3, 'the second byte reaches the retained listener');
+    assert.deepEqual(listener_calls, ['once', 'caller', 'caller']);
+
+    second.document.getElementById('message-input').value = 'hello';
+    second.document.getElementById('send-button').click();
+    await assert.waitFor(() => hardware.writes.length === 1, 'the visible Send button to write through the serial adapter');
+    assert.deepEqual(hardware.writes[0], Array.from(encode.encode(prefix + 'hello')));
+    assert.equal(hardware.writers[0], hardware.native ? device_b.path : device_b.vendorId);
+
+    await windows.closeWindow(first_id);
+    await assert.waitFor(() => hardware.closed.length === 1, 'closing the first window to release its device');
+    const listeners = hardware.native ? first_port.listeners('data') : first_port.handlers.data;
+    assert.equal(listeners.length, 1);
+    assert.equal(listeners[0], caller);
+    assert.equal(hardware.receive(device_a, encode.encode('retired')), false);
+    assert.equal(hardware.receive(device_b, encode.encode('still open')), true);
+    await assert.waitFor(() => messages(second).includes('decoded-B:still open'), 'the second terminal to remain live');
+  } finally {
+    if(second_id && windows.getWindow(second_id)) await windows.closeWindow(second_id);
+    if(first_id && windows.getWindow(first_id)) await windows.closeWindow(first_id);
+  }
+  await assert.waitFor(() => hardware.closed.length === 2, 'closing the second window to release its device');
+}, { tags: ['gui', 'serial', 'serial-listener-migration'] });
+
+addSerialHardwareScenario('Serial terminal reports live codec and write errors and continues receiving frames', async function(assert, hardware) {
+  const [device] = await listSerialPorts();
+  const { windows } = jsl.inter;
+  const encoder = new TextEncoder();
+  const decoded = [];
+  let id;
+  try {
+    const terminal = await openSerialTerminal(device.path, 9600, {
+      encodeData(text) {
+        if(text === 'invalid') throw Error('Serial GUI encode failed');
+        return encoder.encode(text);
       },
-      closeWindow(wid) {
-        closed.push(wid);
-        windows._closedWindow(wid);
+      decodeData(bytes) {
+        const text = new TextDecoder().decode(bytes);
+        decoded.push(text);
+        if(text === 'malformed') throw Error('Serial GUI decode failed');
+        if(text === 'partial') return [];
+        return ['first:' + text, 'second:' + text];
       }
     });
-    const choosing = serial[method]();
-    const wid = await started;
-    workspace.abort();
-    try {
-      assert.deepEqual(await choosing, fallback);
-      assert.deepEqual(closed, [wid]);
-      assert.deepEqual(windows.open_windows, {});
-    } finally {
-      finish();
-    }
-  }
-}, { tags: ['unit', 'serial'] });
+    id = terminal.getWindow().wid;
+    const input = terminal.document.getElementById('message-input');
+    const send = terminal.document.getElementById('send-button');
+    const messages = terminal.document.getElementById('messages-container');
+    await assert.waitFor(() => hardware.receive(device, encoder.encode('malformed')), 'the terminal to start reading');
+    await assert.waitFor(() => decoded.includes('malformed'), 'the malformed frame to reach the decoder');
+    await assert.waitFor(() => jsl.inter.env._reported_error?.message.includes('Serial GUI decode failed'),
+      'the live decode diagnostic');
+    assert.equal(hardware.receive(device, encoder.encode('partial')), true);
+    await assert.waitFor(() => decoded.includes('partial'), 'the partial frame to reach the decoder');
+    assert.equal(hardware.receive(device, encoder.encode('complete')), true);
+    await assert.waitFor(() => messages.textContent.includes('first:complete') &&
+      messages.textContent.includes('second:complete'), 'both valid frames to render after the malformed one');
+    assert.equal(messages.textContent.includes('partial'), false);
 
-tests.add('serial chooser cancellation ignores clicks and selections from a cleared workspace', async function(assert) {
-  const afterTurn = require('node:timers/promises').setImmediate;
-  for(const [method, reason] of ['chooseSerialPort', 'chooseSerialOptions']
-      .flatMap(method => ['layout', 'workspace', 'window', 'closing', 'selected'].map(reason => [method, reason]))) {
-    const { serial } = PRDC_JSLAB_SANDBOX_TESTS_SERIAL_DEVICE_TEST_HELPER.createSerialHarness();
-    const { inter } = serial.jsl;
-    const workspace = new AbortController();
-    const closed = new AbortController();
-    const during_layout = reason === 'layout';
-    const selecting = reason === 'closing' || reason === 'selected';
-    let click, finish_close, closes = 0, close_notifications = 0;
-    const element = {
-      addEventListener(_event, callback) { click = callback; },
-      getAttribute() {
-        assert.ok(selecting && !workspace.signal.aborted);
-        return 'COM1';
+    input.value = 'invalid';
+    send.click();
+    await assert.waitFor(() => jsl.inter.env._reported_error?.message.includes('Serial GUI encode failed'),
+      'the live encode diagnostic');
+    assert.equal(input.value, 'invalid');
+    assert.equal(hardware.writes.length, 0);
+
+    hardware.holdNextWrite();
+    input.value = 'will fail';
+    send.click();
+    await assert.waitFor(() => hardware.writes.length === 1, 'the live write to reach the device');
+    hardware.releaseWrite('Serial GUI write failed');
+    await assert.waitFor(() => jsl.inter.env._reported_error?.message.includes('Serial GUI write failed'),
+      'the live serial write diagnostic');
+  } finally {
+    hardware.releaseWrite();
+    if(id) await windows.closeWindow(id);
+  }
+}, { expected_command_errors: [/Serial GUI write failed/] });
+
+addSerialHardwareScenario('Serial terminal drops a late write error and prevents a codec from writing after workspace clear', async function(assert, hardware) {
+  const [device] = await listSerialPorts();
+  const { windows, execution } = jsl.inter;
+  let id, encodes = 0;
+  try {
+    const terminal = await openSerialTerminal(device.path, 9600, {
+      encodeData(text) {
+        encodes++;
+        if(text === 'clear') execution.clearWorkspaceResources();
+        return text;
       }
-    };
-    const win = { _updateLanguage() {}, addUI() {}, _closedSignal: () => closed.signal };
-    const context = {
-      wid: 1, setTitle() {}, setSize() {}, close: () => windows.closeWindow(1),
-      document: {
-        body: { offsetHeight: 100 },
-        querySelectorAll: () => [element],
-        getElementById: id => {
-          if(id === 'choose') return element;
-          assert.ok(selecting && !workspace.signal.aborted);
-          return { value: id === 'port' ? 'COM1' : '115200' };
+    });
+    id = terminal.getWindow().wid;
+    const input = terminal.document.getElementById('message-input');
+    const send = terminal.document.getElementById('send-button');
+    hardware.holdNextWrite();
+    input.value = 'pending';
+    send.click();
+    await assert.waitFor(() => hardware.writes.length === 1, 'the serial hardware to hold the first write');
+    input.value = 'clear';
+    send.click();
+    await assert.waitFor(() => encodes === 2, 'the second click to clear the current workspace');
+    assert.equal(encodes, 2);
+    assert.equal(input.value, 'clear');
+    send.click();
+    assert.equal(encodes, 2);
+    assert.equal(hardware.writes.length, 1);
+    await windows.closeWindow(id);
+    hardware.releaseWrite('Late serial GUI write failed');
+    await assert.waitFor(() => hardware.closed.length === 1, 'the closed terminal to release its port');
+    assert.equal(hardware.receive(device, Uint8Array.of(99)), false);
+  } finally {
+    hardware.releaseWrite();
+    if(id && windows.getWindow(id)) await windows.closeWindow(id);
+  }
+  let decoded = false;
+  const replacement = await openSerialTerminal(device.path, 9600, {
+    decodeData() {
+      execution.clearWorkspaceResources();
+      decoded = true;
+      return 'stale serial output';
+    }
+  });
+  const replacement_id = replacement.getWindow().wid;
+  try {
+    await assert.waitFor(() => hardware.receive(device, Uint8Array.of(99)), 'the replacement port to read');
+    await assert.waitFor(() => decoded, 'the decode callback to retire the workspace');
+    assert.equal(replacement.document.getElementById('messages-container').textContent.includes('stale serial output'), false);
+  } finally {
+    if(windows.getWindow(replacement_id)) await windows.closeWindow(replacement_id);
+  }
+});
+
+tests.add('Desktop serial log saves use the selected file and ignore a selection after cancellation', (assert, fixtures) =>
+  PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+    name: 'exercise the native serial log picker',
+    workspace_fixture: fixtures['serial-hardware'],
+    fun: async function(assert, hardware, picker) {
+      const { windows, execution } = jsl.inter;
+      const { ipcRenderer } = require('electron');
+      const request = action => ipcRenderer.invoke('JSLAB_GUI_TEST_NATIVE_SAVE_PICKER', action, picker);
+      const [device] = await listSerialPorts();
+      let id;
+      try {
+        const context = await openSerialTerminal(device.path);
+        id = context.getWindow().wid;
+        const data = 'Serial log from the device';
+        await assert.waitFor(() => hardware.receive(device, new TextEncoder().encode(data)), 'the serial port to read');
+        await assert.waitFor(() => context.terminal.getLog().includes(data), 'the terminal log to contain the received bytes');
+        const beginSave = async count => {
+          context.document.getElementById('save-log').click();
+          return assert.waitFor(async () => {
+            const paths = await request('paths');
+            if(paths.length === count) return paths.at(-1);
+          }, 'the native picker to receive request ' + count);
+        };
+        const verifyFile = async file => {
+          await assert.waitFor(() => existFile(file), 'the selected native log file to be written');
+          assert.ok(readFile(file, 'utf8').includes(data));
+        };
+
+        const initial = await beginSave(1);
+        await request('select');
+        await verifyFile(initial);
+        const retired = await beginSave(2);
+        execution.clearWorkspaceResources();
+        await request('select');
+        const replacement = await beginSave(3);
+        await request('select');
+        await verifyFile(replacement);
+        assert.equal(existFile(retired), false);
+
+        const closed = await beginSave(4);
+        await windows.closeWindow(id);
+        await request('select');
+        await new jsl._Promise(resolve => jsl._setTimeout(resolve, 30));
+        assert.equal(existFile(closed), false);
+      } finally {
+        if(id && windows.getWindow(id)) await windows.closeWindow(id);
+      }
+    }
+  }, assert, fixtures['native-save-picker']), {
+  tags: ['gui', 'serial'], gui_requires: ['native-save-picker'], gui_overrides: ['serial-hardware', 'native-save-picker'],
+  timeout_ms: 30000
+});
+
+for(const [fixture_name, phase] of [['figure-save-picker', 'requested'], ['figure-save-stream', 'opened']]) {
+  tests.add('Browser serial log ignores a retired save at ' + phase + ' and saves after workspace clear', (assert, fixtures) =>
+    PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+      name: 'exercise the browser serial log picker',
+      workspace_fixture: fixtures['serial-hardware'],
+      fun: async function(assert, hardware, picker, phase) {
+        const { windows, execution } = jsl.inter;
+        const channel = new BroadcastChannel(picker);
+        const events = [];
+        channel.onmessage = event => events.push(event.data);
+        const [device] = await listSerialPorts();
+        let id;
+        try {
+          const context = await openSerialTerminal(device.path);
+          id = context.getWindow().wid;
+          const data = 'Browser serial log from the device';
+          await assert.waitFor(() => hardware.receive(device, new TextEncoder().encode(data)), 'the serial port to read');
+          await assert.waitFor(() => context.terminal.getLog().includes(data), 'the terminal to log received bytes');
+          const save = context.document.getElementById('save-log');
+          save.click();
+          await assert.waitFor(() => events.includes(phase), 'the browser save to reach ' + phase);
+          if(phase === 'opened') execution.clearWorkspaceResources();
+          else await windows.closeWindow(id);
+          channel.postMessage(phase === 'opened' ? 'fail' : 'release');
+          await assert.waitFor(() => events.includes(phase === 'opened' ? 'failed' : 'released'),
+            'the retired save operation to settle');
+          const root = await navigator.storage.getDirectory();
+          const handle = await root.getFileHandle(picker);
+          assert.equal((await handle.getFile()).size, 0);
+          assert.equal(events.includes('download'), false);
+          assert.equal(existFile('/workspace/' + picker), false);
+          const replacement = phase === 'opened' ? context : await openSerialTerminal(device.path);
+          id = replacement.getWindow().wid;
+          if(phase !== 'opened') {
+            await assert.waitFor(() => hardware.receive(device, new TextEncoder().encode(data)), 'the replacement port to read');
+            await assert.waitFor(() => replacement.terminal.getLog().includes(data), 'the replacement terminal to log received bytes');
+          }
+          replacement.document.getElementById('save-log').click();
+          await assert.waitFor(async () => (await (await handle.getFile()).text()).includes(data),
+            'the next save to write the serial log');
+        } finally {
+          channel.postMessage('release');
+          channel.close();
+          if(id && windows.getWindow(id)) await windows.closeWindow(id);
         }
       }
-    };
-    const windows = inter.windows = {
-      open_windows: { 1: win }, openWindowBlank: async () => context,
-      _isWindowCurrent(wid, owner) { return this.open_windows[wid] === owner; },
-      closeWindow(wid) {
-        closes++;
-        delete this.open_windows[wid];
-        closed.abort();
-        win.onClosed?.();
-        if(selecting) return new Promise(resolve => { finish_close = resolve; });
+    }, assert, fixtures[fixture_name], phase), {
+    tags: ['gui', 'serial'], gui_requires: ['browser-figure-save-picker'], gui_overrides: ['serial-hardware', fixture_name],
+    timeout_ms: 30000
+  });
+}
+
+addSerialHardwareScenario('Serial choosers settle as cancelled when their real window is closed during layout', async function(assert) {
+  const { windows } = jsl.inter;
+  for(const [choose, selector, fallback] of [
+    [chooseSerialPort, 'li[port]', false],
+    [chooseSerialOptions, '#choose', [false, false]]
+  ]) {
+    const before = new Set(Object.keys(windows.open_windows));
+    const choosing = choose();
+    let id;
+    try {
+      id = await assert.waitFor(() => Object.keys(windows.open_windows).find(id => !before.has(id)),
+        'the real chooser window to start opening');
+      const chooser = windows.open_windows[id];
+      await chooser.ready;
+      let control;
+      for(let turn = 0; turn < 100 && !control; turn++) {
+        await jsl._Promise.resolve();
+        control = chooser.dom.querySelector(selector);
       }
-    };
-    inter.execution = { signal: () => workspace.signal };
-    inter.lang = { currentString: String };
-    let finish_layout;
-    inter.non_blocking = {
-      waitMSeconds: () => during_layout ? new Promise(resolve => { finish_layout = resolve; }) : Promise.resolve()
-    };
-    serial.listSerialPorts = async () => [{ path: 'COM1', friendlyName: 'Test' }];
-    const choosing = serial[method]();
-    await afterTurn();
-    assert.equal(typeof click, during_layout ? 'undefined' : 'function');
-    if(reason === 'window') {
-      win.onClosed = () => { close_notifications++; };
-      windows.closeWindow(1);
-    } else if(selecting) {
-      click();
-      await afterTurn();
-      assert.equal(typeof finish_close, 'function');
-      if(reason === 'closing') workspace.abort();
-      finish_close();
-    } else {
-      workspace.abort();
+      assert.ok(control, 'The chooser started laying out its controls');
+      assert.equal(await windows.closeWindow(Number(id)), true);
+      assert.deepEqual(await choosing, fallback);
+      assert.equal(chooser._closedSignal().aborted, true);
+      assert.equal(windows.getWindow(Number(id)), false);
+    } finally {
+      if(id && Object.hasOwn(windows.open_windows, id)) await windows.closeWindow(Number(id));
     }
-    const selected = reason === 'selected';
-    const expected = method === 'chooseSerialPort' ? (selected ? 'COM1' : false)
-      : (selected ? ['COM1', 115200] : [false, false]);
-    assert.deepEqual(await Promise.race([choosing, afterTurn('pending')]), expected);
-    finish_layout?.();
-    await afterTurn();
-    click?.call(element);
-    assert.equal(closes, 1);
-    assert.equal(close_notifications, reason === 'window' ? 1 : 0);
   }
-}, { tags: ['unit', 'serial'] });
+});
+
+addSerialHardwareScenario('workspace clear retires serial choosers during discovery or authorization', async function(assert, hardware) {
+  const { windows, execution } = jsl.inter;
+  const phases = hardware.native ? ['list'] : ['list', 'authorize'];
+  const choosers = [
+    [chooseSerialPort, false],
+    [chooseSerialOptions, [false, false]]
+  ];
+  for(const [choose, fallback] of choosers) {
+    for(const phase of phases) {
+      const existing_windows = Object.keys(windows.open_windows);
+      const { lists, requests } = hardware.discovery;
+      hardware.pauseDiscovery(phase);
+      let settled = false, result, failure;
+      const choosing = choose().then(value => { result = value; }, error => { failure = error; })
+        .finally(() => { settled = true; });
+      try {
+        await assert.waitFor(() => (phase === 'list' ? hardware.discovery.lists > lists :
+          hardware.discovery.requests > requests), 'chooser to reach serial hardware ' + phase);
+        execution.clearWorkspaceResources();
+        await assert.waitFor(() => settled, 'chooser to cancel before serial hardware replies');
+        if(failure) throw failure;
+        assert.deepEqual(result, fallback);
+        assert.equal(hardware.discovery.lists, lists + 1);
+        assert.equal(hardware.discovery.requests, requests + Number(phase === 'authorize'));
+
+        hardware.resumeDiscovery();
+        await choosing;
+        if(phase === 'authorize') {
+          await assert.waitFor(() => hardware.discovery.lists >= lists + 2, 'browser adapter to refresh its hardware list');
+        }
+        await new jsl._Promise(resolve => jsl._setTimeout(resolve, 0));
+        assert.equal(hardware.discovery.lists, lists + 1 + Number(phase === 'authorize'));
+        assert.deepEqual(Object.keys(windows.open_windows), existing_windows);
+      } finally {
+        hardware.resumeDiscovery();
+        for(const id of Object.keys(windows.open_windows)) {
+          if(!existing_windows.includes(id)) await windows.closeWindow(Number(id));
+        }
+      }
+    }
+  }
+  if(!hardware.native) {
+    const [device] = await listSerialPorts();
+    hardware.pauseDiscovery('authorize');
+    assert.deepEqual(await listSerialPorts(), []);
+    hardware.pauseDiscovery('list');
+    const { lists } = hardware.discovery;
+    const opens = hardware.opened.length;
+    const port = connectSerialPorts(device.path, 9600, hardware.connect_options);
+    let queuedResult;
+    void port.write('queued').then(result => { queuedResult = result; });
+    try {
+      await assert.waitFor(() => hardware.discovery.lists > lists, 'the connection requests browser device discovery');
+      const retiring = jsl.doCleanup();
+      await assert.waitFor(() => queuedResult === false, 'workspace cleanup discards writes before discovery returns');
+      hardware.resumeDiscovery();
+      await retiring;
+      await port.opening;
+      assert.equal(hardware.opened.length, opens);
+      assert.equal(jsl.cleanup_registry.some(entry => entry.obj === port), false);
+    } finally {
+      hardware.resumeDiscovery();
+      await port.close();
+    }
+  }
+});
+
+addSerialHardwareScenario('workspace clear retires a serial chooser while its window loads', async function(assert) {
+  const { windows, execution } = jsl.inter;
+  for(const [choose, fallback] of [[chooseSerialPort, false], [chooseSerialOptions, [false, false]]]) {
+    const before = new Set(Object.keys(windows.open_windows));
+    const choosing = choose();
+    let id;
+    try {
+      for(let turn = 0; turn < 100 && !id; turn++) {
+        await jsl._Promise.resolve();
+        id = Object.keys(windows.open_windows).find(id => !before.has(id));
+      }
+      assert.ok(id, 'The serial chooser requested a real window');
+      const chooser = windows.open_windows[id];
+      assert.equal(chooser.dom, undefined);
+      execution.clearWorkspaceResources();
+      assert.deepEqual(await choosing, fallback);
+      assert.equal(chooser._closedSignal().aborted, true);
+      assert.equal(windows.getWindow(Number(id)), false);
+    } finally {
+      if(id && Object.hasOwn(windows.open_windows, id)) await windows.closeWindow(Number(id));
+    }
+  }
+});
+
+addSerialHardwareScenario('serial chooser cancellation ignores clicks and selections from a cleared workspace', async function(assert) {
+  const { windows, execution } = jsl.inter;
+  const [device] = await listSerialPorts();
+  for(const [choose, selector, fallback, selected] of [
+    [chooseSerialPort, 'li[port]', false, device.path],
+    [chooseSerialOptions, '#choose', [false, false], [device.path, 115200]]
+  ]) {
+    for(const action of ['select', 'clear', 'clear-on-close']) {
+      const before = new Set(Object.keys(windows.open_windows));
+      let settled = false, result, failure, id, close_notifications = 0;
+      const choosing = choose().then(value => { result = value; }, error => { failure = error; })
+        .finally(() => { settled = true; });
+      try {
+        id = await assert.waitFor(() => Object.keys(windows.open_windows).find(id => !before.has(id)),
+          'the real serial chooser to open');
+        const chooser = windows.open_windows[id];
+        await chooser.ready;
+        const control = await assert.waitFor(() => chooser.dom.querySelector(selector), 'the selection control to render');
+        if(selector === '#choose') {
+          chooser.dom.getElementById('port').value = device.path;
+          chooser.dom.getElementById('baudrate').value = '115200';
+        }
+        chooser.onClosed = () => {
+          close_notifications++;
+          if(action === 'clear-on-close') execution.clearWorkspaceResources();
+        };
+        if(action === 'clear') {
+          execution.clearWorkspaceResources();
+          if(!chooser._closedSignal().aborted) control.click();
+        } else {
+          await assert.waitFor(() => {
+            if(settled || chooser._closedSignal().aborted) return true;
+            control.click();
+            return false;
+          }, 'a choice to close the live serial chooser');
+        }
+        await choosing;
+        if(failure) throw failure;
+        assert.deepEqual(result, action === 'select' ? selected : fallback);
+        assert.equal(chooser._closedSignal().aborted, true);
+        assert.equal(close_notifications, 1);
+        assert.equal(windows.getWindow(Number(id)), false);
+      } finally {
+        if(id && Object.hasOwn(windows.open_windows, id)) await windows.closeWindow(Number(id));
+      }
+    }
+  }
+});
 
 exports.MODULE_TESTS = tests;

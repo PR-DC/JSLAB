@@ -6,6 +6,7 @@
  */
 
 const { PRDC_JSLAB_WEB_NODE_COMPATIBILITY } = require("./node-compatibility");
+const { PRDC_JSLAB_WEB_FILES } = require("./files");
 
 
 /**
@@ -19,6 +20,16 @@ class PRDC_JSLAB_WEB_SANDBOX_STARTUP {
    */
   static ensureBrowserProcess() {
     return PRDC_JSLAB_WEB_NODE_COMPATIBILITY.ensure();
+  }
+
+  /**
+   * Loads the bundled time library before JSLAB snapshots the sandbox globals.
+   * @param {string|URL} app_url Application base URL.
+   * @returns {Promise<string>} Resolved script URL.
+   */
+  static loadLuxon(app_url) {
+    const asset = new URL('lib/luxon-3.4.4/luxon-3.4.4.min.js', app_url).href;
+    return PRDC_JSLAB_WEB_FILES.loadScript(asset, () => typeof globalThis.luxon?.DateTime === 'function');
   }
 
   /**

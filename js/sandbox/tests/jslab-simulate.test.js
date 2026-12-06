@@ -6,358 +6,348 @@
  */
 
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { setImmediate: afterTurn } = require('node:timers/promises');
-const { PRDC_JSLAB_LIB_FIGURES } = require('../figures');
-const { PRDC_JSLAB_SANDBOX_SIMULATE } = require('../jslab-simulate');
 const tests = new PRDC_JSLAB_TESTS();
-
-/**
- * Creates test fixtures for closing Simulate animation figures.
- */
-class PRDC_JSLAB_SIMULATE_TEST_HELPER {
-
-  /**
-   * Creates a Simulate scene and a figure with controllable plot readiness.
-   * @param {Promise} ready Plot readiness.
-   * @returns {Object} Animation and figure handles with scene call counts.
-   */
-  static createHarness(ready = Promise.resolve()) {
-    const controller = new AbortController();
-    const jsl = { app_path: '', inter: { execution: { signal: () => controller.signal } } };
-    const figures = jsl.inter.figures = new PRDC_JSLAB_LIB_FIGURES(jsl);
-    const calls = { dispose: 0, frame: 0 };
-    const scene = {
-      dispose() { calls.dispose++; },
-      frame() { calls.frame++; return []; }
-    };
-    const plot = { fid: 1, ready, traces: [], updateById() {} };
-    const figure = figures.open_figures[1] = { fid: 1, plot, close: () => figures._closedFigure(1) };
-    const simulate = new PRDC_JSLAB_SANDBOX_SIMULATE({ jsl, _createSimulateScene: async () => scene });
-    simulate._simulateAnimationData = () => ({ length: 2, time: [0, 1] });
-    simulate._createSimulateAnimationPlot = () => plot;
-    return { simulate, figures, figure, calls, controller, scene };
-  }
-}
-
-tests.add('Simulate camera dragging redraws the latest pointer position once per frame', async function(assert) {
-  const { simulate, figure, scene } = PRDC_JSLAB_SIMULATE_TEST_HELPER.createHarness();
-  const frames = new Map(), handlers = new Map(), centers = [];
-  let frame_id = 0, release, open = true, redraws = 0;
-  const view = {
-    requestAnimationFrame(callback) { frames.set(++frame_id, callback); return frame_id; },
-    cancelAnimationFrame(id) { frames.delete(id); },
-    addEventListener() {}
-  };
-  figure.dom = { defaultView: view, addEventListener(type, callback) { handlers.set(type, callback); } };
-  const camera = { eye: { x: 2, y: 0, z: 0 }, center: { x: 0, y: 0, z: 0 }, up: { x: 0, y: 0, z: 1 } };
-  const container = { clientHeight: 100, _fullLayout: { scene: { camera, dragmode: 'pan', _scene: {
-    camera: { lookAt(_eye, center) { centers.push(center); } }, glplot: { redraw() { redraws++; } }
-  } } } };
-  figure.context = { plot: { plot_cont: container } };
-  simulate.jsl.inter.gui = { animationControls: async () => ({}) };
-  await simulate._configureSimulateAnimation(scene, figure, figure.plot, { time: [0, 1] }, {}, () => open,
-    callback => { release = callback; });
-  const render = () => {
-    for(const [id, callback] of frames) {
-      frames.delete(id);
-      callback();
-    }
-  };
-  const fire = (name, clientX) => handlers.get(name)?.({ target: container, button: 0, pointerId: 1,
-    clientX, clientY: 0, preventDefault() {}, stopImmediatePropagation() {} });
-  try {
-    render();
-    fire('pointerdown', 0);
-    for(const x of [5, 10, 20]) fire('pointermove', x);
-    fire('pointerup', 20);
-    assert.equal(redraws, 0);
-    assert.equal(frames.size, 1);
-    render();
-    assert.equal(redraws, 1);
-    assert.deepEqual(centers[0], [0, -.8, 0]);
-
-    fire('pointerdown', 0);
-    fire('lostpointercapture', 0);
-    fire('pointermove', 30);
-    assert.equal(frames.size, 0);
-
-    fire('pointerdown', 0);
-    fire('pointermove', 30);
-    assert.equal(frames.size, 1);
-    open = false;
-    release();
-    assert.equal(frames.size, 0);
-    assert.equal(redraws, 1);
-  } finally {
-    open = false;
-    release();
-  }
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('Simulate requests settle on cleanup during parameter conversion or host execution', async function(assert) {
-  const { PRDC_JSLAB_LIB } = require('../jslab');
-  const jsl = { cleanup_registry: [], addForCleanup: PRDC_JSLAB_LIB.prototype.addForCleanup };
-  let fail_conversion;
-  const conversion = new Promise((_resolve, reject) => { fail_conversion = reject; });
-  const unsent = PRDC_JSLAB_SANDBOX_SIMULATE._runRequest(jsl, { parameters: {} }, () => conversion,
-    () => assert.fail('Retired conversion started a host request'), () => assert.fail('Unsent request reached host cancellation'));
-  await PRDC_JSLAB_LIB.prototype.doCleanup.call(jsl);
-  try {
-    assert.equal(await Promise.race([unsent, afterTurn('pending')]), false);
-  } finally {
-    void unsent.catch(() => {});
-    fail_conversion(Error('Late conversion failure'));
-  }
-
-  let finish_host;
-  const host_response = new Promise(resolve => { finish_host = resolve; });
-  const requested = [], cancelled = [];
-  const sent = PRDC_JSLAB_SANDBOX_SIMULATE._runRequest(jsl, {}, () => {}, (_options, id) => {
-    requested.push(id);
-    return host_response;
-  }, id => cancelled.push(id));
-  await afterTurn();
-  await PRDC_JSLAB_LIB.prototype.doCleanup.call(jsl);
-  try {
-    assert.equal(requested.length, 1);
-    assert.deepEqual(cancelled, requested);
-    assert.equal(await Promise.race([sent, afterTurn('pending')]), false);
-    assert.equal(jsl.cleanup_registry.length, 0);
-  } finally {
-    finish_host({ success: true });
-  }
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('Simulate accepts a result only in the workspace that owns its live request', async function(assert) {
-  const { PRDC_JSLAB_LIB } = require('../jslab');
-  const controller = new AbortController();
-  const jsl = { cleanup_registry: [], addForCleanup: PRDC_JSLAB_LIB.prototype.addForCleanup,
-    inter: { execution: { signal: () => controller.signal } } };
-  const context = {}, unrelated = {};
-  let updates = 0;
-  const simulate = new PRDC_JSLAB_SANDBOX_SIMULATE({ jsl, context, setWorkspace: () => { updates++; } });
-  const other = new PRDC_JSLAB_SANDBOX_SIMULATE({ jsl: {}, context: unrelated, setWorkspace: () => {} });
-  let finish, id;
-  const pending = PRDC_JSLAB_SANDBOX_SIMULATE._runRequest(jsl, {}, () => {}, (_options, request_id) => {
-    id = request_id;
-    return new Promise(resolve => { finish = resolve; });
-  }, () => {});
-  await afterTurn();
-  try {
-    const data = { request_id: id, model_name: 'Current', result: { columns: ['time'], rows: [[0], [1]] } };
-    assert.equal(other._publishSimulateResult(data), false);
-    assert.equal(unrelated.simulation, undefined);
-    assert.ok(simulate._publishSimulateResult(data));
-    assert.equal(context.simulation.model, 'Current');
-    controller.abort();
-    assert.equal(simulate._publishSimulateResult({ ...data, model_name: 'Retired' }), false);
-    assert.equal(context.simulation.model, 'Current');
-    assert.equal(updates, 1);
-  } finally {
-    await PRDC_JSLAB_LIB.prototype.doCleanup.call(jsl);
-    finish({ success: true });
-    await pending;
-  }
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('Simulate does not evaluate a stale binding after its sanitizer becomes ready', async function(assert) {
-  const controller = new AbortController();
-  const calls = [];
-  const jsl = { inter: { execution: { signal: () => controller.signal }, eval: { evalString: value => calls.push(value) } } };
-  let load;
-  const loading = new Promise(resolve => { load = resolve; });
-  const binding = PRDC_JSLAB_SANDBOX_SIMULATE._resolveWorkspaceValue(jsl, 'binding', () => loading);
-  controller.abort();
-  try {
-    assert.equal((await Promise.race([binding, afterTurn({ success: 'pending' })])).success, false);
-  } finally {
-    load(value => value);
-  }
-  await afterTurn();
-  assert.deepEqual(calls, []);
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('a binding received after its Simulate script completes never reads the workspace', async function(assert) {
-  const { PRDC_JSLAB_LIB } = require('../jslab');
-  const evaluated = [];
-  const jsl = { cleanup_registry: [], addForCleanup: PRDC_JSLAB_LIB.prototype.addForCleanup,
-    inter: { eval: { evalString: expression => { evaluated.push(expression); return 42; } } } };
-  let request_id;
-  await PRDC_JSLAB_SANDBOX_SIMULATE._runRequest(jsl, {}, () => {}, async (_options, id) => {
-    request_id = id;
-    const binding = await PRDC_JSLAB_SANDBOX_SIMULATE._resolveWorkspaceValue(jsl, 'active', () => Number, id);
-    assert.deepEqual(binding, { success: true, js_value: 42 });
-  }, () => {});
-  const retired = await PRDC_JSLAB_SANDBOX_SIMULATE._resolveWorkspaceValue(jsl, 'retired', () => Number, request_id);
-  assert.equal(retired.success, false);
-  const manual = await PRDC_JSLAB_SANDBOX_SIMULATE._resolveWorkspaceValue(jsl, 'manual', () => Number);
-  assert.equal(manual.success, true);
-  assert.deepEqual(evaluated, ['(active)', '(manual)']);
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('clearing the workspace retires a pending Simulate scene before it opens a figure', async function(assert) {
-  const { simulate, controller, scene, calls } = PRDC_JSLAB_SIMULATE_TEST_HELPER.createHarness();
-  let completeScene;
-  const loading = new Promise(resolve => { completeScene = resolve; });
-  simulate._env._createSimulateScene = () => loading;
-  simulate._createSimulateAnimationPlot = () => assert.fail('Cancelled scene opened a figure');
-  const pending = simulate._openSimulateAnimation();
-  controller.abort();
-  assert.equal(await Promise.race([pending, afterTurn('pending')]), false);
-  completeScene(scene);
-  await afterTurn();
-  assert.equal(calls.dispose, 1);
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('a cancelled Simulate script releases its pending scene and cannot start another', async function(assert) {
-  const { PRDC_JSLAB_LIB } = require('../jslab');
-  const { simulate, scene, calls, controller } = PRDC_JSLAB_SIMULATE_TEST_HELPER.createHarness();
-  const { jsl } = simulate;
-  Object.assign(jsl, { cleanup_registry: [], addForCleanup: PRDC_JSLAB_LIB.prototype.addForCleanup });
-  let complete, request_id, scene_started = 0, pending;
-  simulate._env._createSimulateScene = () => {
-    scene_started++;
-    return new Promise(resolve => { complete = resolve; });
-  };
-  simulate._createSimulateAnimationPlot = () => assert.fail('Retired scene opened a figure');
-  const script = PRDC_JSLAB_SANDBOX_SIMULATE._runRequest(jsl, {}, () => {}, (_options, id) => {
-    request_id = id;
-    pending = simulate._openSimulateAnimation({ request_id });
-    return pending;
-  }, () => {});
-  await afterTurn();
-  await PRDC_JSLAB_LIB.prototype.doCleanup.call(jsl);
-  try {
-    assert.equal(controller.signal.aborted, false);
-    assert.equal(await script, false);
-    assert.equal(await Promise.race([pending, afterTurn('pending')]), false);
-    const replay = simulate._openSimulateAnimation({ request_id });
-    assert.equal(await Promise.race([replay, afterTurn('pending')]), false);
-  } finally {
-    controller.abort();
-    complete(scene);
-    await pending;
-  }
-  await afterTurn();
-  assert.equal(calls.dispose, 1);
-  assert.equal(scene_started, 1);
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('retiring a Simulate request closes its incomplete plot but leaves other figures open', async function(assert) {
-  let finishPlot;
-  const ready = new Promise(resolve => { finishPlot = resolve; });
-  const { simulate, figures, calls } = PRDC_JSLAB_SIMULATE_TEST_HELPER.createHarness(ready);
-  const owner = new AbortController();
-  const survivor = figures.open_figures[2] = {};
-  const pending = simulate._openSimulateAnimation({}, owner.signal);
-  await Promise.resolve();
-  owner.abort();
-  finishPlot();
-  assert.equal(await pending, false);
-  assert.equal(figures.open_figures[1], undefined);
-  assert.equal(figures.open_figures[2], survivor);
-  assert.equal(calls.dispose, 1);
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('closing the Simulate figure during plot startup releases its scene even without unload', async function(assert) {
-  let rejectPlot;
-  const ready = new Promise((_resolve, reject) => { rejectPlot = reject; });
-  const { simulate, figures, figure, calls } = PRDC_JSLAB_SIMULATE_TEST_HELPER.createHarness(ready);
-  figure._rejectClosed = () => rejectPlot(Error('figure closed while loading'));
-  const pending = simulate._openSimulateAnimation();
-  await Promise.resolve();
-  figures._closedFigure(1);
-  assert.equal(await pending, false);
-  figures._closedFigure(1);
-  assert.equal(calls.dispose, 1);
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('closing a playing Simulate figure cancels queued camera work and late playback callbacks', async function(assert) {
-  const { simulate, figures, figure, calls } = PRDC_JSLAB_SIMULATE_TEST_HELPER.createHarness();
-  const view = new EventTarget();
-  const scheduled = [], cancelled = [];
-  view.requestAnimationFrame = callback => scheduled.push(callback);
-  view.cancelAnimationFrame = id => cancelled.push(id);
-  figure.dom = { body: {}, defaultView: view };
-  let playback;
-  simulate.jsl.inter.gui = {
-    async animationControls(_fid, options) {
-      playback = options.onFrame;
-      return {};
-    }
-  };
-  assert.equal(await simulate._openSimulateAnimation({ options: { loop: true } }), 1);
-  playback(0);
-  assert.equal(calls.frame, 1);
-  assert.equal(scheduled.length, 1);
-  figures._closedFigure(1);
-  scheduled[0]();
-  view.dispatchEvent(new Event('resize'));
-  playback(1);
-  view.dispatchEvent(new Event('beforeunload'));
-  assert.deepEqual(cancelled, [1]);
-  assert.equal(scheduled.length, 1);
-  assert.deepEqual(calls, { dispose: 1, frame: 1 });
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('a destroyed Simulate renderer still releases its camera listener and scene', async function(assert) {
-  const { simulate, figures, figure, calls } = PRDC_JSLAB_SIMULATE_TEST_HELPER.createHarness();
-  const view = new EventTarget();
-  const scheduled = [], cancelled = [];
-  view.requestAnimationFrame = callback => scheduled.push(callback);
-  view.cancelAnimationFrame = id => {
-    cancelled.push(id);
-    if(id === 1) throw Error('Object has been destroyed');
-  };
-  const doc = new EventTarget();
-  figure.dom = Object.assign(doc, { body: {}, defaultView: view });
-  let listener;
-  const plot_cont = {
-    on(_event, callback) { listener = callback; },
-    removeListener(_event, callback) {
-      assert.equal(callback, listener);
-      listener = undefined;
-    }
-  };
-  figure.context = { plot: { plot_cont } };
-  simulate.jsl.inter.gui = { async animationControls() { return {}; } };
-  assert.equal(await simulate._openSimulateAnimation({ options: { loop: true } }), 1);
-  const click = new Event('click');
-  Object.defineProperty(click, 'target', { value: plot_cont });
-  for(let i = 0; i < 50; i++) doc.dispatchEvent(click);
-  assert.equal(scheduled.length, 2);
-  scheduled[1]();
-  assert.equal(scheduled.length, 3);
-  for(let i = 0; i < 50; i++) doc.dispatchEvent(click);
-  assert.equal(scheduled.length, 3);
-  figures._closedFigure(1);
-  assert.deepEqual(cancelled, [1, 3]);
-  assert.equal(listener, undefined);
-  for(const frame of scheduled) frame();
-  assert.equal(scheduled.length, 3);
-  assert.equal(calls.dispose, 1);
-}, { tags: ['unit', 'simulate'] });
-
-tests.add('a retained Simulate export snapshot cannot read a disposed rigid scene', async function(assert) {
-  const { simulate, figures, figure, scene, calls } = PRDC_JSLAB_SIMULATE_TEST_HELPER.createHarness();
-  const batches = [{ id: 'body', x: [1] }];
-  scene.rigid = true;
-  scene.partFrame = () => {
-    assert.equal(calls.dispose, 0, 'Snapshot reached a disposed scene');
-    return batches;
-  };
-  let snapshot;
-  figure.dom = { body: {} };
-  figure.context = { plot: { initMeshAnimation: callback => { snapshot = callback; return true; } } };
-  simulate.jsl.inter.gui = { async animationControls() { return {}; } };
-  assert.equal(await simulate._openSimulateAnimation(), 1);
-  try {
-    assert.equal(snapshot(), batches);
-  } finally {
-    figures._closedFigure(1);
-  }
-  assert.equal(calls.dispose, 1);
-  assert.deepEqual(snapshot(), []);
-}, { tags: ['unit', 'simulate'] });
-
 exports.MODULE_TESTS = tests;
+
+if(globalThis.gui_test_app) {
+  const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+  const { simulateMechanism, withSimulateAnimation, withSimulateProject } = require('../../../tester/fixtures/simulate');
+  tests.add('Web Ctrl+C retires Simulate value loading before sending options or evaluating a binding', async function(assert, fixtures) {
+    const { main } = gui_test_app;
+    const tester = PRDC_JSLAB_GUI_TESTER;
+    const values = fixtures['simulate-value-delivery'];
+    const requests = fixtures['simulate-request-observation'];
+    const model = 'CancelledValueLoading';
+    const source = [
+      'model ' + model, '  parameter Real gain = 1;', '  Real x(start=1, fixed=true);',
+      'equation', '  der(x)=-gain*x;', 'end ' + model + ';'
+    ].join('\n');
+    const minimize = async () => {
+      if(!await main.evaluate(() => jslab_web.window_manager.windows.get('simulate-window')?.minimized)) {
+        await main.click('[data-window-id="simulate-window"] .web-window-system-action[title-str="603"]');
+      }
+    };
+    await withSimulateProject(assert, model, source, open => open(async editor => {
+      try {
+        await minimize();
+        const options = 'gui-simulate-options-converter-held';
+        await values.hold(options);
+        await tester.submitCommand(main, 'await simulate(undefined, { run: true, parameters: { gain: 3 } });');
+        await tester.interruptAtOutput(main, options);
+        await values.release('The retired GUI option conversion rejected');
+        assert.deepEqual(await requests.status(), { open: [], cancel: [] });
+        assert.equal(await editor.evaluate(() => Boolean(win_simulate.compiler.worker || win_simulate.result)), false);
+
+        const binding = 'gui-simulate-binding-converter-held';
+        await values.hold(binding);
+        await tester.submitCommand(main, 'await simulate(undefined, { run: true });');
+        const opening = await assert.waitFor(async () => (await requests.status()).open[0],
+          'the real Simulate request reaches its host before binding conversion');
+        await editor.waitFor(() => win_simulate.automation_request?.compiling && !win_simulate.compiler.worker,
+          'the real Simulate request is waiting for the workspace binding');
+        await minimize();
+        await tester.interruptAtOutput(main, binding);
+        await values.release(null);
+        const cancelled = await assert.waitFor(async () => {
+          const state = await requests.status();
+          return state.open[0]?.result === false && state.cancel[0]?.result === true ? state : false;
+        }, 'the host settles the interrupted request and accepts its cancellation');
+        assert.deepEqual(cancelled, { open: [{ id: opening.id, result: false }], cancel: [{ id: opening.id, result: true }] });
+        const replay = await editor.evaluate(id => {
+          const { host } = win_simulate.platform;
+          return host.invoke('JSLAB_SIMULATE_ANIMATION', { request_id: id });
+        }, opening.id);
+        assert.equal(replay, false);
+
+        await tester.runWorkspaceTest({
+          name: 'retry the real solve and evaluate only the current binding',
+          timeout_ms: 70000,
+          fun: async function(assert, model) {
+            assert.equal(globalThis.gui_simulate_binding_reads, undefined);
+            assert.equal((await simulate(undefined, { run: true })).success, true);
+            assert.equal(gui_simulate_binding_reads, 1);
+            assert.equal(simulation.model, model);
+            assert.approx(simulation.get('x').at(-1), Math.exp(-2), 1e-5);
+          }
+        }, assert, model);
+      } finally {
+        if(await main.evaluate(() => win_main.evaluating)) {
+          await minimize();
+          await main.evaluate(() => win_main.command_window.code_input.focus());
+          await main.press('c', 2);
+          await main.waitFor(() => !win_main.evaluating, 'the unfinished Simulate command is interrupted');
+        }
+        await values.release(null);
+        await tester.runCommand(main, 'delete globalThis.gui_simulate_binding_reads;', 'gui-simulate-value-loading-cleaned');
+        if(await main.evaluate(() => jslab_web.window_manager.windows.get('simulate-window')?.minimized)) {
+          await main.click('#simulate-menu');
+        }
+      }
+    }), { start_time: 0, stop_time: 1, intervals: 20, tolerance: 1e-7 }, {
+      parameter_bindings: [['gain', '(globalThis.gui_simulate_binding_reads = (globalThis.gui_simulate_binding_reads || 0) + 1, 2)']]
+    });
+  }, { tags: ['gui', 'simulate', 'simulate-value-cancellation'], gui_requires: ['simulate-async-values'],
+    gui_overrides: ['simulate-request-observation', 'simulate-value-delivery'], timeout_ms: 120000 });
+
+  tests.add('Closing a Simulate figure during plot setup releases its scene and preserves an unrelated figure', async function(assert, fixtures) {
+    const { main } = gui_test_app;
+    const tester = PRDC_JSLAB_GUI_TESTER;
+    const survivor = 812;
+    const native = Boolean(globalThis.gui_desktop);
+    const window = wid => '[data-window-id=' + JSON.stringify(String(wid)) + ']';
+    const model = 'AnimationPendingPlot';
+    await withSimulateProject(assert, model, simulateMechanism(model), open => open(async editor => {
+      const independent = await tester.runWorkspaceTest({
+        name: 'open a real independent figure before playback',
+        web_ui_workspace: !native,
+        return_value: true,
+        fun: async function(assert, fid) {
+          jsl.inter.figures.figure(fid);
+          const figure = jsl.inter.figures.getFigure(fid);
+          await figure.ready;
+          return figure.wid;
+        }
+      }, assert, survivor);
+      try {
+        if(!native) await main.click(window(independent) + ' .web-window-system-action[title-str="603"]');
+        await editor.click('#simulate-simulate');
+        await editor.waitVisible('#simulate-animation[aria-disabled="false"]');
+        await fixtures['simulate-scene-delivery'](async scene => {
+          const original = (await scene.status()).figures;
+          assert.ok(original.includes(String(survivor)));
+          await editor.click('#simulate-animation');
+          const pending = await assert.waitFor(async () => (await scene.status()).plot,
+            'the real animation figure renders while its playback setup waits', 30000);
+          assert.equal((await scene.status()).disposed, false);
+          await editor.waitFor(() => win_simulate._animation_openings.size === 1,
+            'Simulate is waiting for the animation figure to finish opening');
+          if(native) {
+            await tester.runCommand(main, 'await close(' + pending.fid + ');', 'gui-simulate-pending-figure-closed');
+          } else {
+            await main.click(window(pending.wid) + ' .web-window-system-action.close');
+          }
+          await assert.waitFor(async () => (await scene.status()).disposed, 'closing the figure disposes its live scene');
+          await editor.waitFor(() => win_simulate._animation_openings.size === 0,
+            'closing the figure settles its pending animation setup');
+          assert.deepEqual((await scene.status()).figures, original);
+          await scene.release();
+          assert.deepEqual((await scene.status()).figures, original);
+        }, { holdPlot: true });
+      } finally {
+        await tester.runWorkspaceTest({
+          name: 'close the independent figure',
+          web_ui_workspace: !native,
+          fun: async function(assert, fid) { await close(fid); }
+        }, assert, survivor);
+      }
+    }), { stop_time: 0.4, intervals: 20 });
+  }, { tags: ['gui', 'simulate', 'simulate-animation-cancellation'], gui_overrides: ['simulate-scene-delivery'], timeout_ms: 130000 });
+
+  tests.add('Ctrl+C disposes a late scene from a cancelled Simulate script and rejects another animation for it', async function(assert, fixtures) {
+    const { main } = gui_test_app;
+    const tester = PRDC_JSLAB_GUI_TESTER;
+    const requests = fixtures['simulate-request-observation'];
+    const name = 'AnimationCancelledScript';
+    const marker = 'gui-simulate-script-scene-pending';
+    const native = Boolean(globalThis.gui_desktop);
+    const focusCommandWindow = async () => {
+      if(native) {
+        await main.evaluate(() => win_main.platform.host.send('MainProcess', 'focus-win'));
+        await main.waitFor(() => document.hasFocus(), 'the Command Window receives interruption');
+      } else if(!await main.evaluate(() => jslab_web.window_manager.windows.get('simulate-window')?.minimized)) {
+        await main.click('[data-window-id="simulate-window"] .web-window-system-action[title-str="603"]');
+      }
+    };
+    await withSimulateProject(assert, name, simulateMechanism(name), open => open(async editor => {
+      try {
+        await fixtures['simulate-scene-delivery'](async scene => {
+          const before = (await scene.status()).figures;
+          try {
+            await tester.submitCommand(main, 'disp(' + JSON.stringify(marker) + '); ' +
+              'await simulate(undefined, { run: true, animation: { play: false } });');
+            const request = await assert.waitFor(async () => (await requests.status()).open[0],
+              'the script owns a Simulate request');
+            await assert.waitFor(async () => (await scene.status()).ready, 'the compiled script loads its real animation scene', 90000);
+            const pending = await scene.status();
+            assert.equal(pending.aborted, false);
+            assert.deepEqual(pending.figures, before);
+            await focusCommandWindow();
+            await tester.interruptAtOutput(main, marker);
+            let cancellation;
+            try {
+              await assert.waitFor(async () => {
+                const status = await requests.status();
+                cancellation = {
+                  scene: await scene.status(),
+                  cancel: status.cancel.find(item => item.id === request.id),
+                  open: status.open.find(item => item.id === request.id)
+                };
+                return cancellation.scene.aborted && cancellation.open?.result === false;
+              }, 'the host and pending scene settle the interrupted request');
+            } catch(error) {
+              throw new Error(error.message + '\n' + JSON.stringify(cancellation), { cause: error });
+            }
+            const replay = await editor.evaluate(id => win_simulate.platform.host.invoke(
+              'JSLAB_SIMULATE_ANIMATION', { request_id: id }), request.id);
+            assert.equal(replay, false);
+            assert.equal((await scene.status()).requests, 1);
+            await scene.release();
+            await assert.waitFor(async () => (await scene.status()).disposed, 'the late scene releases its native resources');
+            assert.deepEqual((await scene.status()).figures, before);
+            await tester.runCommand(main, '', 'gui-simulate-cancelled-script-finished');
+          } finally {
+            if(await main.evaluate(() => win_main.evaluating)) {
+              await focusCommandWindow();
+              await tester.interruptAtOutput(main, marker);
+            }
+          }
+        });
+      } finally {
+        if(!native && await main.evaluate(() => jslab_web.window_manager.windows.get('simulate-window')?.minimized)) {
+          await main.click('#simulate-menu');
+        }
+      }
+    }), { stop_time: 0.4, intervals: 20 });
+  }, { tags: ['gui', 'simulate', 'simulate-animation-cancellation'],
+    gui_overrides: ['simulate-scene-delivery', 'simulate-request-observation'], timeout_ms: 130000 });
+  tests.add('A retained Simulate export snapshot releases its meshes when the figure closes', async function(assert, fixtures) {
+    const name = 'AnimationExportCleanup';
+    await withSimulateProject(assert, name, simulateMechanism(name), open => open(async editor => {
+      await editor.click('#simulate-simulate');
+      await editor.waitVisible('#simulate-animation[aria-disabled="false"]');
+      await fixtures['simulate-scene-delivery'](async scene => {
+        const { figures } = await scene.status();
+        await editor.click('#simulate-animation');
+        await assert.waitFor(async () => (await scene.status()).ready, 'the compiled model creates its real rigid scene');
+        await scene.release();
+        await withSimulateAnimation(assert, name + '.jslmo', async (_surface, animation) => {
+          const meshes = await scene.retainSnapshot(animation.wid);
+          assert.ok(meshes.length > 0);
+          assert.ok(meshes.every(mesh => mesh.id && mesh.vertices > 0));
+          assert.equal((await scene.status()).disposed, false);
+        });
+        await assert.waitFor(async () => (await scene.status()).disposed, 'closing the figure disposes its rigid scene');
+        assert.deepEqual(await scene.readRetainedSnapshot(), []);
+        assert.deepEqual((await scene.status()).figures, figures);
+      });
+    }), { stop_time: 0.4, intervals: 20 });
+  }, { tags: ['gui', 'simulate', 'simulate-animation-cancellation'], gui_overrides: ['simulate-scene-delivery'], timeout_ms: 130000 });
+  tests.add('Simulate coalesces camera drags and retires playback when the figure closes', async function(assert, fixtures) {
+    const name = 'AnimationCameraCleanup';
+    const plot = '#figure-content .plot-cont';
+    const shift = { modifiers: 8 };
+    await withSimulateProject(assert, name, simulateMechanism(name), open => open(async editor => {
+      await editor.click('#simulate-simulate');
+      await editor.waitVisible('#simulate-animation[aria-disabled="false"]');
+      const metadata = await editor.evaluate(() => ({ names: win_simulate.result.columns, units: win_simulate.result.units || {} }));
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'verify the compiled mechanism publishes its workspace variables and animation scene',
+        fun: function(assert, name, metadata) {
+          assert.equal(simulation.model, name);
+          assert.ok(simulation.names.includes('time'));
+          assert.ok(simulation.names.length > 7);
+          assert.deepEqual(simulation.names, metadata.names);
+          assert.equal(simulation.get('time'), simulation.time);
+          assert.deepEqual(simulation.units, metadata.units);
+          assert.ok(simulation.time.every(Number.isFinite));
+          assert.approx(simulation.time.at(-1), 0.4, 1e-6);
+          assert.ok(/<shape\b/.test(simulation.scene.xml));
+          const animation = jsl.inter.env._simulateAnimationData({});
+          assert.equal(animation.xml, simulation.scene.xml);
+          assert.equal(animation.variables, simulation.variables);
+          assert.equal(animation.length, simulation.time.length);
+          const scene = simulation.scene;
+          try {
+            simulation.scene = null;
+            assert.equal(jsl.inter.env._simulateAnimationData({}), null);
+          } finally {
+            simulation.scene = scene;
+          }
+        }
+      }, assert, name, metadata);
+      await fixtures['simulate-scene-delivery'](async scene => {
+        const { figures } = await scene.status();
+        await editor.click('#simulate-animation');
+        await assert.waitFor(async () => (await scene.status()).ready, 'the real scene is ready for playback');
+        await scene.release();
+        await withSimulateAnimation(assert, name + '.jslmo', async (surface, animation) => {
+          await surface.waitFor(() => window.plot?.plot_cont?._fullLayout?.scene?.aspectmode === 'manual',
+            'the 3D camera completes its initial layout');
+          const before = await scene.watchCamera(animation.wid);
+          const axes = ['x', 'y', 'z'];
+          await scene.includeManagedCameraState();
+          await surface.withPointerDrag(plot, async move => {
+            assert.deepEqual(await scene.moveCameraInOneFrame([5, 10, 20]), before);
+            const after = await assert.waitFor(async () => {
+              const current = await scene.cameraPosition();
+              return axes.some(axis => current.center[axis] !== before.center[axis]) && current;
+            }, 'the scheduled frame changes the camera');
+            const radius = Math.hypot(...axes.map(axis => before.eye[axis] - before.center[axis]));
+            const distance = Math.hypot(...axes.map(axis => after.center[axis] - before.center[axis]));
+            assert.approx(distance, 40 * radius / before.height, 1e-8);
+
+            await scene.deliverLostCameraCapture();
+            await move(30, 0);
+            await surface.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            assert.deepEqual(await scene.cameraPosition(), after);
+          }, shift);
+          await scene.removeManagedCameraState();
+
+          const layout = () => surface.evaluate(() => {
+            const { aspectratio, camera } = window.plot.plot_cont._fullLayout.scene;
+            return { scale: aspectratio.x, projection: camera.projection.type };
+          });
+          const initial = await layout();
+          assert.equal(initial.projection, 'orthographic');
+          await surface.scroll(plot, -480);
+          const zoomed = await assert.waitFor(async () => {
+            const current = await layout();
+            return current.scale > initial.scale && current;
+          }, 'wheel zoom increases the orthographic layout scale');
+          assert.approx(zoomed.scale / initial.scale, Math.exp(0.18), 1e-5);
+          await surface.scroll(plot, 480);
+          await assert.waitFor(async () => Math.abs((await layout()).scale - initial.scale) < 1e-6,
+            'opposite wheel input restores the displayed scale');
+
+          await surface.selectOption('.ui-animation-speed', '0.25');
+          if(!(await scene.cameraStatus()).playing) await surface.click('.ui-animation-play');
+          assert.equal((await scene.cameraStatus()).playing, true);
+        });
+        await assert.waitFor(async () => (await scene.status()).disposed, 'closing the playing figure disposes the scene');
+        const closed = await scene.cameraStatus();
+        assert.deepEqual(closed, { playing: false, disposed: true });
+        assert.deepEqual(await scene.deliverLatePlayback(), closed);
+        assert.deepEqual((await scene.status()).figures, figures);
+      });
+    }), { stop_time: 0.4, intervals: 20 });
+  }, { tags: ['gui', 'simulate', 'simulate-animation-cancellation'], gui_overrides: ['simulate-scene-delivery'], timeout_ms: 130000 });
+  tests.add('Unloading a Simulate figure renderer releases its camera listener and scene', async function(assert, fixtures) {
+    const name = 'AnimationRendererCleanup';
+    await withSimulateProject(assert, name, simulateMechanism(name), open => open(async editor => {
+      await editor.click('#simulate-simulate');
+      await editor.waitVisible('#simulate-animation[aria-disabled="false"]');
+      await fixtures['simulate-scene-delivery'](async scene => {
+        const { figures } = await scene.status();
+        await editor.click('#simulate-animation');
+        await assert.waitFor(async () => (await scene.status()).ready, 'the real animation scene is ready');
+        await scene.release();
+        await withSimulateAnimation(assert, name + '.jslmo', async (surface, animation) => {
+          await scene.watchCamera(animation.wid);
+          const listeners = await scene.cameraRelayoutListeners();
+          assert.ok(listeners > 0);
+          await surface.evaluate(() => {
+            dispatchEvent(new Event('resize'));
+            location.replace('about:blank');
+          });
+          await surface.waitFor(() => location.href === 'about:blank', 'the displayed figure document is unloaded');
+          await assert.waitFor(async () => (await scene.status()).disposed, 'unloading the figure document releases the scene');
+          assert.ok(await scene.cameraRelayoutListeners() < listeners);
+          const closed = await scene.cameraStatus();
+          assert.deepEqual(closed, { playing: false, disposed: true });
+          assert.deepEqual(await scene.deliverLatePlayback(), closed);
+        });
+        assert.deepEqual((await scene.status()).figures, figures);
+      });
+    }), { stop_time: 0.4, intervals: 20 });
+  }, { tags: ['gui', 'simulate', 'simulate-animation-cancellation'], gui_overrides: ['simulate-scene-delivery'], timeout_ms: 130000 });
+}

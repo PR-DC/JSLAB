@@ -8,487 +8,297 @@
 const { selectSimulateEntry } = require('./browser-test-utils');
 
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-var tests = new PRDC_JSLAB_TESTS();
-if(!globalThis.gui_browser) {
-  exports.MODULE_TESTS = tests;
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+const tests = new PRDC_JSLAB_TESTS();
+exports.MODULE_TESTS = tests;
+
+if(globalThis.gui_test_app) {
+  const { withSimulateProject } = require('../../../tester/fixtures/simulate');
+
+  const cachedCompilerFiles = () => gui_test_app.main.evaluate(async () => {
+    const entry = await jslab_web.bridge.getSimulateLibraryURL();
+    const response = await fetch(new URL('../manifest.json', entry));
+    const manifest = await response.json();
+    const cache = await caches.open('openmodelica-jslab-binary-v1');
+    const [solver, library] = await Promise.all([
+      'omc/OpenModelicaCompiler_bg.wasm', 'packages/' + manifest.standard_library.archive
+    ].map(file => cache.match(new URL('/.jslab-sdk-binary/' + manifest.files[file], entry).href)));
+    return { solver: Boolean(solver), library: Boolean(library) };
+  });
+
+  tests.add('Simulate resolves a live binding and publishes results before the script resumes', async function(assert, fixtures) {
+    const model = 'WorkspaceDecay';
+    const source = `model ${model}
+  parameter Real gain = 1;
+  Real x(start=1, fixed=true);
+equation
+  der(x) = -gain*x;
+end ${model};`;
+    const requestStart = globalThis.gui_requests?.length;
+    const tester = PRDC_JSLAB_GUI_TESTER;
+    const requests = fixtures['simulate-request-observation'];
+    await withSimulateProject(assert, model, source, open => open(async editor => {
+      await tester.runWorkspaceTest({
+        name: 'solve with a real workspace binding and read its published series in the same command',
+        timeout_ms: 120000,
+        fun: async function(assert, model) {
+          globalThis.gui_simulate_decay_gain = 2;
+          try {
+            assert.equal((await simulate(undefined, { run: true })).success, true);
+            const positions = simulation.get('x');
+            assert.equal(simulation.model, model);
+            assert.ok(positions.length >= 21 && positions.every(Number.isFinite));
+            assert.approx(positions.at(-1), Math.exp(-2), 1e-5);
+          } finally {
+            delete globalThis.gui_simulate_decay_gain;
+          }
+        }
+      }, assert, model);
+      const { open: [completed] } = await requests.status();
+      assert.ok(completed?.id && completed.result === true);
+      const replay = await editor.evaluate(async requestId => {
+        const { host } = win_simulate.platform;
+        const payload = { request_id: requestId };
+        const binding = await host.invoke('JSLAB_SIMULATE_RESOLVE', { ...payload,
+          expression: 'globalThis.gui_retired_simulate_binding_was_read = true' });
+        const publish = await host.invoke('JSLAB_SIMULATE_RESULT', { ...payload, model_name: 'Retired replay', result: win_simulate.result });
+        const animation = await host.invoke('JSLAB_SIMULATE_ANIMATION', payload);
+        return { binding: binding?.success, publish, animation,
+          samples: win_simulate.result?.data?.x?.length,
+          messageError: Boolean(document.querySelector('#simulate-output .error')) };
+      }, completed.id);
+      const { samples, ...outcome } = replay;
+      assert.deepEqual(outcome, { binding: false, publish: false, animation: false, messageError: false });
+      assert.ok(samples >= 21);
+      await tester.runWorkspaceTest({
+        name: 'retired requests leave the published solution and workspace intact',
+        fun: function(assert, model) {
+          assert.equal(simulation.model, model);
+          assert.equal(globalThis.gui_retired_simulate_binding_was_read, undefined);
+          assert.approx(simulation.get('x').at(-1), Math.exp(-2), 1e-5);
+        }
+      }, assert, model);
+    }), { start_time: 0, stop_time: 1, intervals: 20, tolerance: 1e-7, solver: 'dassl' },
+    { parameter_bindings: [['gain', 'gui_simulate_decay_gain']] });
+    if(requestStart !== undefined) {
+      assert.deepEqual(gui_requests.slice(requestStart).filter(url => /\/packages\/[^/?]+\.zip/.test(url)), []);
+      assert.equal((await cachedCompilerFiles()).solver, true);
+    }
+  }, { tags: ['gui', 'simulate', 'simulate-live-result'], gui_overrides: ['simulate-request-observation'], timeout_ms: 160000 });
+
+  tests.add('Simulate solves a standard-library model again after closing and reopening the window', async function(assert) {
+    const model = 'StandardLibraryReopen';
+    const source = `model ${model}
+  Modelica.Blocks.Sources.Constant inputSignal(k=3);
+  Modelica.Blocks.Math.Gain gain(k=2);
+equation
+  connect(inputSignal.y,gain.u);
+end ${model};`;
+    const web = Boolean(globalThis.gui_requests);
+    const assets = from => gui_requests.slice(from)
+      .filter(url => /OpenModelicaCompiler_bg\.wasm|\/packages\/[^/?]+\.zip/.test(url));
+    const initialCache = web ? await cachedCompilerFiles() : null;
+    await withSimulateProject(assert, model, source, async open => {
+      for(const attempt of [0, 1]) {
+        const requestStart = globalThis.gui_requests?.length;
+        await open(async editor => {
+          assert.equal(await editor.evaluate(() => Boolean(win_simulate.compiler.worker)), false);
+          if(web) assert.deepEqual(assets(requestStart), []);
+          await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+            name: 'run the Modelica constant and gain through the visible Command Window',
+            timeout_ms: 120000,
+            fun: async function(assert, model) {
+              assert.equal((await simulate(undefined, { run: true })).success, true);
+              const values = simulation.get('gain.y');
+              assert.equal(simulation.model, model);
+              assert.ok(values.length >= 11 && values.every(value => value === 6));
+            }
+          }, assert, model);
+          const state = await editor.evaluate(() => ({ worker: Boolean(win_simulate.compiler.worker),
+            result: Boolean(win_simulate.result), error: Boolean(document.querySelector('#simulate-output .error')) }));
+          assert.deepEqual(state, { worker: true, result: true, error: false });
+        });
+        if(web) {
+          const requests = assets(requestStart);
+          assert.equal(requests.filter(url => url.includes('OpenModelicaCompiler_bg.wasm')).length, attempt || initialCache.solver ? 0 : 1);
+          assert.equal(requests.filter(url => /\/packages\/[^/?]+\.zip/.test(url)).length, attempt || initialCache.library ? 0 : 1);
+          assert.deepEqual(await cachedCompilerFiles(), { solver: true, library: true });
+        }
+      }
+    }, { start_time: 0, stop_time: 1, intervals: 10, tolerance: 1e-8, solver: 'dassl' });
+  }, { tags: ['gui', 'simulate', 'simulate-library-reopen'], timeout_ms: 250000 });
+}
+
+if(!globalThis.gui_browser || globalThis.process_arguments?.includes('--test-shared')) {
   return;
 }
 
-tests.add('Web Ctrl+C cancels the pending Simulate picker request', async function(assert) {
-  await gui_browser.evaluate(() => {
-    const app = jslab_web;
-    const file = '/workspace/cancelled-picker.jslmo';
-    app.fs.writeTextFileSync(file, JSON.stringify({ format: 'JSLAB Simulate', version: 1,
-      source: 'model CancelledPicker\nend CancelledPicker;' }));
-    const original = app.files._showOpenDialog;
-    globalThis.restoreSimulatePicker = () => {
-      app.files._showOpenDialog = original;
-      delete globalThis.finishSimulatePicker;
-      delete globalThis.restoreSimulatePicker;
-    };
-    app.files._showOpenDialog = () => new Promise(resolve => {
-      globalThis.finishSimulatePicker = () => resolve([file]);
-    });
-    void app.sandbox_api.evaluate('await simulate(undefined, {run:true});').catch(() => {});
-  });
-  try {
-    await gui_browser.waitFor(() => typeof finishSimulatePicker === 'function', 'Simulate picker is waiting');
-    await gui_browser.evaluate(() => {
-      getSelection().removeAllRanges();
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }));
-    });
-    await gui_browser.waitFor(() => Array.from(jslab_web.windows._simulate_requests.requests.values())
-      .some(request => request.cancelled), 'sandbox cancelled its outstanding picker');
-  } finally {
-    await gui_browser.evaluate(() => {
-      globalThis.finishSimulatePicker?.();
-      globalThis.restoreSimulatePicker?.();
-    });
-  }
-  await gui_browser.waitFor(() => !jslab_web.windows._simulate_requests.requests.size && !jslab_web.main.evaluating,
-    'cancelled Simulate request settled');
-  assert.equal(await gui_browser.evaluate(() => jslab_web.window_manager.windows.has('simulate-window')), false);
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 25000 });
-
-tests.add('Web Simulate opens the shared editor without downloading the solver or standard library', async function(assert) {
-  const opened = await gui_browser.evaluate(async () => {
-    const files = jslab_web.files;
-    const pick = files._showOpenDialog;
-    var picker_calls = 0;
-    files._showOpenDialog = async () => {
-      picker_calls++;
-      return false;
-    };
-    try {
-      await jslab_web.platform.host.send('MainProcess', 'show-simulate');
-      return { window: jslab_web.window_manager.windows.has('simulate-window'), picker_calls };
-    } finally {
-      files._showOpenDialog = pick;
-    }
-  });
-  assert.deepEqual(opened, { window: true, picker_calls: 0 });
-  await gui_browser.evaluate(async () => {
-    const project = '/workspace/on-demand.jslmo';
-    jslab_web.fs.writeTextFileSync(project, JSON.stringify({ format: 'JSLAB Simulate', version: 1,
-      source: 'model OnDemand\nend OnDemand;' }));
-    await jslab_web.platform.host.send('MainProcess', 'show-simulate', project);
-  });
-  await gui_browser.waitFor(() => {
-    const frame = jslab_web.window_manager.windows.get('simulate-window')?.iframe.contentWindow;
-    return !!frame?.win_simulate && !frame.win_simulate.busy;
-  }, 'Simulate model editor', 30000);
-  const state = await gui_browser.evaluate(async () => {
-    const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-    const api = await frame.__JSLAB_WEB_SIMULATE_READY__;
-    return { controller: api.controller.constructor.name, filepath: api.controller.file_path,
-      workersStarted: !!api.controller.compiler.worker,
-      caches: await caches.keys(),
-      title: frame.document.title,
-      blocks: frame.document.querySelectorAll('#simulate-library-items button').length };
-  });
-  assert.equal(state.controller, 'PRDC_JSLAB_WIN_SIMULATE');
-  assert.equal(state.filepath, '/workspace/on-demand.jslmo');
-  assert.equal(state.workersStarted, false);
-  assert.equal(state.caches.includes('openmodelica-jslab-binary-v1'), false);
-  assert.equal(state.title, 'JSLAB / SIMULATE');
-  await gui_browser.evaluate(() => {
-    const win = jslab_web.window_manager.windows.get('simulate-window');
-    win.iframe.contentDocument.getElementById('simulate-stop-time').value = '45';
-    win.header.querySelector('button.close').click();
-  });
-  await gui_browser.waitFor(() => {
-    const doc = jslab_web.window_manager.windows.get('simulate-window')?.iframe.contentDocument;
-    return doc?.getElementById('close-dialog-cont').hidden === false;
-  }, 'Simulate prompts before closing its managed window');
-  await gui_browser.evaluate(() => {
-    const doc = jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument;
-    doc.getElementById('close-dialog-cancel').click();
-  });
-  await gui_browser.waitFor(() => jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument
-    .getElementById('close-dialog-cont').hidden, 'Simulate stays open after Cancel');
-  await gui_browser.evaluate(() => {
-    const win = jslab_web.window_manager.windows.get('simulate-window');
-    win.header.querySelector('button.close').click();
-    win.iframe.contentDocument.getElementById('close-dialog-discard').click();
-  });
-  await gui_browser.waitFor(() => !jslab_web.window_manager.windows.has('simulate-window'),
-    'Discard closes the Simulate frame');
-  await gui_browser.evaluate(() => jslab_web.windows._openSimulateWindow());
-  assert.equal(await gui_browser.evaluate(() => {
-    jslab_web.window_manager.windows.get('simulate-window').header.querySelector('button.close').click();
-    return jslab_web.window_manager.windows.has('simulate-window');
-  }), false);
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 45000 });
-
-tests.add('Web Simulate browses concrete nested blocks and hides implementation categories without starting the solver', async function(assert) {
-  await gui_browser.evaluate(() => void jslab_web.windows._openSimulateWindow());
-  await gui_browser.waitFor(() => !!jslab_web.window_manager.windows.get('simulate-window')?.iframe.contentWindow.win_simulate,
-    'base-class browser', 30000);
-  await gui_browser.evaluate(() => {
-    const doc = jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument;
-    doc.getElementById('simulate-library-open').click();
-  });
-  for(const type of ['Modelica.Blocks', 'Modelica.Blocks.Sources']) {
-    await gui_browser.evaluate(type => {
-      globalThis.web_base_class_folder = type;
-    }, type);
-    await gui_browser.waitFor(() => !!jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument
-      .querySelector('[data-library-type="' + globalThis.web_base_class_folder + '"]'), 'library folder');
-    await gui_browser.evaluate(type => jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument
-      .querySelector('[data-library-type="' + type + '"]').click(), type);
-  }
-  await gui_browser.waitFor(() => !!jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument
-    .querySelector('[data-library-type="Modelica.Blocks.Sources.BooleanConstant"] svg'), 'offline concrete block drawing');
-  const states = await gui_browser.evaluate(async () => {
-    const result = [];
-    const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-    for(const [lang, label] of [['en', 'Boolean constant'], ['rs', 'Logička konstanta'], ['rsc', 'Логичка константа']]) {
-      jslab_web.changeLanguage(lang);
-      await Promise.resolve();
-      const button = frame.document.querySelector('#simulate-library-items [data-library-type="Modelica.Blocks.Sources.BooleanConstant"]');
-      result.push({ lang, label, text: button.textContent, description: button.title, disabled: button.disabled,
-        worker: !!frame.win_simulate.compiler.worker });
-    }
-    jslab_web.changeLanguage('en');
-    frame.document.getElementById('simulate-library-close').click();
-    return result;
-  });
-  for(const state of states) {
-    assert.ok(state.text.includes(state.label), JSON.stringify(state));
-    assert.equal(state.disabled, false);
-    assert.equal(state.worker, false);
-    assert.ok(state.description.length > 10);
-  }
-  const layout = await gui_browser.evaluate(() => {
-    const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-    frame.document.getElementById('simulate-library-open').click();
-    const tree = frame.document.getElementById('simulate-library-categories');
-    const results = frame.document.getElementById('simulate-library-items');
-    const left = tree.getBoundingClientRect();
-    const right = results.getBoundingClientRect();
-    const state = { left: left.left, left_end: left.right, right: right.left,
-      height: right.height, categories: tree.querySelectorAll('[role="treeitem"]').length,
-      folders_on_right: results.querySelectorAll('[data-library-type="Modelica.Blocks.Interfaces"]').length };
-    frame.document.getElementById('simulate-library-close').click();
-    return state;
-  });
-  assert.ok(layout.categories > 15, JSON.stringify(layout));
-  assert.ok(layout.right > layout.left_end && layout.height > 100, JSON.stringify(layout));
-  assert.equal(layout.folders_on_right, 0);
-  assert.equal(gui_requests.filter(url => /OpenModelicaCompiler_bg\.wasm|\/packages\/[^/?]+\.zip/.test(url)).length, 0);
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 45000 });
-
-tests.add('Web Simulate resolves live workspace expressions and publishes a real solver result before the script continues', async function(assert) {
-  await gui_browser.evaluate(() => {
-    const project = { format: 'JSLAB Simulate', version: 1,
-      source: 'model BrowserDecay\n parameter Real gain = 1;\n Real x(start=1, fixed=true);\nequation\n der(x) = -gain*x;\nend BrowserDecay;',
-      parameter_bindings: [['gain', 'web_sim_gain']],
-      simulation: { start_time: 0, stop_time: 1, intervals: 20, tolerance: 1e-7, solver: 'dassl' } };
-    jslab_web.fs.writeTextFileSync('/workspace/browser-decay.jslmo', JSON.stringify(project));
-    globalThis.web_simulation_check = { running: true };
-    jslab_web.sandbox_api.evaluate('var web_sim_gain = 2; await simulate("/workspace/browser-decay.jslmo", {run:true}); ' +
-      'var web_sim_result = simulation.get("x").at(-1); web_sim_result;')
-      .then(result => {
-        globalThis.web_simulation_check = { running: false, result };
-      },
-      error => {
-        globalThis.web_simulation_check = { running: false, error: String(error.stack || error) };
-      });
-  });
-  await gui_browser.waitFor(() => !globalThis.web_simulation_check.running, 'real browser simulation', 120000);
-  const state = await gui_browser.evaluate(async () => {
-    const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-    const binary = await caches.open('openmodelica-jslab-binary-v1');
-    const simulation = jslab_web._simulation_result;
-    const replay = await jslab_web.sandbox_api.publishSimulation({ ...simulation, model_name: 'Retired replay' });
-    const binding_replay = await jslab_web.bridge.resolveSimulateValue('web_sim_gain', simulation.request_id);
-    const api = jslab_web.ui_sandbox_api;
-    const open = api.openSimulationAnimation;
-    let animation_replay;
-    try {
-      api.openSimulationAnimation = () => { throw Error('A retired request reached the animation sandbox'); };
-      animation_replay = await jslab_web.bridge.openSimulationAnimation({ request_id: simulation.request_id }, frame);
-    } finally {
-      api.openSimulationAnimation = open;
-    }
-    return { ...globalThis.web_simulation_check,
-      request_id: simulation.request_id, replay, binding_replay, animation_replay,
-      compiled: frame.win_simulate.result?.success,
-      dataLength: frame.win_simulate.result?.data?.x?.length,
-      cacheFiles: (await binary.keys()).length,
-      messages: frame.document.getElementById('simulate-output').textContent };
-  });
-  assert.equal(state.error, undefined);
-  assert.equal(state.result.ok, true);
-  assert.ok(state.request_id);
-  assert.equal(state.replay, false);
-  assert.equal(state.binding_replay.success, false);
-  assert.equal(state.animation_replay, false);
-  assert.ok(Math.abs(state.result.value - Math.exp(-2)) < 1e-5);
-  assert.equal(state.cacheFiles, 1, 'A model without standard-library classes needs only the solver binary');
-  assert.ok(state.dataLength >= 21);
-  assert.ok(!state.messages.includes('WebAssembly'));
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 150000 });
-
-tests.add('Web Simulate loads the pinned standard library only when library blocks are simulated', async function(assert) {
-  await gui_browser.evaluate(() => {
-    const project = { format: 'JSLAB Simulate', version: 1,
-      source: 'model BrowserLibrary\n Modelica.Blocks.Sources.Constant inputSignal(k=3);\n' +
-        ' Modelica.Blocks.Math.Gain gain(k=2);\nequation\n connect(inputSignal.y,gain.u);\nend BrowserLibrary;',
-      simulation: { start_time: 0, stop_time: 1, intervals: 10, tolerance: 1e-8, solver: 'dassl' } };
-    jslab_web.fs.writeTextFileSync('/workspace/browser-library.jslmo', JSON.stringify(project));
-    globalThis.web_simulation_check = { running: true };
-    jslab_web.sandbox_api.evaluate('await simulate("/workspace/browser-library.jslmo", {run:true}); simulation.get("gain.y").at(-1);')
-      .then(result => {
-        globalThis.web_simulation_check = { running: false, result };
-      },
-      error => {
-        globalThis.web_simulation_check = { running: false, error: String(error.stack || error) };
-      });
-  });
-  await gui_browser.waitFor(() => !globalThis.web_simulation_check.running, 'standard-library browser simulation', 120000);
-  const result = await gui_browser.evaluate(() => globalThis.web_simulation_check);
-  assert.equal(result.error, undefined);
-  assert.equal(result.result.value, 6);
-  assert.equal(gui_requests.filter(url => url.includes('OpenModelicaCompiler_bg.wasm')).length, 1);
-  assert.equal(gui_requests.filter(url => /\/packages\/[^/?]+\.zip/.test(url)).length, 1);
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 150000 });
-
-tests.add('Web Simulate reuses solver and library downloads after its window and compiler worker are recreated', async function(assert) {
-  const before = gui_requests.filter(url => /OpenModelicaCompiler_bg\.wasm|\/packages\/[^/?]+\.zip/.test(url)).length;
-  await gui_browser.evaluate(() => {
-    jslab_web.window_manager.close('simulate-window');
-    globalThis.web_simulation_check = { running: true };
-    jslab_web.sandbox_api.evaluate('await simulate("/workspace/browser-library.jslmo", {run:true}); simulation.get("gain.y").at(-1);')
-      .then(result => {
-        globalThis.web_simulation_check = { running: false, result };
-      },
-      error => {
-        globalThis.web_simulation_check = { running: false, error: String(error.stack || error) };
-      });
-  });
-  await gui_browser.waitFor(() => !globalThis.web_simulation_check.running, 'recreated cached browser compiler', 120000);
-  const result = await gui_browser.evaluate(() => globalThis.web_simulation_check);
-  assert.equal(result.error, undefined);
-  assert.equal(result.result.value, 6);
-  assert.equal(gui_requests.filter(url => /OpenModelicaCompiler_bg\.wasm|\/packages\/[^/?]+\.zip/.test(url)).length, before);
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 150000 });
-
-tests.add('Web Simulate runs the shipped 6-DOF project through its GUI and exports finite mechanism signals', async function(assert) {
+tests.add('Web Simulate solves the shipped 6-DOF project and preserves its live playback controls', async function(assert) {
   const fs = require('fs');
   const path = require('path');
   const project = JSON.parse(fs.readFileSync(path.join(app_path, 'examples/resources/simulate-6dof.jslmo'), 'utf8'));
-  await gui_browser.evaluate(() => {
-    globalThis.web_simulation_check = { running: true };
-    jslab_web.sandbox_api.evaluate('await getExamples(); await simulate("/workspace/examples/resources/simulate-6dof.jslmo", {run:true}); simulation.time.length;')
-      .then(result => {
-        globalThis.web_simulation_check = { running: false, result };
-      },
-      error => {
-        globalThis.web_simulation_check = { running: false, error: String(error.stack || error) };
-      });
-  });
-  await gui_browser.waitFor(() => !globalThis.web_simulation_check.running, 'browser 6-DOF simulation', 180000);
-  const state = await gui_browser.evaluate(() => {
-    const controller = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow.win_simulate;
-    const names = ['time',
-      ...[1, 2, 3, 4, 5, 6].flatMap(index => ['phi', 'w', 'a'].map(field => 'drive' + index + '.' + field)),
-      ...[1, 2, 3, 4, 5, 6].map(index => 'leg' + index + '.revolute.tau'),
-      ...['v_0', 'a_0', 'z_a', 'w_a'].flatMap(field => [1, 2, 3].map(index => 'M.' + field + '[' + index + ']'))];
-    return { ...globalThis.web_simulation_check,
-      variables: controller.result?.columns?.length,
-      selected: Object.fromEntries(names.map(name => [name, Array.from(controller.result?.data?.[name] || [])])),
-      messages: controller.output.textContent };
-  });
-  assert.equal(state.error, undefined);
-  assert.equal(state.result.value, 1007);
-  assert.ok(state.variables >= 4640);
-  for(const [name, series] of Object.entries(state.selected)) {
-    assert.equal(series.length, 1007, name);
-    assert.ok(series.every(Number.isFinite), name);
-  }
-  const reference = process.argv.find(value => value.startsWith('--reference='));
-  if(reference) {
-    const { PRDC_JSLAB_SIMULATE_NATIVE_REFERENCE } = require('../../simulate/tests/simulate-native-reference');
-    const comparison = PRDC_JSLAB_SIMULATE_NATIVE_REFERENCE.compare(
-      path.resolve(reference.slice(12)), project.source, state.selected, project.simulation);
-    fs.writeFileSync(path.join(app_path, 'temp/simulate-browser-native-parity.json'), JSON.stringify(comparison, null, 2));
-    assert.ok(comparison.success, JSON.stringify(comparison.differences.filter(item => item.failures)));
-    console.log('Browser/native 6-DOF maximum difference: ' + comparison.maximum_absolute_difference);
-  }
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 210000 });
-
-tests.add('Web 6-DOF playback preserves camera zoom and panning during live rotation and restarts from the end', async function(assert) {
-  await gui_browser.resizeViewport(1440, 1000);
-  await gui_browser.evaluate(() => {
-    const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-    frame.document.getElementById('simulate-animation').click();
-  });
-  await gui_browser.waitFor(() => Array.from(jslab_web.window_manager.windows.values()).some(win =>
-    win.title === 'simulate-6dof.jslmo' && win.iframe.contentDocument?.querySelector('input[type=range]')),
-    '6-DOF figure playback controls', 45000);
-  const before = await gui_browser.evaluate(() => {
-    const managed = Array.from(jslab_web.window_manager.windows.values()).find(win =>
-      win.title === 'simulate-6dof.jslmo' && win.iframe.contentDocument?.querySelector('input[type=range]'));
-    globalThis.web_animation_window_id = managed.id;
-    jslab_web.window_manager.focus(managed.id);
-    const frame = managed.iframe.contentWindow, slider = frame.document.querySelector('input[type=range]');
-    slider.value = slider.max;
-    slider.dispatchEvent(new frame.Event('input', { bubbles: true }));
-    const speed = frame.document.querySelector('.ui-animation-speed');
-    speed.value = '0.25';
-    speed.dispatchEvent(new frame.Event('change'));
-    slider.parentElement.querySelector('button').click();
-    const plot = frame.plot.plot_cont;
-    const rect = plot.getBoundingClientRect(), outer = managed.iframe.getBoundingClientRect();
-    return { title: managed.title, max: Number(slider.max), meshes: plot.data.filter(trace => trace.type == 'mesh3d').length,
-      triangles: plot.data.reduce((count, trace) => count + (trace.i?.length || 0), 0),
-      x: outer.left + rect.left + rect.width * .5, y: outer.top + rect.top + rect.height * .5,
-      ranges: JSON.stringify(['xaxis', 'yaxis', 'zaxis'].map(key => plot._fullLayout.scene[key].range)) };
-  });
-  assert.equal(before.max, 1006);
-  assert.equal(before.title, 'simulate-6dof.jslmo');
-  assert.ok(before.meshes > 0);
-  assert.ok(before.triangles >= 1000);
-  await gui_browser.waitFor(() => {
-    const slider = jslab_web.window_manager.windows.get(web_animation_window_id).iframe.contentDocument.querySelector('input[type=range]');
-    return Number(slider.value) > 1 && Number(slider.value) < Number(slider.max);
-  }, 'playback restart from the beginning');
-  await gui_browser.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: before.x, y: before.y, deltaY: -120, deltaX: 0 });
-  await gui_browser.evaluate(() => new Promise(resolve => setTimeout(resolve, 150)));
-  const camera_before_drag = await gui_browser.evaluate(() => {
-    const plot = jslab_web.window_manager.windows.get(web_animation_window_id).iframe.contentWindow.plot.plot_cont;
-    const scene = plot._fullLayout.scene;
-    return { zoom: scene.aspectratio.x, eye: { ...scene.camera.eye } };
-  });
-  await gui_browser.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: before.x, y: before.y, button: 'left', buttons: 1, clickCount: 1 });
-  await gui_browser.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: before.x + 70, y: before.y + 30, button: 'left', buttons: 1 });
-  await gui_browser.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: before.x + 70, y: before.y + 30, button: 'left', buttons: 0, clickCount: 1 });
-  await gui_browser.waitFor(eye => {
-    const plot = jslab_web.window_manager.windows.get(web_animation_window_id).iframe.contentWindow.plot.plot_cont;
-    return ['x', 'y', 'z'].some(key => Math.abs(plot._fullLayout.scene.camera.eye[key] - eye[key]) > 1e-3);
-  }, 'camera frame after the drag', 4000, camera_before_drag.eye);
-  const rotated = await gui_browser.evaluate(() => {
-    const plot = jslab_web.window_manager.windows.get(web_animation_window_id).iframe.contentWindow.plot.plot_cont;
-    return { eye: { ...plot._fullLayout.scene.camera.eye }, center: { ...plot._fullLayout.scene.camera.center } };
-  });
-  await gui_browser.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: before.x, y: before.y, button: 'left', buttons: 1, modifiers: 8, clickCount: 1 });
-  await gui_browser.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: before.x + 45, y: before.y + 15, button: 'left', buttons: 1, modifiers: 8 });
-  await gui_browser.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: before.x + 45, y: before.y + 15, button: 'left', buttons: 0, modifiers: 8, clickCount: 1 });
-  await gui_browser.evaluate(() => new Promise(resolve => setTimeout(resolve, 200)));
-  const after = await gui_browser.evaluate(() => {
-    const managed = jslab_web.window_manager.windows.get(web_animation_window_id);
-    const plot = managed.iframe.contentWindow.plot.plot_cont;
-    const scene = plot._fullLayout.scene;
-    return { zoom: scene.aspectratio.x, center: { ...scene.camera.center },
-      eye: { ...scene.camera.eye }, frame: Number(managed.iframe.contentDocument.querySelector('input[type=range]').value),
-      ranges: JSON.stringify(['xaxis', 'yaxis', 'zaxis'].map(key => scene[key].range)) };
-  });
-  assert.ok(Math.abs(after.zoom - camera_before_drag.zoom) < 1e-9);
-  assert.ok(['x', 'y', 'z'].some(key => Math.abs(after.center[key] - rotated.center[key]) > 1e-3));
-  JSON.parse(after.ranges).forEach(function(range, axis) {
-    range.forEach(function(value, end) {
-      assert.ok(Math.abs(value - JSON.parse(before.ranges)[axis][end]) < 1e-12);
+  const { withSimulateAnimation, withSimulateEditor } = require('../../../tester/fixtures/simulate');
+  const title = 'simulate-6dof.jslmo';
+  await withSimulateEditor(assert, async editor => {
+    const state = await editor.evaluate(() => {
+      const controller = win_simulate;
+      const names = ['time',
+        ...[1, 2, 3, 4, 5, 6].flatMap(index => ['phi', 'w', 'a'].map(field => 'drive' + index + '.' + field)),
+        ...[1, 2, 3, 4, 5, 6].map(index => 'leg' + index + '.revolute.tau'),
+        ...['v_0', 'a_0', 'z_a', 'w_a'].flatMap(field => [1, 2, 3].map(index => 'M.' + field + '[' + index + ']'))];
+      return { variables: controller.result?.columns?.length,
+        selected: Object.fromEntries(names.map(name => [name, Array.from(controller.result?.data?.[name] || [])])),
+        error: controller.output.querySelector('.error')?.textContent };
     });
-  });
-  assert.ok(after.frame > 1 && after.frame < 1006);
-  const capture = await gui_browser.send('Page.captureScreenshot', { format: 'png' });
-  require('fs').writeFileSync(require('path').join(app_path, 'temp/simulate-browser-6dof.png'), Buffer.from(capture.data, 'base64'));
-  await gui_browser.evaluate(() => jslab_web.worker_debugger.interrupt());
-  const stopped = await gui_browser.evaluate(() => {
-    const slider = jslab_web.window_manager.windows.get(web_animation_window_id).iframe.contentDocument.querySelector('input[type=range]');
-    return Number(slider.value);
-  });
-  await gui_browser.evaluate(() => new Promise(resolve => setTimeout(resolve, 200)));
-  const final = await gui_browser.evaluate(() => Number(jslab_web.window_manager.windows.get(web_animation_window_id).iframe.contentDocument.querySelector('input[type=range]').value));
-  assert.equal(final, stopped);
-  const exported = await gui_browser.evaluate(async () => {
-    const viewer = jslab_web.window_manager.windows.get(web_animation_window_id).iframe.contentWindow.plot;
-    const mesh = viewer.mesh_animation?.entries[0].mesh;
-    const serialized = viewer.toJSON();
-    const json = typeof serialized == 'string' ? JSON.parse(serialized) : serialized;
-    const png = await viewer.toImage('png', [640, 480]);
-    return { png, rigid: !!mesh, retained: viewer.mesh_animation?.entries[0].mesh === mesh,
-      vertices: json.data.reduce((sum, trace) => sum + (Array.isArray(trace.x) ? trace.x.length : 0), 0) };
-  });
-  assert.ok(exported.rigid && exported.retained && exported.vertices > 1000);
-  assert.ok(exported.png.startsWith('data:image/png;base64,') && exported.png.length > 3000);
-  require('fs').writeFileSync(require('path').join(app_path, 'temp/simulate-rigid-6dof-export.png'),
-    Buffer.from(exported.png.split(',')[1], 'base64'));
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 90000 });
+    assert.equal(state.error, undefined);
+    assert.ok(state.variables >= 4640);
+    for(const [name, series] of Object.entries(state.selected)) {
+      assert.equal(series.length, 1007, name);
+      assert.ok(series.every(Number.isFinite), name);
+    }
+    const reference = process.argv.find(value => value.startsWith('--reference='));
+    if(reference) {
+      const { PRDC_JSLAB_SIMULATE_NATIVE_REFERENCE } = require('../../simulate/tests/simulate-native-reference');
+      const comparison = PRDC_JSLAB_SIMULATE_NATIVE_REFERENCE.compare(
+        path.resolve(reference.slice(12)), project.source, state.selected, project.simulation);
+      fs.writeFileSync(path.join(app_path, 'temp/simulate-browser-native-parity.json'), JSON.stringify(comparison, null, 2));
+      assert.ok(comparison.success, JSON.stringify(comparison.differences.filter(item => item.failures)));
+      console.log('Browser/native 6-DOF maximum difference: ' + comparison.maximum_absolute_difference);
+    }
+    await editor.click('#simulate-animation');
+    await withSimulateAnimation(assert, title, async (animation, { wid }) => {
+      const slider = '.ui-animation-slider';
+      await animation.click(slider);
+      await animation.press('End');
+      await animation.waitFor(selector => {
+        const control = document.querySelector(selector);
+        return control.value === control.max;
+      }, 'the playback slider reaches its final sample', 5000, slider);
+      await animation.selectOption('.ui-animation-speed', '0.25');
+      const before = await gui_browser.evaluate(wid => {
+        const managed = [...jslab_web.window_manager.windows.values()].find(window => String(window.id) === String(wid));
+        const frame = managed.iframe.contentWindow;
+        const plot = frame.plot.plot_cont;
+        const rect = plot.getBoundingClientRect();
+        const outer = managed.iframe.getBoundingClientRect();
+        return { title: managed.title, max: Number(frame.document.querySelector('.ui-animation-slider').max),
+          meshes: plot.data.filter(trace => trace.type === 'mesh3d').length,
+          triangles: plot.data.reduce((count, trace) => count + (trace.i?.length || 0), 0),
+          x: outer.left + rect.left + rect.width * 0.5, y: outer.top + rect.top + rect.height * 0.5,
+          ranges: ['xaxis', 'yaxis', 'zaxis'].map(key => plot._fullLayout.scene[key].range.slice()) };
+      }, wid);
+      await animation.click('.ui-animation-play');
+      assert.equal(before.max, 1006);
+      assert.equal(before.title, 'simulate-6dof.jslmo');
+      assert.ok(before.meshes > 0);
+      assert.ok(before.triangles >= 1000);
+      await animation.waitFor(() => {
+        const control = document.querySelector('.ui-animation-slider');
+        return Number(control.value) > 1 && Number(control.value) < Number(control.max);
+      }, 'playback restarts from the beginning');
+      const camera = () => animation.evaluate(() => {
+        const scene = plot.plot_cont._fullLayout.scene;
+        return { zoom: scene.aspectratio.x, eye: { ...scene.camera.eye }, center: { ...scene.camera.center },
+          frame: Number(document.querySelector('.ui-animation-slider').value),
+          ranges: ['xaxis', 'yaxis', 'zaxis'].map(key => scene[key].range.slice()) };
+      });
+      const initial = await camera();
+      await gui_browser.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: before.x, y: before.y, deltaY: -120, deltaX: 0 });
+      const zoomed = await assert.waitFor(async () => {
+        const next = await camera();
+        return next.zoom !== initial.zoom && next;
+      }, 'the plot zooms in response to the mouse wheel');
+      const drag = async (dx, dy, modifiers = 0) => {
+        const point = { x: before.x, y: before.y, button: 'left', modifiers };
+        await gui_browser.send('Input.dispatchMouseEvent', { ...point, type: 'mousePressed', buttons: 1, clickCount: 1 });
+        const end = { ...point, x: point.x + dx, y: point.y + dy };
+        try {
+          await gui_browser.send('Input.dispatchMouseEvent', { ...end, type: 'mouseMoved', buttons: 1 });
+        } finally {
+          await gui_browser.send('Input.dispatchMouseEvent', { ...end, type: 'mouseReleased', buttons: 0, clickCount: 1 });
+        }
+      };
+      await drag(70, 30);
+      const rotated = await assert.waitFor(async () => {
+        const next = await camera();
+        return ['x', 'y', 'z'].some(key => Math.abs(next.eye[key] - zoomed.eye[key]) > 1e-3) && next;
+      }, 'the plot rotates during playback');
+      await drag(45, 15, 8);
+      const panned = await assert.waitFor(async () => {
+        const next = await camera();
+        return ['x', 'y', 'z'].some(key => Math.abs(next.center[key] - rotated.center[key]) > 1e-3) && next;
+      }, 'the plot pans during playback');
+      assert.approx(panned.zoom, zoomed.zoom, 1e-9);
+      for(const [axis, range] of panned.ranges.entries()) {
+        range.forEach((value, end) => assert.approx(value, before.ranges[axis][end], 1e-12));
+      }
+      assert.ok(panned.frame > 1 && panned.frame < 1006);
+      await gui_browser.evaluate(() => jslab_web.worker_debugger.interrupt());
+      await animation.waitFor(() => document.querySelector('.ui-animation-play').textContent.trim() === '\u25b6',
+        'interrupt stops the live playback');
+      const stopped = (await camera()).frame;
+      const exported = await animation.evaluate(async () => {
+        const mesh = plot.mesh_animation?.entries[0].mesh;
+        const serialized = plot.toJSON();
+        const json = typeof serialized === 'string' ? JSON.parse(serialized) : serialized;
+        const png = await plot.toImage('png', [640, 480]);
+        return { png, rigid: !!mesh, retained: plot.mesh_animation?.entries[0].mesh === mesh,
+          vertices: json.data.reduce((sum, trace) => sum + (Array.isArray(trace.x) ? trace.x.length : 0), 0) };
+      });
+      assert.equal((await camera()).frame, stopped);
+      assert.ok(exported.rigid && exported.retained && exported.vertices > 1000);
+      assert.ok(exported.png.startsWith('data:image/png;base64,') && exported.png.length > 3000);
+    });
+  }, () => PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+    name: 'run the shipped 6-DOF mechanism through the Command Window',
+    timeout_ms: 180000,
+    fun: async function(assert) {
+      const examples = await getExamplesFolder();
+      const file = pathJoin(examples, 'resources', 'simulate-6dof.jslmo');
+      assert.equal((await simulate(file, { run: true })).success, true);
+      assert.equal(simulation.time.length, 1007);
+    }
+  }, assert));
+}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 270000 });
 
-tests.add('Web Simulate translates controls in every language and fits its header at narrow widths', async function(assert) {
-  const results = await gui_browser.evaluate(async () => {
-    const results = [];
-    const managed = jslab_web.window_manager.windows.get('simulate-window');
-    for(const lang of ['en', 'rs', 'rsc']) {
-      jslab_web.changeLanguage(lang);
-      for(const width of [640, 900, 1400]) {
-        jslab_web.window_manager.setSize('simulate-window', width, 650);
-        await new Promise(resolve => setTimeout(resolve, 50));
-        const frame = managed.iframe.contentWindow, doc = frame.document;
-        const menu = doc.getElementById('simulate-menu-container');
-        results.push({ lang, width, fits: menu.scrollWidth <= menu.clientWidth,
-          label: doc.getElementById('simulate-simulate').title,
-          expected: { en: 'Simulate', rs: 'Simuliraj', rsc: 'Симулирај' }[lang],
-          markup: doc.body.textContent.includes('<lang class=') });
+tests.add('Closing the loading Web Simulate window settles its real Command Window request', async function(assert) {
+  const { main } = gui_test_app;
+  const { withSimulateEditor } = require('../../../tester/fixtures/simulate');
+  const managed = '[data-window-id="simulate-window"]';
+  if(await main.evaluate(selector => !!document.querySelector(selector), managed)) {
+    await withSimulateEditor(assert, () => {}, () => {});
+  }
+  const entry = await main.evaluate(() => new URL('./html/simulate-web.html', document.baseURI).href);
+  await PRDC_JSLAB_GUI_TESTER.withWorkspaceDirectory({
+    name: 'create the project for a real Simulate startup',
+    fun: function(assert, directory) {
+      const file = pathJoin(directory, 'LoadingSimulate.jslmo');
+      const source = 'model LoadingSimulate\nequation\nend LoadingSimulate;\n';
+      assert.equal(writeFile(file, JSON.stringify({ format: 'JSLAB Simulate', version: 1, source })), true);
+      return file;
+    },
+    workspace_directory: {
+      async verify(assert, file) {
+        await main.withDocumentRequestGate(entry, async waitForRequest => {
+          const command = PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+            name: 'a real simulate command rejects when its loading window is closed',
+            timeout_ms: 30000,
+            fun: async function(assert, file) {
+              const cancelled = jsl.inter.lang.currentString(675);
+              await assert.rejects(() => simulate(file, { run: true }), error => error.message === cancelled);
+            }
+          }, assert, file).then(() => null, error => error);
+          await waitForRequest();
+          await main.click(managed + ' .web-window-system-action.close');
+          await main.waitVisible(managed, false);
+          const error = await command;
+          if(error) throw error;
+        });
+        await PRDC_JSLAB_GUI_TESTER.runCommand(main, '', 'simulate-startup-close-window-ready');
       }
     }
-    jslab_web.changeLanguage('en');
-    return results;
-  });
-  for(const result of results) {
-    assert.equal(result.label, result.expected);
-    assert.equal(result.fits, true, JSON.stringify(result));
-    assert.equal(result.markup, false);
-  }
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 20000 });
-
-tests.add('Closing Web Simulate during initialization settles the owning request', async function(assert) {
-  await gui_browser.evaluate(() => {
-    jslab_web.window_manager.close('simulate-window');
-    globalThis.web_simulate_closed_check = { pending: true };
-    jslab_web.windows._openSimulateWindow('/workspace/browser-library.jslmo', { run: true }).then(result => {
-      globalThis.web_simulate_closed_check = { pending: false, result };
-    }, error => {
-      globalThis.web_simulate_closed_check = { pending: false, error: String(error.message || error) };
-    });
-    jslab_web.window_manager.close('simulate-window');
-  });
-  await gui_browser.waitFor(() => !globalThis.web_simulate_closed_check.pending, 'closed Simulate request');
-  const state = await gui_browser.evaluate(() => globalThis.web_simulate_closed_check);
-  assert.equal(state.error, undefined);
-  assert.equal(state.result.success, false);
-  assert.equal(state.result.error, 'Simulation stopped by user.');
-
-  const cancelled = await gui_browser.evaluate(async () => {
-    await jslab_web.windows._openSimulateWindow();
-    const api = jslab_web.ui_sandbox_api;
-    const open = api.openSimulationAnimation;
-    const publish = api.publishSimulation;
-    const previous = jslab_web._simulation_result;
-    let signal;
-    try {
-      jslab_web._simulation_result = {};
-      api.publishSimulation = () => true;
-      api.openSimulationAnimation = (_data, ownerSignal) => { signal = ownerSignal; return false; };
-      const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-      await jslab_web.bridge.openSimulationAnimation({}, frame);
-      if(!signal || signal.aborted) return false;
-      jslab_web.window_manager.close('simulate-window');
-      const closed = signal.aborted;
-      await jslab_web.windows._openSimulateWindow();
-      api.openSimulationAnimation = () => { throw Error('The old frame opened an animation'); };
-      return closed && await jslab_web.bridge.openSimulationAnimation({}, frame) === false;
-    } finally {
-      jslab_web.window_manager.close('simulate-window');
-      api.openSimulationAnimation = open;
-      api.publishSimulation = publish;
-      jslab_web._simulation_result = previous;
-    }
-  });
-  assert.equal(cancelled, true);
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 15000 });
+  }, assert);
+}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 50000 });
 
 tests.add('Web Simulate imports an external block, preserves its labels and saves a portable executable project', async function(assert) {
   await gui_browser.evaluate(() => void jslab_web.windows._openSimulateWindow());
@@ -597,294 +407,6 @@ tests.add('Web Simulate imports an external block, preserves its labels and save
   assert.equal(result.result.value, 3000);
 }, { tags: ['gui', 'web', 'simulate'], timeout_ms: 240000 });
 
-tests.add('Web Simulate imports external folders with inherited blocks and preserves their binary icon resources after reopening', async function(assert) {
-  await gui_browser.evaluate(() => void jslab_web.windows._openSimulateWindow());
-  await gui_browser.waitFor(() => !!jslab_web.window_manager.windows.get('simulate-window')?.iframe.contentWindow.win_simulate,
-    'external folder editor', 30000);
-  await gui_browser.evaluate(() => {
-    const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-    const doc = frame.document;
-    doc.getElementById('simulate-new').click();
-    doc.getElementById('simulate-library-open').click();
-    const source = 'package BrowserPackage "External package description"\n' +
-      ' partial block Base\n parameter Real gain=4 "Inherited external gain";\nend Base;\n' +
-      ' block Probe "External probe description"\n extends Base;\n output Real y;\nequation\n y=gain;\n' +
-      ' annotation(Icon(graphics={Bitmap(extent={{-100,-100},{100,100}},' +
-      'fileName="modelica://BrowserPackage/Resources/icon.svg")}));\nend Probe;\nend BrowserPackage;';
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">' +
-      '<rect width="64" height="64" fill="#128ac4"/><text x="5" y="32">External</text></svg>';
-    const transfer = new frame.DataTransfer();
-    for(const [path, data] of [['package.mo', source], ['Resources/icon.svg', svg],
-      ['Resources/data.bin', new Uint8Array(Array.from({ length: 256 }, (_, index) => index))]]) {
-      const file = new frame.File([data], path.split('/').at(-1));
-      Object.defineProperty(file, 'webkitRelativePath', { value: 'BrowserPackage/' + path });
-      transfer.items.add(file);
-    }
-    const input = doc.getElementById('simulate-library-folder');
-    input.files = transfer.files;
-    input.dispatchEvent(new frame.Event('change'));
-  });
-  await gui_browser.waitFor(() => {
-    const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-    return !frame.win_simulate.busy && frame.win_simulate.imported_library_classes.some(item => item.type == 'BrowserPackage.Probe');
-  }, 'external folder import', 120000);
-  const labels = await gui_browser.evaluate(() => {
-    jslab_web.changeLanguage('rs');
-    const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-    const doc = frame.document;
-    const search = doc.getElementById('simulate-library-search');
-    search.value = 'BrowserPackage.Probe';
-    search.dispatchEvent(new frame.Event('input'));
-    const button = doc.querySelector('[data-library-type="BrowserPackage.Probe"]');
-    const labels = { name: button.textContent, description: button.title };
-    button.click();
-    return labels;
-  });
-  assert.equal(labels.name, 'Probe');
-  assert.equal(labels.description, 'External probe description');
-  await gui_browser.waitFor(() => !!jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument.querySelector('.simulate-component image'),
-    'imported SVG block icon', 30000);
-  await gui_browser.evaluate(() => {
-    const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-    frame.win_simulate.setFilePath('/workspace/browser-folder.jslmo');
-    globalThis.web_folder_save = { pending: true };
-    frame.win_simulate.saveModel(false).then(() => {
-      globalThis.web_folder_save.pending = false;
-    },
-    error => {
-      globalThis.web_folder_save = { pending: false, error: String(error) };
-    });
-  });
-  await gui_browser.waitFor(() => !globalThis.web_folder_save.pending, 'external folder project save');
-  const saved = await gui_browser.evaluate(() => {
-    const project = JSON.parse(jslab_web.fs.readTextFileSync('/workspace/browser-folder.jslmo'));
-    const files = project.libraries[0].files;
-    const bytes = atob(files.find(file => file.path == 'Resources/data.bin').data);
-    return { error: globalThis.web_folder_save.error, files: files.length,
-      allBytes: bytes.length == 256 && Array.from(bytes).every((value, index) => value.charCodeAt(0) == index) };
-  });
-  assert.equal(saved.error, undefined);
-  assert.equal(saved.files, 3);
-  assert.equal(saved.allBytes, true);
-  await gui_browser.evaluate(() => {
-    jslab_web.changeLanguage('en');
-    jslab_web.window_manager.close('simulate-window');
-    globalThis.web_simulation_check = { running: true };
-    jslab_web.sandbox_api.evaluate('await simulate("/workspace/browser-folder.jslmo", {run:true}); simulation.get("probe.y").at(-1);')
-      .then(result => {
-        globalThis.web_simulation_check = { running: false, result };
-      },
-      error => {
-        globalThis.web_simulation_check = { running: false, error: String(error.stack || error) };
-      });
-  });
-  await gui_browser.waitFor(() => !globalThis.web_simulation_check.running, 'restored external folder simulation', 120000);
-  const result = await gui_browser.evaluate(() => ({ ...globalThis.web_simulation_check,
-    icon: !!jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument.querySelector('.simulate-component image') }));
-  assert.equal(result.error, undefined);
-  assert.equal(result.result.ok, true);
-  assert.equal(result.result.value, 4);
-  assert.equal(result.icon, true);
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 240000 });
-
-tests.add('Web Simulate reports a real compiler diagnostic with localized severity', async function(assert) {
-  await gui_browser.evaluate(() => {
-    const project = { format: 'JSLAB Simulate', version: 1,
-      source: 'model BrowserDiagnostic\n Real x;\nequation\n x = missingValue;\nend BrowserDiagnostic;' };
-    jslab_web.fs.writeTextFileSync('/workspace/browser-diagnostic.jslmo', JSON.stringify(project));
-    globalThis.web_diagnostic_check = { pending: true };
-    jslab_web.sandbox_api.evaluate('await simulate("/workspace/browser-diagnostic.jslmo");')
-      .then(result => {
-        globalThis.web_diagnostic_check = { pending: false, result };
-      },
-      error => {
-        globalThis.web_diagnostic_check = { pending: false, error: String(error.stack || error) };
-      });
-  });
-  await gui_browser.waitFor(() => !globalThis.web_diagnostic_check.pending, 'diagnostic model editor', 30000);
-  await gui_browser.evaluate(() => {
-    jslab_web.changeLanguage('rsc');
-    const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-    const doc = frame.document;
-    const callback = frame.win_simulate.compiler.status_callback;
-    frame.web_diagnostic_statuses = [];
-    frame.win_simulate.compiler.status_callback = function(status) {
-      frame.web_diagnostic_statuses.push(status);
-      if(callback) {
-        callback(status);
-      }
-    };
-    doc.getElementById('simulate-check').click();
-  });
-  await gui_browser.waitFor(() => {
-    const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-    return !frame.win_simulate.busy && frame.document.querySelector('#simulate-output .error');
-  }, 'real compiler diagnostic', 120000);
-  const state = await gui_browser.evaluate(() => {
-    const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-    const doc = frame.document;
-    const text = doc.querySelector('#simulate-output .error .simulate-output-text').textContent;
-    jslab_web.changeLanguage('en');
-    return { text, statuses: frame.web_diagnostic_statuses.filter(status => status.file),
-      messagesOpen: !doc.getElementById('simulate-console').classList.contains('collapsed') };
-  });
-  assert.ok(state.text.includes('Грешка'), JSON.stringify(state));
-  assert.ok(state.text.includes('missingValue'), state.text);
-  assert.equal(state.statuses.some(status => status.file == 'index.json'), false);
-  assert.equal(state.messagesOpen, true);
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 150000 });
-
-tests.add('Web Simulate creates, wires and runs a model entirely through graphical controls', async function(assert) {
-  await gui_browser.resizeViewport(1440, 1000);
-  await gui_browser.evaluate(() => void jslab_web.windows._openSimulateWindow());
-  await gui_browser.waitFor(() => !!jslab_web.window_manager.windows.get('simulate-window')?.iframe.contentWindow.win_simulate,
-    'graphical model editor', 30000);
-  await gui_browser.evaluate(() => {
-    jslab_web.changeLanguage('en');
-    jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument.getElementById('simulate-new').click();
-  });
-  await gui_browser.waitFor(() => {
-    const controller = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow.win_simulate;
-    return controller.model?.name == 'ModelName' && controller.model.components.length == 0;
-  }, 'new graphical model');
-  for(const [type, name, value, movement] of [
-    ['Modelica.Blocks.Sources.Constant', 'constant1', '3', -220],
-    ['Modelica.Blocks.Math.Gain', 'gain', '2', 140]
-  ]) {
-    await gui_browser.evaluate(({ type, name }) => {
-      globalThis.web_created_component = name;
-      const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-      const doc = frame.document;
-      doc.getElementById('simulate-library-open').click();
-      const search = doc.getElementById('simulate-library-search');
-      search.value = type;
-      search.dispatchEvent(new frame.Event('input'));
-      doc.querySelector('[data-library-type="' + type + '"]').click();
-    }, { type, name });
-    await gui_browser.waitFor(() => !!jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument
-      .querySelector('[data-component="' + globalThis.web_created_component + '"] .component-icon'), 'inserted ' + name, 30000);
-    const point = await gui_browser.evaluate(name => {
-      const managed = jslab_web.window_manager.windows.get('simulate-window');
-      const offset = managed.iframe.getBoundingClientRect();
-      const box = managed.iframe.contentDocument.querySelector('[data-component="' + name + '"] .component-icon').getBoundingClientRect();
-      return { x: offset.x + box.x + box.width / 2, y: offset.y + box.y + box.height / 2, width: box.width };
-    }, name);
-    assert.ok(point.width >= 60, 'New diagram blocks must be readable at their initial zoom');
-    await gui_browser.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1,
-      x: point.x, y: point.y });
-    await gui_browser.send('Input.dispatchMouseEvent', { type: 'mouseMoved', buttons: 1, x: point.x + movement, y: point.y });
-    await gui_browser.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1,
-      x: point.x + movement, y: point.y });
-    await gui_browser.evaluate(name => {
-      const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-      frame.document.querySelector('[data-component="' + name + '"]').dispatchEvent(new frame.MouseEvent('dblclick', { bubbles: true }));
-    }, name);
-    await gui_browser.waitFor(() => !!jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument
-      .querySelector('[data-property="k"] input'), 'editable block gain', 30000);
-    await gui_browser.evaluate(value => {
-      const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-      const input = frame.document.querySelector('[data-property="k"] input');
-      input.value = value;
-      input.dispatchEvent(new frame.Event('input'));
-      frame.document.getElementById('simulate-component-apply').click();
-    }, value);
-    await gui_browser.waitFor(() => jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument
-      .getElementById('simulate-component-dialog').hidden, 'applied block gain');
-  }
-  await gui_browser.waitFor(() => {
-    const doc = jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument;
-    return Array.from(doc.querySelectorAll('.simulate-component[data-component="gain"] .component-icon text'))
-      .some(text => text.textContent == 'k=2');
-  }, 'updated block annotation value');
-  const ports = await gui_browser.evaluate(() => {
-    const managed = jslab_web.window_manager.windows.get('simulate-window');
-    const offset = managed.iframe.getBoundingClientRect();
-    return ['constant1.y', 'gain.u'].map(reference => {
-      const port = managed.iframe.contentDocument.querySelector('.simulate-port[data-reference="' + reference + '"]');
-      const box = port.getBoundingClientRect();
-      const hit = managed.iframe.contentDocument.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-      return { x: offset.x + box.x + box.width / 2, y: offset.y + box.y + box.height / 2,
-        reference, hit: hit && hit.outerHTML.slice(0, 300) };
-    });
-  });
-  const captions = await gui_browser.evaluate(() => {
-    const doc = jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument;
-    const block = doc.querySelector('.simulate-component[data-component="gain"]');
-    const name = block.querySelector('.component-name').getBoundingClientRect();
-    return Array.from(block.querySelectorAll('.component-icon text')).filter(text => text.textContent.trim()).map(text => {
-      const bounds = text.getBoundingClientRect();
-      return { text: text.textContent,
-        overlaps: name.left < bounds.right && name.right > bounds.left && name.top < bounds.bottom && name.bottom > bounds.top };
-    });
-  });
-  assert.ok(captions.some(caption => caption.text == 'k=2'), JSON.stringify(captions));
-  assert.ok(captions.every(caption => !caption.overlaps), JSON.stringify(captions));
-  const capture = await gui_browser.send('Page.captureScreenshot', { format: 'png' });
-  require('fs').writeFileSync(require('path').join(app_path, 'temp/simulate-created-model-before-wire.png'), Buffer.from(capture.data, 'base64'));
-  assert.ok(ports.every(port => String(port.hit).includes('simulate-port')), JSON.stringify(ports));
-  await gui_browser.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1,
-    x: ports[0].x, y: ports[0].y });
-  await gui_browser.send('Input.dispatchMouseEvent', { type: 'mouseMoved', buttons: 1, x: ports[1].x, y: ports[1].y });
-  await gui_browser.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1,
-    x: ports[1].x, y: ports[1].y });
-  const drawn = await gui_browser.evaluate(() => {
-    const controller = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow.win_simulate;
-    return { source: controller.editor.getValue(), connecting: !!controller.connection_drag, dragging: !!controller.diagram_drag };
-  });
-  assert.ok(drawn.source.includes('connect(constant1.y, gain.u)'), JSON.stringify(drawn));
-  await gui_browser.waitFor(() => {
-    const controller = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow.win_simulate;
-    return controller.model.connections.some(connection => connection.from == 'constant1.y' && connection.to == 'gain.u');
-  }, 'graphically drawn connection');
-  await gui_browser.evaluate(() => {
-    jslab_web.window_manager.windows.get('simulate-window').iframe.contentDocument.getElementById('simulate-simulate').click();
-  });
-  await gui_browser.waitFor(() => {
-    const controller = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow.win_simulate;
-    return !controller.busy && (!!controller.result || controller.output.querySelector('.error'));
-  }, 'GUI-created model simulation', 120000);
-  const result = await gui_browser.evaluate(() => {
-    const controller = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow.win_simulate;
-    return { values: Array.from(controller.result?.data['gain.y'] || []),
-      source: controller.editor.getValue(), messages: controller.output.textContent };
-  });
-  assert.ok(result.values.length > 1, result.messages);
-  assert.ok(Object.values(result.values).every(value => value == 6), result.messages);
-  assert.ok(result.source.includes('connect(constant1.y, gain.u)'));
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 180000 });
-
-tests.add('Web Simulate opens inside a small viewport in every language', async function(assert) {
-  await gui_browser.resizeViewport(800, 650);
-  for(const lang of ['en', 'rs', 'rsc']) {
-    await gui_browser.evaluate(() => {
-      if(!jslab_web.window_manager.close('simulate-window')) {
-        jslab_web.window_manager.windows.get('simulate-window')?.iframe.contentDocument
-          .getElementById('close-dialog-discard')?.click();
-      }
-    });
-    await gui_browser.waitFor(() => !jslab_web.window_manager.windows.has('simulate-window'),
-      'previous Simulate window closed');
-    await gui_browser.evaluate(lang => {
-      jslab_web.changeLanguage(lang);
-      void jslab_web.windows._openSimulateWindow();
-    }, lang);
-    await gui_browser.waitFor(() => !!jslab_web.window_manager.windows.get('simulate-window')?.iframe.contentWindow.win_simulate,
-      'small Simulate window', 30000);
-    const state = await gui_browser.evaluate(() => {
-      const managed = jslab_web.window_manager.windows.get('simulate-window');
-      const bounds = managed.element.getBoundingClientRect();
-      const area = jslab_web.window_manager.container.getBoundingClientRect();
-      const menu = managed.iframe.contentDocument.getElementById('simulate-menu-container');
-      return { left: bounds.left >= area.left, right: bounds.right <= area.right,
-        top: bounds.top >= area.top, bottom: bounds.bottom <= area.bottom,
-        menuFits: menu.scrollWidth <= menu.clientWidth };
-    });
-    assert.ok(Object.values(state).every(Boolean), lang + ': ' + JSON.stringify(state));
-  }
-  await gui_browser.evaluate(() => jslab_web.changeLanguage('en'));
-  await gui_browser.resizeViewport(1440, 1000);
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 90000 });
-
 tests.add('Web native scenes follow arbitrary block dimensions and colors after parameter changes', async function(assert) {
   await gui_browser.evaluate(() => {
     for(const win of jslab_web.window_manager.windows.values()) {
@@ -945,7 +467,7 @@ tests.add('Web native scenes follow arbitrary block dimensions and colors after 
 }, { tags: ['gui', 'web', 'simulate'], timeout_ms: 180000 });
 
 tests.add('Web CAD animation loads portable library meshes and materials and survives worker closure', async function(assert) {
-  await gui_browser.resizeViewport(1440, 1000);
+  await gui_browser.ensureViewport(1440, 1000);
   const result = await gui_browser.evaluate(async () => {
     const dxf = '0\nSECTION\n2\nENTITIES\n0\n3DFACE\n62\n1\n10\n0\n20\n0\n30\n0\n11\n1\n21\n0\n31\n0\n12\n0\n22\n1\n32\n0\n13\n0\n23\n1\n33\n0\n0\nENDSEC\n0\nEOF\n';
     const obj = 'mtllib colors.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl yellow\nf 1 2 3\n';
@@ -1057,7 +579,7 @@ tests.add('Web CAD animation loads portable library meshes and materials and sur
 }, { tags: ['gui', 'web', 'simulate'], timeout_ms: 180000 });
 
 tests.add('Web Simulate imports a standalone source folder with icons and CAD resources through an entry selector', async function(assert) {
-  await gui_browser.resizeViewport(1440, 1000);
+  await gui_browser.ensureViewport(1440, 1000);
   await gui_browser.evaluate(() => void jslab_web.windows._openSimulateWindow());
   await gui_browser.waitFor(() => !!jslab_web.window_manager.windows.get('simulate-window')?.iframe.contentWindow.win_simulate,
     'standalone folder editor', 30000);
@@ -1250,33 +772,6 @@ tests.add('Web Simulate imports a standalone source folder with icons and CAD re
   }
 }, { tags: ['gui', 'web', 'simulate'], timeout_ms: 240000 });
 
-tests.add('Web Simulate resolves inherited diagrams with the real compiler and keeps unplaced components in the tree', async function(assert) {
-  await gui_browser.evaluate(() => {
-    globalThis.inherited_diagram_test = { pending: true };
-    (async () => {
-      await jslab_web.windows._openSimulateWindow();
-      const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-      const controller = frame.win_simulate;
-      controller.editor.setValue('model ModelName\n model Base\n parameter Real scale=2;\n Modelica.Blocks.Math.Gain gain(k=scale) annotation(Placement(transformation(extent={{-10,-10},{10,10}})));\n end Base;\n extends Base(scale=3);\n Modelica.Blocks.Math.Gain unplaced;\nend ModelName;');
-      clearTimeout(controller.parse_timer);
-      await controller.parseModel();
-      const gain = controller.model && controller.model.components.find(item => item.name == 'gain');
-      inherited_diagram_test = { pending: false, error: controller.model ? null : controller.output.textContent,
-        inherited: gain && gain.inherited, type: gain && gain.type, x: gain && gain.placement.x,
-        tree: !!frame.document.querySelector('.simulate-tree-item[data-component="unplaced"]'),
-        parameter: controller.model && controller.model.parameters.some(item => item.name == 'scale' && item.inherited && item.value == '3') };
-    })().catch(error => { inherited_diagram_test = { pending: false, error: String(error.stack || error) }; });
-  });
-  await gui_browser.waitFor(() => !inherited_diagram_test.pending, 'inherited compiler diagram', 120000);
-  const result = await gui_browser.evaluate(() => inherited_diagram_test);
-  assert.equal(result.error, null, JSON.stringify(result));
-  assert.equal(result.inherited, true);
-  assert.equal(result.type, 'Modelica.Blocks.Math.Gain');
-  assert.equal(result.x, 0);
-  assert.equal(result.tree, true);
-  assert.equal(result.parameter, true);
-}, { tags: ['gui', 'web', 'simulate'], timeout_ms: 150000 });
-
 tests.add('Bundled 6-DOF animation opens and closes its graphical playback controls', async function(assert) {
   const previous = await gui_browser.evaluate(() => Array.from(jslab_web.window_manager.windows.keys()));
   const openAnimation = async () => {
@@ -1325,22 +820,3 @@ tests.add('Bundled 6-DOF animation opens and closes its graphical playback contr
     jslab_web.window_manager.close('simulate-window');
   }, reopened);
 }, { tags: ['gui', 'web', 'simulate'], timeout_ms: 120000 });
-
-tests.add('Web Simulate unload settles pending requests and removes host listeners', async function(assert) {
-  const result = await gui_browser.evaluate(async () => {
-    await jslab_web.windows._openSimulateWindow();
-    const frame = jslab_web.window_manager.windows.get('simulate-window').iframe.contentWindow;
-    const { host } = await frame.__JSLAB_WEB_SIMULATE_READY__;
-    const settled = new Promise(resolve => {
-      host._automation = { resolve };
-    });
-    frame.dispatchEvent(new frame.Event('beforeunload'));
-    const response = await settled;
-    const state = { success: response.success, listeners: host._listeners.size, pending: host._automation };
-    jslab_web.window_manager.close('simulate-window');
-    return state;
-  });
-  assert.deepEqual(result, { success: false, listeners: 0, pending: null });
-}, { tags: ['gui', 'web', 'integration'] });
-
-exports.MODULE_TESTS = tests;

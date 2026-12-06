@@ -228,7 +228,7 @@
         <br class="clear">
       </div>
     </div>
-    <dialog id="latex-settings" aria-labelledby="latex-settings-title">
+    <dialog id="latex-settings" class="latex-options-dialog" aria-labelledby="latex-settings-title">
       <form class="options-cont ui" method="dialog">
         <header class="options-header ui">
           <span id="latex-settings-title"><str sid="740"></str></span>
@@ -251,6 +251,16 @@
         <label class="checkcont ui"><str sid="744"></str><input id="reuse-build" type="checkbox"><span class="checkmark"></span></label>
         <label class="checkcont ui"><str sid="745"></str><input id="halt-on-error" type="checkbox"><span class="checkmark"></span></label>
         <label class="checkcont ui"><str sid="748"></str><input id="wrap-source" type="checkbox"><span class="checkmark"></span></label>
+      </form>
+    </dialog>
+    <dialog id="latex-new-source" class="latex-options-dialog" aria-labelledby="latex-new-source-title">
+      <form class="options-cont ui" method="dialog">
+        <header class="options-header ui" id="latex-new-source-title"><str sid="733"></str></header>
+        <div class="float-input ui">
+          <input id="latex-new-source-name" class="ui" type="text" aria-labelledby="latex-new-source-title" required autofocus>
+        </div>
+        <button id="latex-new-source-save" type="submit" value="save"><str sid="50"></str></button>
+        <button id="latex-new-source-cancel" type="submit" value="cancel" formnovalidate><str sid="52"></str></button>
       </form>
     </dialog>
   </body>

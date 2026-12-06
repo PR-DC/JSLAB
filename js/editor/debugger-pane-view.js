@@ -25,18 +25,7 @@ class PRDC_JSLAB_EDITOR_DEBUGGER_PANE_VIEW {
     this.menu_button = document.getElementById('debugger-menu-toggle');
     this.menu_element = document.getElementById('debugger-menu');
     this.menu = new PRDC_POPUP(this.menu_button, this.menu_element, () => {
-      const rect = this.menu_button.getBoundingClientRect();
-      const viewport = document.defaultView;
-      const max_height = viewport.innerHeight - 20;
-      this.menu_element.style.maxHeight = max_height + 'px';
-      const display = this.menu_element.style.display;
-      this.menu_element.style.display = 'block';
-      const height = this.menu_element.getBoundingClientRect().height;
-      this.menu_element.style.display = display;
-      const above = rect.bottom + height + 10 > viewport.innerHeight;
-      this.menu_element.dataset.above = String(above);
-      this.menu_element.style.right = Math.max(10, viewport.innerWidth - rect.right) + 'px';
-      this.menu_element.style.top = Math.max(10, above ? rect.top - height - 10 : rect.bottom + 10) + 'px';
+      this.positionMenu();
       this.menu_button.setAttribute('aria-expanded', 'true');
     }, () => this.menu_button.setAttribute('aria-expanded', 'false'));
     document.addEventListener('keydown', event => {
@@ -76,6 +65,20 @@ class PRDC_JSLAB_EDITOR_DEBUGGER_PANE_VIEW {
     this.targets.addEventListener('change', () => this._run(() => host.request('select_debug_target', { session_id: this.targets.value || null })));
     this.exceptions.addEventListener('change', () => this._run(() => host.request('set_exception_pause', { state: this.exceptions.value })));
     this.update({ state: 'starting', frames: [] });
+  }
+
+  /**
+   * Keeps the popup's bottom edge above the debugger button as the pane moves.
+   * @returns {void}
+   */
+  positionMenu() {
+    if(!this.menu.visible) return;
+    const button = this.menu_button.getBoundingClientRect();
+    const { innerHeight, innerWidth } = this.document.defaultView;
+    const gap = 10;
+    this.menu_element.style.bottom = innerHeight - button.top + gap + 'px';
+    this.menu_element.style.right = Math.max(gap, innerWidth - button.right) + 'px';
+    this.menu_element.style.maxHeight = Math.max(0, button.top - 2 * gap) + 'px';
   }
 
   /**

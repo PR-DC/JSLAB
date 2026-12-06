@@ -5,248 +5,249 @@
  * info@pr-dc.com
  */
 
-const fs = require('fs');
-const path = require('path');
-const vm = require('node:vm');
-const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
+const { PRDC_JSLAB_TESTS, PRDC_TEST_ASSERT } = require('../../other-shared/tester');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+const { exercisePlotRenderer } = require('../../../tester/fixtures/plot-renderer');
 var tests = new PRDC_JSLAB_TESTS();
 
-tests.add('plot updates preserve typed coordinate buffers and coalesce changes until the current draw finishes', async function(assert) {
-  const frames = [];
-  const draws = [];
-  const errors = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({}) },
-    console: { error: error => errors.push(error.message) },
-    requestAnimationFrame: callback => frames.push(callback),
-    Plotly: { restyle: (plot, properties, indices) => new Promise((resolve, reject) => {
-      draws.push({ properties, indices, resolve, reject });
-    }) }
+/**
+ * Registers a shared test for the real plot renderer.
+ * @param {string} name Scenario name.
+ * @param {Function} scenario Assertions executed inside the figure.
+ * @param {string} [tag='runtime-plot-batching'] Selection tag.
+ */
+function addPlotRendererTest(name, scenario, tag = 'runtime-plot-batching') {
+  tests.add(name, (assert, fixtures) => PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+    name,
+    fun: exercisePlotRenderer,
+    timeout_ms: 25000
+  }, assert, scenario.toString(), fixtures['plot-renderer'], PRDC_TEST_ASSERT.toString()), {
+    tags: ['gui', 'windows', 'plot', tag], timeout_ms: 30000, gui_overrides: ['plot-renderer']
   });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.plot_cont = { data: [{ id: 'body' }, { id: 'joint' }] };
+}
+
+addPlotRendererTest('plot updates preserve typed coordinate buffers and coalesce changes until the current draw finishes', async function(assert, viewer, observe) {
+  await viewer.newPlot({}, [{ id: 'body', x: [0, 1, 2], y: [0, 1, 2] }, { id: 'joint', x: [0, 1, 2], y: [0, 1, 2] }], {});
   const coordinates = new Float32Array([1, 2, 3]);
-  viewer.updateDataById({ id: 'body', x: coordinates, lighting: { specular: 0.3 } });
-  viewer.updateData({ y: coordinates }, 1);
-  assert.equal(frames.length, 1);
-  frames.shift()();
-  assert.equal(draws.length, 1);
-  assert.equal(draws[0].properties.x[0], coordinates);
-  assert.equal(draws[0].properties.y[1], coordinates);
-  assert.equal(draws[0].properties['lighting.specular'][0], 0.3);
-  assert.equal(Object.keys(draws[0].properties).some(key => /^x\.\d/.test(key)), false);
-  viewer.updateDataById({ id: 'body', x: new Float32Array([4, 5, 6]) });
-  viewer.updateDataById({ id: 'body', x: new Float32Array([7, 8, 9]) });
-  assert.equal(frames.length, 0);
-  assert.equal(draws.length, 1);
-  draws[0].resolve();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(frames.length, 1);
-  frames.shift()();
-  assert.deepEqual(Array.from(draws[1].properties.x[0]), [7, 8, 9]);
-  assert.equal(draws[1].indices.length, 1);
-  viewer.updateDataById({ id: 'body', x: coordinates });
-  draws[1].reject(new Error('Drawing failed'));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(errors, ['Drawing failed']);
-  assert.equal(viewer.drawing, false);
-  assert.equal(frames.length, 1);
-  frames.shift()();
-  draws[2].resolve();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(viewer.update_queue.size, 0);
-  assert.equal(frames.length, 0);
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('flushing plot updates waits for the active draw and applies the latest queued values', async function(assert) {
-  const frames = [], draws = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({}) },
-    requestAnimationFrame: callback => frames.push(callback),
-    Plotly: { restyle: (_container, properties) => new Promise(resolve => {
-      draws.push({ y: properties.y[0][0], resolve });
-    }) }
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.plot_cont = { data: [{ id: 'body' }] };
-  viewer.updateDataById({ id: 'body', y: [1] });
-  frames.shift()();
-  viewer.updateDataById({ id: 'body', y: [2] });
-  viewer.updateDataById({ id: 'body', y: [3] });
-  const flushed = viewer.flushUpdates();
-  assert.deepEqual(draws.map(draw => draw.y), [1]);
-  draws[0].resolve();
-  await new Promise(setImmediate);
-  assert.deepEqual(draws.map(draw => draw.y), [1, 3]);
-  draws[1].resolve();
-  await flushed;
-  assert.equal(viewer.update_queue.size, 0);
-  assert.equal(frames.length, 0);
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('a plot export flush waits for the initial draw and settles if the figure closes', async function(assert) {
   const draws = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({ appendChild() {} }), createElement: () => ({ remove() {} }) },
-    Plotly: { newPlot: () => new Promise(resolve => draws.push(resolve)) }
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const restore = observe('restyle', async (render, _container, properties, indices) => {
+    const draw = draws.push({ properties, indices });
+    const result = await render();
+    if(draw === 1) await gate;
+    if(draw === 3) throw Error('Plot draw delivery failed');
+    return result;
   });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  const afterTurn = require('node:timers/promises').setImmediate;
-  viewer.setCont();
-  const first = viewer.newPlot({}, [{ x: [1] }], {});
-  const flushed = Promise.resolve(viewer.flushUpdates()).then(() => true);
-  assert.equal(await Promise.race([flushed, afterTurn(false)]), false);
-  draws[0]();
-  assert.equal(await flushed, true);
-  assert.equal(await first, viewer.plot_cont);
-
-  const next = viewer.fromJSON({ data: [{ x: [2] }] });
-  const canceled = Promise.resolve(viewer.flushUpdates()).then(() => true);
-  assert.equal(await Promise.race([canceled, afterTurn(false)]), false);
-  viewer._close();
-  assert.equal(await Promise.race([canceled, afterTurn(false)]), true);
-  assert.equal(await next, undefined);
-  draws[1]();
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('a plot export flush waits for prior restyles and font preparation', async function(assert) {
-  const calls = [];
-  let finish_restyle, finish_fonts;
-  const context = vm.createContext({
-    document: { getElementById: () => ({}) },
-    Plotly: {
-      restyle: () => new Promise(resolve => { finish_restyle = () => { calls.push('restyle'); resolve(); }; }),
-      relayout: () => { calls.push('relayout'); }
-    }
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.plot_cont = { data: [{ id: 'body' }], remove() {} };
-  viewer._loadLayoutFonts = () => new Promise(resolve => { finish_fonts = resolve; });
-  const style = viewer.restyle({ color: ['red'] }, 0);
-  const layout = viewer.relayout({ font: { family: 'Roboto' } });
-  const flushed = Promise.resolve(viewer.flushUpdates()).then(() => calls.push('export'));
   try {
-    await new Promise(setImmediate);
-    assert.deepEqual(calls, []);
-    finish_restyle();
-    await style;
-    await new Promise(setImmediate);
-    assert.deepEqual(calls, ['restyle']);
-    finish_fonts();
-    await Promise.all([flushed, layout]);
-    assert.deepEqual(calls, ['restyle', 'relayout', 'export']);
-    const retired_layout = viewer.relayout({ font: { family: 'Roboto' } });
-    const retired_flush = viewer.flushUpdates();
-    viewer.remove();
-    assert.equal(await Promise.race([retired_flush, new Promise(resolve => setImmediate(() => resolve('pending')))]), undefined);
-    await retired_layout;
-    assert.deepEqual(calls, ['restyle', 'relayout', 'export']);
+    viewer.updateDataById({ id: 'body', x: coordinates, lighting: { specular: 0.3 } });
+    viewer.updateData({ y: coordinates }, 1);
+    await assert.waitFor(() => draws.length === 1, 'The first real animation-frame draw begins');
+    assert.equal(draws[0].properties.x[0], coordinates);
+    assert.equal(draws[0].properties.y[1], coordinates);
+    assert.equal(draws[0].properties['lighting.specular'][0], 0.3);
+    assert.equal(Object.keys(draws[0].properties).some(key => /^x\.\d/.test(key)), false);
+    viewer.updateDataById({ id: 'body', x: new Float32Array([4, 5, 6]) });
+    viewer.updateDataById({ id: 'body', x: new Float32Array([7, 8, 9]) });
+    assert.equal(viewer.update_frame, undefined);
+    assert.equal(draws.length, 1);
+    release();
+    await viewer.flushUpdates();
+    assert.equal(draws.length, 2);
+    assert.deepEqual(Array.from(draws[1].properties.x[0]), [7, 8, 9]);
+    assert.deepEqual(draws[1].indices, [0]);
+    viewer.updateDataById({ id: 'body', x: coordinates });
+    await assert.rejects(viewer._flushUpdates(), /Plot draw delivery failed/);
+    await assert.waitFor(() => !viewer.drawing, 'The failed draw retires');
+    viewer.updateDataById({ id: 'body', x: new Float32Array([10, 11, 12]) });
+    await viewer.flushUpdates();
+    assert.deepEqual(Array.from(viewer.plot_cont.data[0].x), [10, 11, 12]);
+    assert.equal(viewer.update_queue.size, 0);
   } finally {
-    finish_restyle();
-    finish_fonts();
-    await Promise.all([style, layout, flushed]);
+    release();
+    restore();
   }
-}, { tags: ['unit', 'windows', 'plot'] });
+}, 'runtime-plot-draw');
 
-tests.add('queued plot updates ignore missing traces and merge trace IDs with indices', async function(assert) {
-  const frames = [];
+addPlotRendererTest('flushing plot updates waits for the active draw and applies the latest queued values', async function(assert, viewer, observe) {
+  await viewer.newPlot({}, [{ id: 'body', x: [0], y: [0] }], {});
   const draws = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({}) },
-    requestAnimationFrame: callback => frames.push(callback),
-    Plotly: { restyle: (_container, props, indices) => new Promise(resolve => {
-      draws.push({ props, indices, resolve });
-    }) }
+  let release_first, release_final;
+  const first = new Promise(resolve => { release_first = resolve; });
+  const final = new Promise(resolve => { release_final = resolve; });
+  const restore = observe('restyle', async (render, _container, properties) => {
+    const result = await render();
+    const count = draws.push(properties.y[0][0]);
+    await (count === 1 ? first : final);
+    return result;
   });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.plot_cont = { data: [{ id: 'body' }, { id: 'wing' }] };
-  viewer.updateDataById({ id: 'missing', y: [0] });
-  assert.equal(frames.length, 0);
-  viewer.updateData({ x: [0] }, 0);
-  frames.shift()();
-  for(let i = 0; i < 500; i++) {
-    viewer.updateDataById({ id: 'missing-' + i, x: [i] });
-    viewer.updateData({ y: [i] }, i + 2);
+  try {
+    viewer.updateDataById({ id: 'body', y: [1] });
+    await assert.waitFor(() => draws.length === 1, 'Plotly has drawn the first value');
+    viewer.updateDataById({ id: 'body', y: [2] });
+    viewer.updateDataById({ id: 'body', y: [3] });
+    let settled = false;
+    const flushed = Promise.resolve(viewer.flushUpdates()).then(() => { settled = true; });
+    assert.deepEqual(draws, [1]);
+    assert.equal(settled, false);
+    release_first();
+    await assert.waitFor(() => draws.length === 2, 'The final real restyle completes');
+    assert.deepEqual(draws, [1, 3]);
+    assert.equal(settled, false);
+    release_final();
+    await flushed;
+    assert.equal(viewer.plot_cont.data[0].y[0], 3);
+    assert.equal(viewer.update_queue.size, 0);
+  } finally {
+    release_first();
+    release_final();
+    restore();
   }
-  viewer.updateDataById({ id: 'body', y: [1], marker: { size: 4 } });
-  viewer.updateData({ y: [2], marker: { opacity: 0.5 } }, 0);
-  viewer.updateDataById({ id: 'body', y: [3] });
-  viewer.updateDataById({ id: 'wing', y: [4] });
-  assert.equal(viewer.update_queue.size, 2);
-  draws[0].resolve();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(frames.length, 1);
-  frames.shift()();
-  assert.deepEqual(Array.from(draws[1].indices), [0, 1]);
-  assert.equal(draws[1].props.y[0][0], 3);
-  assert.equal(draws[1].props.y[1][0], 4);
-  assert.equal(draws[1].props['marker.size'][0], 4);
-  assert.equal(draws[1].props['marker.opacity'][0], 0.5);
-  assert.equal(draws[1].props['marker.size'].length, 2);
-  assert.equal(draws[1].props['marker.size'][1], undefined);
-  assert.equal(draws[1].props['marker.opacity'].length, 2);
-  assert.equal(draws[1].props['marker.opacity'][1], undefined);
-  draws[1].resolve();
-}, { tags: ['unit', 'windows', 'plot'] });
+}, 'runtime-plot-draw');
 
-tests.add('queued plot updates follow moved traces and discard removed traces', async function(assert) {
-  const frames = [], calls = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({}) },
-    requestAnimationFrame: callback => frames.push(callback),
-    Plotly: { restyle: (_container, properties, indices) => calls.push([properties, Array.from(indices)]) }
+addPlotRendererTest('a plot export flush waits for the initial draw and settles if the figure closes', async function(assert, viewer, observe) {
+  const draws = [];
+  const releases = [];
+  const restore = observe('newPlot', async render => {
+    let release;
+    const ready = new Promise(resolve => { release = resolve; });
+    releases.push(release);
+    const result = await render();
+    draws.push(result.data[0].x[0]);
+    await ready;
+    return result;
   });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  const first = { id: 'first' }, second = { id: 'second' }, removed = { id: 'removed' };
-  const data = [first, second, removed];
-  viewer.plot_cont = { data };
+  try {
+    let settled = false;
+    const first = viewer.newPlot({}, [{ x: [1], y: [1] }], {});
+    const flushed = Promise.resolve(viewer.flushUpdates()).then(() => { settled = true; });
+    await assert.waitFor(() => draws.length === 1, 'The first real Plotly build completes');
+    assert.equal(settled, false);
+    releases[0]();
+    await flushed;
+    assert.equal(await first, viewer.plot_cont);
+    const next = viewer.fromJSON({ data: [{ x: [2], y: [2] }] });
+    settled = false;
+    const canceled = Promise.resolve(viewer.flushUpdates()).then(() => { settled = true; });
+    await assert.waitFor(() => draws.length === 2, 'The imported plot completes its real draw');
+    assert.equal(settled, false);
+    viewer._close();
+    await canceled;
+    assert.equal(await next, undefined);
+    assert.equal(viewer.closed, true);
+    assert.equal(document.querySelector('#figure-content .plot-cont'), null);
+  } finally {
+    releases.forEach(release => release());
+    restore();
+  }
+}, 'runtime-plot-draw');
+
+addPlotRendererTest('a plot export flush waits for prior restyles and font preparation', async function(assert, viewer, observe) {
+  const calls = [];
+  let release_style, release_fonts;
+  const styled = new Promise(resolve => { release_style = resolve; });
+  const fonts_ready = new Promise(resolve => { release_fonts = resolve; });
+  const restore = observe('restyle', async render => {
+    const result = await render();
+    calls.push('restyle');
+    await styled;
+    return result;
+  });
+  const load = document.fonts.load;
+  document.fonts.load = async function(spec, ...params) {
+    const fonts = await load.call(this, spec, ...params);
+    if(spec.includes('LatinModern')) {
+      calls.push('font loaded');
+      await fonts_ready;
+    }
+    return fonts;
+  };
+  try {
+    const style = viewer.restyle({ 'line.color': ['red'] }, 0);
+    const layout = viewer.relayout({ font: { family: 'LatinModern', size: 18 } });
+    const flushed = Promise.resolve(viewer.flushUpdates()).then(() => calls.push('export'));
+    await assert.waitFor(() => calls.includes('restyle') && calls.includes('font loaded'),
+      'The real restyle and web font are ready to be delivered');
+    assert.equal(calls.includes('export'), false);
+    release_style();
+    await style;
+    assert.equal(calls.includes('export'), false);
+    assert.ok(viewer.plot_cont.layout.font?.family !== 'LatinModern');
+    release_fonts();
+    await Promise.all([layout, flushed]);
+    assert.equal(calls.at(-1), 'export');
+    assert.equal(viewer.plot_cont.layout.font.family, 'LatinModern');
+    assert.equal(viewer.plot_cont.data[0].line.color, 'red');
+  } finally {
+    release_style();
+    release_fonts();
+    delete document.fonts.load;
+    restore();
+  }
+}, 'runtime-plot-draw');
+
+addPlotRendererTest('queued plot updates ignore missing traces and merge trace IDs with indices', async function(assert, viewer, observe) {
+  const initial = [{ id: 'body', x: [0], y: [0], mode: 'markers' }, { id: 'wing', x: [0], y: [0], mode: 'markers' }];
+  await viewer.newPlot({}, initial, {});
+  const calls = [];
+  const restore = observe('restyle', (render, _container, props, indices) => {
+    calls.push({ props, indices });
+    return render();
+  });
+  try {
+    viewer.updateDataById({ id: 'missing', y: [0] });
+    assert.equal(viewer.update_queue.size, 0);
+    for(let i = 0; i < 500; i++) {
+      viewer.updateDataById({ id: 'missing-' + i, x: [i] });
+      viewer.updateData({ y: [i] }, i + 2);
+    }
+    viewer.updateDataById({ id: 'body', y: [1], marker: { size: 4 } });
+    viewer.updateData({ y: [2], marker: { opacity: 0.5 } }, 0);
+    viewer.updateDataById({ id: 'body', y: [3] });
+    viewer.updateDataById({ id: 'wing', y: [4] });
+    assert.equal(viewer.update_queue.size, 2);
+    await viewer.flushUpdates();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].indices, [0, 1]);
+    assert.deepEqual(viewer.plot_cont.data.map(trace => trace.y[0]), [3, 4]);
+    assert.equal(calls[0].props['marker.size'][0], 4);
+    assert.equal(calls[0].props['marker.opacity'][0], 0.5);
+    assert.equal(calls[0].props['marker.size'].length, 2);
+    assert.equal(calls[0].props['marker.size'][1], undefined);
+    assert.equal(calls[0].props['marker.opacity'][1], undefined);
+    assert.equal(viewer.plot_cont.data[0].marker.opacity, 0.5);
+  } finally {
+    restore();
+  }
+});
+
+addPlotRendererTest('queued plot updates follow moved traces and discard removed traces', async function(assert, viewer, observe) {
+  await viewer.newPlot({}, ['first', 'second', 'removed'].map(id => ({ id, x: [0], y: [0] })), {});
+  const container = viewer.plot_cont;
   viewer.updateDataById([{ id: 'first', x: [1] }, { id: 'removed', x: [3] }]);
   viewer.updateData({ y: [2] }, 1);
-  data.splice(0, 3, { ...second }, { ...first }, { id: 'replacement' });
+  const deleted = Plotly.deleteTraces(container, [2]);
+  const moved = Plotly.moveTraces(container, [0], [1]);
   viewer.updateDataById({ id: 'first', x: [4] });
-  assert.equal(frames.length, 1);
-  frames.shift()();
-  await new Promise(setImmediate);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [[{ x: [[4], null], y: [null, [2]] }, [1, 0]]]);
-}, { tags: ['unit', 'windows', 'plot'] });
+  await Promise.all([deleted, moved, viewer.flushUpdates()]);
+  assert.deepEqual(container.data.map(trace => [trace.id, trace.x[0], trace.y[0]]), [
+    ['second', 0, 2], ['first', 4, 0]
+  ]);
+});
 
-tests.add('numeric trace IDs take precedence over positions in updates addressed by ID', async function(assert) {
-  const frames = [], calls = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({}) },
-    requestAnimationFrame: callback => frames.push(callback),
-    Plotly: { restyle: (_container, properties, indices) => calls.push([properties, Array.from(indices)]) }
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.plot_cont = { data: [{ id: 'reference' }, { id: 0 }] };
-
+addPlotRendererTest('numeric trace IDs take precedence over positions in updates addressed by ID', async function(assert, viewer, observe) {
+  await viewer.newPlot({}, [{ id: 'reference', x: [0], y: [0] }, { id: 0, x: [0], y: [0] }], {});
+  const container = viewer.plot_cont;
   viewer.updateDataById({ id: 0, y: [12] });
   viewer.updateData({ y: [24] }, 0);
-  viewer.plot_cont.data = [{ id: 0 }, { id: 'reference' }];
-  assert.equal(frames.length, 1);
-  frames[0]();
-  await new Promise(setImmediate);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [[{ y: [[12], [24]] }, [0, 1]]]);
-}, { tags: ['unit', 'windows', 'plot'] });
+  await Promise.all([Plotly.moveTraces(container, [1], [0]), viewer.flushUpdates()]);
+  assert.deepEqual(container.data.map(trace => [trace.id, trace.y[0]]), [[0, 12], ['reference', 24]]);
+});
 
-tests.add('stale and numeric trace IDs share one lookup per update batch', async function(assert) {
-  const frames = [], calls = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({}) },
-    requestAnimationFrame: callback => frames.push(callback),
-    Plotly: { restyle: (_container, properties, indices) => calls.push([properties, Array.from(indices)]) }
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  const data = Array.from({ length: 500 }, (_, index) => ({ id: 'trace' + index }));
-  viewer.plot_cont = { data };
+addPlotRendererTest('stale and numeric trace IDs share one lookup per update batch', async function(assert, viewer, observe) {
+  const traces = Array.from({ length: 500 }, (_, index) => ({ id: 'trace' + index, x: [0], y: [0], visible: false }));
+  await viewer.newPlot({}, traces, { showlegend: false });
+  const data = viewer.plot_cont.data;
   viewer.updateDataById({ id: 'trace0' });
   data[499].id = 'renamed';
   let scans = 0;
@@ -259,467 +260,543 @@ tests.add('stale and numeric trace IDs share one lookup per update batch', async
   }
   const updates = Array.from({ length: 500 }, (_, index) => ({ id: index + 500, y: [index] }));
   updates.push({ id: 'renamed', y: [12] });
+  try {
+    viewer.updateDataById(updates);
+    assert.equal(scans, 1);
+  } finally {
+    delete data.findIndex;
+    delete data.forEach;
+  }
+  await viewer.flushUpdates();
+  assert.equal(viewer.plot_cont.data[499].y[0], 12);
+  assert.equal(viewer.plot_cont.data[0].y[0], 0);
+});
 
-  viewer.updateDataById(updates);
-  assert.equal(scans, 1);
-  assert.equal(frames.length, 1);
-  frames[0]();
-  await new Promise(setImmediate);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [[{ y: [[12]] }, [499]]]);
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('bulk trace updates resolve cloned traces once and skip ambiguous IDs', async function(assert) {
-  const frames = [], calls = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({}) },
-    requestAnimationFrame: callback => frames.push(callback),
-    Plotly: { restyle: (_container, properties, indices) => calls.push([properties, Array.from(indices)]) }
+addPlotRendererTest('bulk trace updates resolve cloned traces once and skip ambiguous IDs', async function(assert, viewer, observe) {
+  const traces = Array.from({ length: 100 }, (_, index) => ({ id: 'trace' + index, x: [0], y: [-1], visible: false }));
+  await viewer.newPlot({}, [...traces, { id: 'spare', x: [0], y: [-1], visible: false }], { showlegend: false });
+  const container = viewer.plot_cont;
+  viewer.updateDataById(traces.map(({ id }, index) => ({ id, y: [index] })));
+  viewer.updateDataById({ id: 0, y: [100] });
+  const cloned = container.data.slice(0, -1).map(trace => ({ ...trace })).reverse();
+  cloned.push({ id: 'trace1', x: [0], y: [-1], visible: false });
+  // Keep the queued updates pending while Plotly builds its replacement trace state.
+  cancelAnimationFrame(viewer.update_frame);
+  viewer.update_frame = undefined;
+  await Plotly.react(container, cloned, container.layout);
+  let scans = 0, scans_before_render;
+  const calls = [];
+  const restore = observe('restyle', (render, _container, props, indices) => {
+    scans_before_render = scans;
+    calls.push({ props, indices });
+    return render();
   });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  const data = Array.from({ length: 100 }, (_, index) => ({ id: 'trace' + index }));
-  viewer.plot_cont = { data };
-  viewer.updateDataById(data.map(({ id }, index) => ({ id, y: index })));
-  viewer.updateDataById({ id: 0, y: 100 });
-  const cloned = data.map(trace => ({ ...trace })).reverse();
-  cloned.push({ id: 'trace1' });
-  const old_indexOf = cloned.indexOf;
-  let scans = 0;
   cloned.indexOf = function(...args) {
     scans++;
-    return old_indexOf.apply(this, args);
+    return Array.prototype.indexOf.apply(this, args);
   };
-  viewer.plot_cont.data = cloned;
-  assert.equal(frames.length, 1);
-  frames[0]();
-  await new Promise(setImmediate);
-  assert.equal(scans, 0);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0][1].length, 99);
-  assert.equal(calls[0][1][0], 99);
-  assert.equal(calls[0][1].includes(98), false);
-  assert.equal(calls[0][0].y[0], 100);
-  assert.equal(calls[0][0].y[98], 99);
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('overlapping Plotly attributes keep their update order without invalid batches', async function(assert) {
-  const frames = [], calls = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({}) },
-    requestAnimationFrame: callback => frames.push(callback),
-    Plotly: { restyle: (_container, properties, indices) => calls.push([properties, Array.from(indices)]) }
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.plot_cont = { data: [{ id: 'first' }, { id: 'second' }] };
-  viewer.updateDataById({ id: 'first', marker: { color: 'red' } });
-  viewer.updateDataById({ id: 'first', marker: null });
-  viewer.updateDataById({ id: 'first', marker: { color: 'blue' } });
-  viewer.updateDataById({ id: 'second', marker: { color: 'green' } });
-  assert.equal(frames.length, 1);
-  frames.shift()();
-  await new Promise(setImmediate);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    [{ marker: [null] }, [0]], [{ 'marker.color': ['blue', 'green'] }, [0, 1]]
-  ]);
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('overlapping plot updates batch the same attribute across traces', async function(assert) {
-  const frames = [], calls = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({}) },
-    requestAnimationFrame: callback => frames.push(callback),
-    Plotly: { restyle: (_container, properties, indices) => calls.push([properties, Array.from(indices)]) }
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  const data = Array.from({ length: 100 }, (_, index) => ({ id: 'trace' + index }));
-  viewer.plot_cont = { data };
-  viewer.updateDataById({ id: 'trace0', marker: null });
-  viewer.updateDataById(data.map(({ id }, index) => ({ id, marker: { size: index + 1 } })));
-  assert.equal(frames.length, 1);
-  frames[0]();
-  await new Promise(setImmediate);
-  assert.equal(calls.length, 2);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), [{ marker: [null] }, [0]]);
-  assert.deepEqual(calls[1][1], data.map((_, index) => index));
-  assert.deepEqual(Array.from(calls[1][0]['marker.size']), data.map((_, index) => index + 1));
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('closing a plot retires its pending draw and queued updates', async function(assert) {
-  let beforeUnload, frame, rejectDraw;
-  let drawings = 0, frames = 0, purged = 0;
-  const errors = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({}) },
-    addEventListener: (name, listener) => { if(name === 'beforeunload') beforeUnload = listener; },
-    requestAnimationFrame: callback => { frame = callback; return ++frames; },
-    console: { error: error => errors.push(error.message) },
-    Plotly: { purge: () => { purged++; }, restyle: () => {
-      drawings++;
-      return new Promise((_resolve, reject) => { rejectDraw = reject; });
-    } }
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.plot_cont = { data: [{ id: 'body' }], remove() {} };
-  viewer.updateDataById({ id: 'body', x: [1] });
-  frame();
-  viewer.updateDataById({ id: 'body', x: [2] });
-  beforeUnload();
-  rejectDraw(Error('plot closed while drawing'));
-  await new Promise(resolve => setImmediate(resolve));
-  viewer.updateDataById({ id: 'body', x: [3] });
-  assert.equal(drawings, 1);
-  assert.equal(frames, 1);
-  assert.equal(viewer.update_queue.size, 0);
-  assert.equal(purged, 1);
-  beforeUnload();
-  assert.equal(purged, 1);
-  assert.deepEqual(errors, []);
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('replacement plot draws while the removed plot has an unfinished restyle', async function(assert) {
-  const frames = [], draws = [], errors = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({ appendChild() {} }), createElement: () => ({ remove() {} }) },
-    console: { error: error => errors.push(error.message) },
-    requestAnimationFrame: callback => frames.push(callback), cancelAnimationFrame() {},
-    Plotly: {
-      newPlot: (container, traces) => { container.data = traces; },
-      restyle: (container, properties) => new Promise((resolve, reject) => {
-        draws.push({ container, properties, resolve, reject });
-      })
-    }
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.setCont();
-  await viewer.newPlot({}, [{ id: 'trace', x: [0] }], {});
-  viewer.updateDataById({ id: 'trace', x: [1] });
-  frames.shift()();
-  viewer.updateDataById({ id: 'trace', x: [2] });
-  const old = viewer.plot_cont;
-  const current = await viewer.newPlot({}, [{ id: 'trace', x: [10] }], {});
-  assert.ok(current !== old);
-  viewer.updateDataById({ id: 'trace', x: [11] });
-  assert.equal(frames.length, 1);
-  frames.shift()();
-  assert.equal(draws.length, 2);
-  assert.equal(draws[1].container, viewer.plot_cont);
-  assert.deepEqual(Array.from(draws[1].properties.x[0]), [11]);
-  draws[0].reject(Error('old restyle failed'));
-  viewer.updateDataById({ id: 'trace', x: [12] });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(frames.length, 0);
-  assert.deepEqual(errors, []);
-  draws[1].resolve();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(frames.length, 1);
-  frames.shift()();
-  assert.deepEqual(Array.from(draws[2].properties.x[0]), [12]);
-  draws[2].resolve();
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('plot resize bursts share a frame and close retires unfinished and queued resizes', async function(assert) {
-  const frames = new Map();
-  const draws = [];
-  const errors = [];
-  const listeners = new Map();
-  let frameId = 0;
-  let vendorCalls = 0;
-  const context = vm.createContext({
-    document: { getElementById: () => ({ appendChild() {} }), createElement: () => ({ remove() {} }) },
-    requestAnimationFrame: draw => { frames.set(++frameId, draw); return frameId; },
-    cancelAnimationFrame: id => frames.delete(id),
-    addEventListener: (name, listener) => listeners.set(name, listener),
-    removeEventListener: name => listeners.delete(name),
-    console: { error: error => errors.push(error.message) },
-    Plotly: {
-      Plots: { resize: () => { vendorCalls++; return Promise.resolve(); } },
-      relayout: (container, layout) => new Promise((resolve, reject) => {
-        draws.push({ container, layout, resolve, reject });
-      })
-    }
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.setCont();
-  const container = Object.assign(viewer.plot_cont, { layout: {}, getClientRects: () => [1], changed: false });
-  const first = viewer.resize();
-  for(let i = 0; i < 100; i++) {
-    listeners.get('resize')();
-    assert.ok(viewer.resize() === first);
-  }
-  assert.equal(vendorCalls, 0);
-  assert.equal(frames.size, 1);
-  let [id, frame] = frames.entries().next().value;
-  frames.delete(id);
-  frame();
-  assert.equal(draws.length, 1);
-  assert.equal(draws[0].container, container);
-  assert.equal(draws[0].layout.autosize, true);
-  const queued = viewer.resize();
-  assert.ok(queued !== first);
-  for(let i = 0; i < 100; i++) assert.ok(viewer.resize() === queued);
-  assert.equal(frames.size, 0);
-  const failed = assert.rejects(first, /active resize failed/);
-  draws[0].reject(Error('active resize failed'));
-  await failed;
-  assert.deepEqual(errors, ['active resize failed']);
-  assert.equal(frames.size, 1);
-  [id, frame] = frames.entries().next().value;
-  frames.delete(id);
-  frame();
-  assert.equal(draws.length, 2);
-  const canceled = viewer.resize();
-  viewer.remove();
-  viewer.setCont();
-  Object.assign(viewer.plot_cont, { layout: {}, getClientRects: () => [1] });
-  const replacement = viewer.resize();
-  await Promise.all([queued, canceled]);
-  draws[1].reject(Error('closed during resize'));
-  assert.equal(frames.size, 1);
-  viewer._close();
-  await replacement;
-  assert.equal(frames.size, 0);
-  assert.equal(draws.length, 2);
-  assert.equal(listeners.has('resize'), false);
-  assert.deepEqual(errors, ['active resize failed']);
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('a figure serializes Plotly draw types and releases queued layout work on close', async function(assert) {
-  const frames = [];
-  const calls = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({}) },
-    requestAnimationFrame: callback => frames.push(callback),
-    cancelAnimationFrame() {},
-    Plotly: {
-      restyle: (_container, properties) => new Promise(resolve => {
-        calls.push({ operation: properties.x ? 'data' : 'style', resolve });
-      }),
-      relayout: (_container, layout) => new Promise(resolve => {
-        calls.push({ operation: layout.autosize ? 'resize' : 'layout', resolve });
-      })
-    }
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.plot_cont = { data: [{ id: 'trace' }], layout: {}, getClientRects: () => [1], remove() {} };
-  viewer.updateDataById({ id: 'trace', x: [1] });
-  frames.shift()();
-  const layout = viewer.relayout({ title: 'new title' });
-  const resize = viewer.resize();
-  frames.shift()();
-  const style = viewer.restyle({ opacity: 0.5 }, 0);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(calls.map(call => call.operation), ['data']);
-  calls[0].resolve();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(calls.map(call => call.operation), ['data', 'layout']);
-  calls[1].resolve();
-  await layout;
-  assert.deepEqual(calls.map(call => call.operation), ['data', 'layout', 'resize']);
-  const lateLayout = viewer.relayout({ title: 'discarded' });
-  await Promise.resolve();
-  viewer._close();
-  await Promise.all([resize, style, lateLayout]);
-  calls[2].resolve();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(calls.map(call => call.operation), ['data', 'layout', 'resize']);
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('initial plot draws and JSON imports settle when their container is retired', async function(assert) {
-  const draws = [], errors = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({ appendChild() {} }), createElement: () => ({ remove() {} }) },
-    console: { error: error => errors.push(error.message) },
-    Plotly: { newPlot: container => new Promise((resolve, reject) => draws.push({ container, resolve, reject })) }
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.setCont();
-  const original = viewer.newPlot({}, [{ x: [1] }], {});
-  await new Promise(setImmediate);
-  const imported = viewer.fromJSON({ data: [{ x: [2] }] });
-  await new Promise(setImmediate);
-  assert.equal(draws.length, 2);
-  assert.ok(draws[0].container !== draws[1].container);
-  viewer._close();
-  const results = await Promise.race([Promise.all([original, imported]), new Promise(setImmediate)]);
-  draws[0].reject(Error('Late initial plot error'));
-  draws[1].resolve();
-  assert.deepEqual(results, [undefined, undefined]);
-  await new Promise(setImmediate);
-  assert.deepEqual(errors, []);
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('camera relayouts skip font loading while explicit font changes still load', async function(assert) {
-  const loads = [], layouts = [];
-  const context = vm.createContext({
-    document: {
-      getElementById: () => ({}),
-      fonts: { load: async spec => loads.push(spec) }
-    },
-    Plotly: { relayout: (_container, layout) => layouts.push(layout) }
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.plot_cont = { _fullLayout: {
-    font: { family: 'Roboto', size: 12 }, legend: { font: { family: 'Arial', size: 10 } }
-  } };
-  for(let step = 1; step <= 10; step++) {
-    await viewer.relayout({ 'scene.aspectratio': { x: step, y: step, z: step } });
-  }
-  assert.equal(layouts.length, 10);
-  assert.equal(loads.length, 0);
-  await viewer.relayout({ 'font.family': 'Verdana', 'legend.font.size': 14 });
-  assert.deepEqual(loads, ['12px Verdana', '14px Arial']);
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('Plotly layout changes apply in order even when their fonts settle out of order', async function(assert) {
-  const titles = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({ appendChild() {} }), createElement: () => ({ remove() {} }) },
-    Plotly: { relayout: (_container, layout) => titles.push(layout.title) }
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.setCont();
-  const afterTurn = require('node:timers/promises').setImmediate;
-  let finish_fonts, fail_fonts;
-  viewer._loadLayoutFonts = layout => layout.font ? new Promise((resolve, reject) => {
-    finish_fonts = resolve;
-    fail_fonts = reject;
-  }) : undefined;
   try {
-    const older = viewer.relayout({ title: 'older', font: { family: 'Roboto' } });
-    const newer = viewer.relayout({ title: 'newer' });
-    await afterTurn();
+    await viewer.flushUpdates();
+    assert.equal(scans_before_render, 0);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].indices.length, 99);
+    assert.equal(calls[0].indices[0], 99);
+    assert.equal(calls[0].indices.includes(98), false);
+    assert.deepEqual(calls[0].props.y[0], [100]);
+    assert.deepEqual(calls[0].props.y[98], [99]);
+    assert.equal(container.data[99].y[0], 100);
+    assert.equal(container.data[98].y[0], -1);
+  } finally {
+    delete cloned.indexOf;
+    restore();
+  }
+});
+
+addPlotRendererTest('overlapping Plotly attributes keep their update order without invalid batches', async function(assert, viewer, observe) {
+  await viewer.newPlot({}, ['first', 'second'].map(id => ({ id, x: [0], y: [0], mode: 'markers' })), {});
+  const calls = [];
+  const restore = observe('restyle', (render, _container, properties, indices) => {
+    calls.push([structuredClone(properties), indices.slice()]);
+    return render();
+  });
+  try {
+    viewer.updateDataById({ id: 'first', marker: { color: 'red' } });
+    viewer.updateDataById({ id: 'first', marker: null });
+    viewer.updateDataById({ id: 'first', marker: { color: 'blue' } });
+    viewer.updateDataById({ id: 'second', marker: { color: 'green' } });
+    await viewer.flushUpdates();
+    assert.deepEqual(calls, [
+      [{ marker: [null] }, [0]], [{ 'marker.color': ['blue', 'green'] }, [0, 1]]
+    ]);
+    assert.deepEqual(viewer.plot_cont.data.map(trace => trace.marker.color), ['blue', 'green']);
+  } finally {
+    restore();
+  }
+});
+
+addPlotRendererTest('overlapping plot updates batch the same attribute across traces', async function(assert, viewer, observe) {
+  const traces = Array.from({ length: 100 }, (_, index) => ({ id: 'trace' + index, x: [0], y: [0], visible: false }));
+  await viewer.newPlot({}, traces, { showlegend: false });
+  const calls = [];
+  const restore = observe('restyle', (render, _container, properties, indices) => {
+    calls.push([structuredClone(properties), indices.slice()]);
+    return render();
+  });
+  try {
+    viewer.updateDataById({ id: 'trace0', marker: null });
+    viewer.updateDataById(traces.map(({ id }, index) => ({ id, marker: { size: index + 1 } })));
+    await viewer.flushUpdates();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0], [{ marker: [null] }, [0]]);
+    assert.deepEqual(calls[1][1], traces.map((_, index) => index));
+    assert.deepEqual(calls[1][0]['marker.size'], traces.map((_, index) => index + 1));
+    assert.equal(viewer.plot_cont.data[99].marker.size, 100);
+  } finally {
+    restore();
+  }
+});
+
+addPlotRendererTest('closing a plot retires its pending draw and queued updates', async function(assert, viewer, observe) {
+  await viewer.newPlot({}, [{ id: 'body', x: [0], y: [0] }], {});
+  let release, drew = false, late = false, purged = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  const restore_draw = observe('restyle', async render => {
+    await render();
+    drew = true;
+    await gate;
+    late = true;
+    throw Error('Retired Plotly restyle failed');
+  });
+  const restore_purge = observe('purge', render => {
+    purged++;
+    return render();
+  });
+  try {
+    const current = viewer.plot_cont;
+    viewer.updateDataById({ id: 'body', x: [1] });
+    await assert.waitFor(() => drew, 'Plotly has completed the first real restyle');
+    assert.equal(current.data[0].x[0], 1);
+    viewer.updateDataById({ id: 'body', x: [2] });
+    assert.equal(viewer.update_queue.size, 1);
+    viewer._close();
+    viewer._close();
+    viewer.updateDataById({ id: 'body', x: [3] });
+    assert.equal(viewer.update_queue.size, 0);
+    assert.equal(purged, 1);
+    assert.equal(current.isConnected, false);
+    release();
+    await assert.waitFor(() => late, 'The draw reports its failure after retirement');
+    assert.equal(viewer.drawing, false);
+  } finally {
+    release();
+    restore_purge();
+    restore_draw();
+  }
+}, 'runtime-plot-retirement');
+
+addPlotRendererTest('replacement plot draws while the removed plot has an unfinished restyle', async function(assert, viewer, observe) {
+  await viewer.newPlot({}, [{ id: 'trace', x: [0], y: [0] }], {});
+  const old = viewer.plot_cont;
+  const draws = [];
+  let release_old, release_new;
+  const retired = new Promise(resolve => { release_old = resolve; });
+  const active = new Promise(resolve => { release_new = resolve; });
+  const restore = observe('restyle', async (render, container, properties) => {
+    const result = await render();
+    draws.push(properties.x[0][0]);
+    if(container === old) {
+      await retired;
+      throw Error('Retired restyle result failed');
+    }
+    if(properties.x[0][0] === 11) await active;
+    return result;
+  });
+  try {
+    viewer.updateDataById({ id: 'trace', x: [1] });
+    await assert.waitFor(() => draws.length === 1, 'The old graph applies a real restyle');
+    viewer.updateDataById({ id: 'trace', x: [2] });
+    const current = await viewer.newPlot({}, [{ id: 'trace', x: [10], y: [0] }], {});
+    assert.equal(old.isConnected, false);
+    assert.equal(current.isConnected, true);
+    viewer.updateDataById({ id: 'trace', x: [11] });
+    await assert.waitFor(() => draws.length === 2, 'The replacement draws while the old result is held');
+    assert.deepEqual(draws, [1, 11]);
+    release_old();
+    viewer.updateDataById({ id: 'trace', x: [12] });
+    assert.equal(viewer.update_frame, undefined);
+    release_new();
+    await viewer.flushUpdates();
+    assert.deepEqual(draws, [1, 11, 12]);
+    assert.equal(current.data[0].x[0], 12);
+  } finally {
+    release_old();
+    release_new();
+    restore();
+  }
+}, 'runtime-plot-retirement');
+
+addPlotRendererTest('plot resize bursts share a frame and close retires unfinished and queued resizes', async function(assert, viewer, observe) {
+  await viewer.newPlot({}, [{ x: [0], y: [0] }], { autosize: true });
+  const draws = [], releases = [], errors = [];
+  const error = console.error;
+  console.error = function(value, ...params) {
+    errors.push(value?.message || String(value));
+    return error.call(this, value, ...params);
+  };
+  const restore = observe('relayout', async (render, container, layout) => {
+    if(!layout.autosize) return render();
+    let release;
+    const ready = new Promise(resolve => { release = resolve; });
+    releases.push(release);
+    const result = await render();
+    draws.push(container);
+    if(await ready) throw Error('Plot resize delivery failed');
+    return result;
+  });
+  try {
+    const container = viewer.plot_cont;
+    const first = viewer.resize();
+    const failed = assert.rejects(first, /Plot resize delivery failed/);
+    for(let i = 0; i < 100; i++) {
+      window.dispatchEvent(new Event('resize'));
+      assert.equal(viewer.resize(), first);
+    }
+    await assert.waitFor(() => draws.length === 1, 'Plotly renders the first real autosize');
+    assert.equal(draws[0], container);
+    const queued = viewer.resize();
+    assert.ok(queued !== first);
+    for(let i = 0; i < 100; i++) assert.equal(viewer.resize(), queued);
+    releases[0](true);
+    await failed;
+    await assert.waitFor(() => draws.length === 2, 'The queued autosize draws after the failed delivery');
+    assert.deepEqual(errors, ['Plot resize delivery failed']);
+    const canceled = viewer.resize();
+    viewer.remove();
+    await Promise.all([queued, canceled]);
+    assert.equal(container.isConnected, false);
+    viewer.setCont();
+    await viewer.newPlot({}, [{ x: [0], y: [0] }], { autosize: true });
+    const replacement = viewer.resize();
+    viewer._close();
+    await replacement;
+    releases[1](true);
+    assert.equal(viewer._queued_resize, undefined);
+    assert.equal(viewer._active_resize, undefined);
+    await new Promise(requestAnimationFrame);
+    assert.equal(draws.length, 2);
+    assert.deepEqual(errors, ['Plot resize delivery failed']);
+  } finally {
+    releases.forEach(release => release(false));
+    console.error = error;
+    restore();
+  }
+}, 'runtime-plot-resize');
+
+addPlotRendererTest('a figure serializes Plotly draw types and releases queued layout work on close', async function(assert, viewer, observe) {
+  await viewer.newPlot({}, [{ id: 'trace', x: [0], y: [0] }], {});
+  const calls = [], releases = [];
+  const record = async (render, name) => {
+    let release;
+    const ready = new Promise(resolve => { release = resolve; });
+    releases.push(release);
+    const result = await render();
+    calls.push(name);
+    await ready;
+    return result;
+  };
+  const restore_style = observe('restyle', (render, _container, properties) =>
+    record(render, properties.x ? 'data' : 'style'));
+  const restore_layout = observe('relayout', (render, _container, layout) =>
+    record(render, layout.autosize ? 'resize' : 'layout'));
+  try {
+    viewer.updateDataById({ id: 'trace', x: [1] });
+    await assert.waitFor(() => calls.includes('data'), 'The data update is rendered');
+    const layout = viewer.relayout({ title: 'new title' });
+    const resize = viewer.resize();
+    await assert.waitFor(() => viewer._active_resize, 'The resize joins the draw queue');
+    const style = viewer.restyle({ opacity: 0.5 }, 0);
+    assert.deepEqual(calls, ['data']);
+    releases[0]();
+    await assert.waitFor(() => calls.length === 2, 'The queued layout renders second');
+    assert.deepEqual(calls, ['data', 'layout']);
+    releases[1]();
+    await layout;
+    await assert.waitFor(() => calls.length === 3, 'The queued resize renders third');
+    assert.deepEqual(calls, ['data', 'layout', 'resize']);
+    const late_layout = viewer.relayout({ title: 'discarded' });
+    viewer._close();
+    await Promise.all([resize, style, late_layout]);
+    releases[2]();
+    assert.deepEqual(calls, ['data', 'layout', 'resize']);
+  } finally {
+    releases.forEach(release => release());
+    restore_layout();
+    restore_style();
+  }
+}, 'runtime-plot-resize');
+
+addPlotRendererTest('initial plot draws and JSON imports settle when their container is retired', async function(assert, viewer, observe) {
+  const draws = [];
+  const releases = [];
+  const restore = observe('newPlot', async (render, container) => {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    releases.push(release);
+    await render();
+    draws.push(container);
+    await held;
+    if(container === draws[0]) throw Error('Retired initial draw failed');
+    return container;
+  });
+  try {
+    const original = viewer.newPlot({}, [{ x: [1], y: [1] }], {});
+    await assert.waitFor(() => draws.length === 1, 'The original Plotly draw renders');
+    const imported = viewer.fromJSON({ data: [{ x: [2], y: [2] }] });
+    await assert.waitFor(() => draws.length === 2, 'JSON import draws in a new real container');
+    assert.equal(draws[0].isConnected, false);
+    assert.equal(draws[1].isConnected, true);
+    assert.equal(draws[1].data[0].x[0], 2);
+    viewer._close();
+    assert.deepEqual(await Promise.all([original, imported]), [undefined, undefined]);
+    assert.equal(draws[1].isConnected, false);
+  } finally {
+    releases.forEach(release => release());
+    restore();
+  }
+}, 'runtime-plot-retirement');
+
+addPlotRendererTest('camera relayouts skip font loading while explicit font changes still load', async function(assert, viewer, observe) {
+  const loads = [], layouts = [];
+  await viewer.newPlot({}, [{ x: [0], y: [0], z: [0], type: 'scatter3d', showlegend: true }], {
+    showlegend: true, font: { family: 'Roboto', size: 12 }, legend: { font: { family: 'Arial', size: 10 } }
+  });
+  const restore = observe('relayout', (render, _container, layout) => {
+    if(Object.hasOwn(layout, 'scene.aspectratio')) layouts.push(layout);
+    return render();
+  });
+  const load = document.fonts.load;
+  document.fonts.load = function(spec, ...params) {
+    loads.push(spec);
+    return load.call(this, spec, ...params);
+  };
+  try {
+    for(let step = 1; step <= 10; step++) {
+      await viewer.relayout({ 'scene.aspectratio': { x: step, y: step, z: step } });
+    }
+    assert.equal(layouts.length, 10);
+    assert.equal(loads.length, 0);
+    await viewer.relayout({ 'font.family': 'Verdana', 'legend.font.size': 14 });
+    assert.deepEqual(loads, ['12px Verdana', '14px Arial']);
+    assert.equal(viewer.plot_cont.layout.font.family, 'Verdana');
+    assert.equal(viewer.plot_cont.layout.legend.font.size, 14);
+  } finally {
+    delete document.fonts.load;
+    restore();
+  }
+}, 'runtime-plot-retirement');
+
+addPlotRendererTest('Plotly layout changes apply in order even when their fonts settle out of order', async function(assert, viewer, observe) {
+  const titles = [];
+  const restore = observe('relayout', (render, _container, layout) => {
+    if(Object.hasOwn(layout, 'title')) titles.push(layout.title.text);
+    return render();
+  });
+  const load = document.fonts.load;
+  let release, loaded = false, fail_font = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  document.fonts.load = function(spec, ...params) {
+    const ready = load.call(this, spec, ...params);
+    if(!spec.includes('LatinModern')) return ready;
+    if(fail_font) {
+      void ready.catch(() => {});
+      throw Error('Plot font setup failed');
+    }
+    return ready.then(async fonts => {
+      loaded = true;
+      await gate;
+      return fonts;
+    });
+  };
+  try {
+    const older = viewer.relayout({ title: { text: 'older' }, font: { family: 'LatinModern' } });
+    const newer = viewer.relayout({ title: { text: 'newer' } });
+    await assert.waitFor(() => loaded, 'The older layout finishes its real font request');
     assert.deepEqual(titles, []);
-    finish_fonts();
+    release();
     await Promise.all([older, newer]);
     assert.deepEqual(titles, ['older', 'newer']);
+    assert.equal(viewer.plot_cont._fullLayout.title.text, 'newer');
 
-    const rejected = assert.rejects(viewer.relayout({ title: 'failed', font: {} }), /font setup failed/);
-    const retry = viewer.relayout({ title: 'retry' });
-    await afterTurn();
-    fail_fonts(Error('font setup failed'));
-    await rejected;
-    assert.equal(await Promise.race([retry.then(() => true), afterTurn(false)]), true);
+    fail_font = true;
+    const failed = assert.rejects(viewer.relayout({ title: { text: 'failed' }, font: { family: 'LatinModern' } }), /Plot font setup failed/);
+    const retry = viewer.relayout({ title: { text: 'retry' } });
+    await Promise.all([failed, retry]);
     assert.deepEqual(titles, ['older', 'newer', 'retry']);
+    assert.equal(viewer.plot_cont._fullLayout.title.text, 'retry');
   } finally {
-    viewer._close();
-    finish_fonts?.();
+    release();
+    delete document.fonts.load;
+    restore();
   }
-}, { tags: ['unit', 'windows', 'plot'] });
+}, 'runtime-plot-retirement');
 
-tests.add('plot replacement discards stale font work and image exports', async function(assert) {
-  let finishFonts, finishImage;
+addPlotRendererTest('plot replacement discards stale font work and image exports', async function(assert, viewer, observe) {
   const layouts = [];
-  const frames = [];
-  const data = [];
-  const context = vm.createContext({
-    document: { getElementById: () => ({ appendChild() {} }), createElement: () => ({ remove() {} }) },
-    requestAnimationFrame: callback => frames.push(callback),
-    Plotly: {
-      newPlot: (container, traces) => { container.data = traces; },
-      relayout: (container, layout) => layouts.push({ container, layout }),
-      restyle: (_container, props) => data.push(props.x[0][0]),
-      toImage: () => new Promise(resolve => { finishImage = resolve; })
+  let release_image, release_fonts, exported = false, loaded = false;
+  const image_pending = new Promise(resolve => { release_image = resolve; });
+  const fonts_pending = new Promise(resolve => { release_fonts = resolve; });
+  const restore_image = observe('toImage', async render => {
+    const png = await render();
+    assert.ok(png.startsWith('data:image/png;base64,'));
+    exported = true;
+    await image_pending;
+    return png;
+  });
+  const restore_layout = observe('relayout', (render, _container, layout) => {
+    if(!layout.autosize) layouts.push(layout);
+    return render();
+  });
+  const load = document.fonts.load;
+  document.fonts.load = async function(spec, ...params) {
+    const fonts = await load.call(this, spec, ...params);
+    if(spec.includes('LatinModern')) {
+      loaded = true;
+      await fonts_pending;
+    }
+    return fonts;
+  };
+  try {
+    const image = viewer.toImage('png', [240, 160]);
+    const relayout = viewer.relayout({ font: { family: 'LatinModern' } });
+    viewer.updateData({ x: [9, 10] }, 0);
+    await assert.waitFor(() => exported && loaded && viewer.plot_cont.data[0].x[0] === 9,
+      'The PNG and font are ready while the original figure still accepts updates');
+    await viewer.newPlot({}, [{ x: [2], y: [2] }], {});
+    assert.equal(await relayout, undefined);
+    assert.equal(await image, undefined);
+    release_fonts();
+    release_image();
+    assert.deepEqual(layouts, []);
+    assert.equal(viewer.plot_cont.data[0].x[0], 2);
+    viewer._close();
+    assert.equal(await viewer.toImage('png'), undefined);
+    assert.equal(viewer.toJSON(), undefined);
+    viewer.updateMeshTransforms([]);
+    assert.equal(viewer.plot_cont, undefined);
+  } finally {
+    release_image();
+    release_fonts();
+    delete document.fonts.load;
+    restore_layout();
+    restore_image();
+  }
+}, 'runtime-plot-resize');
+
+addPlotRendererTest('rigid mesh playback retains buffers, composes normalized transforms and exports current world meshes', async function(assert, viewer) {
+  const trace = { id: 'body', type: 'mesh3d', x: [0, 2, 0], y: [0, 0, 3], z: [0, 0, 1],
+    i: [0], j: [1], k: [2], color: 'blue' };
+  await viewer.newPlot({}, [trace], {
+    scene: { xaxis: { range: [-2, 2] }, yaxis: { range: [-3, 3] }, zaxis: { range: [-4, 4] } }
+  });
+  const container = viewer.plot_cont;
+  const scene = container._fullLayout.scene._scene;
+  const mesh = scene.traces[container._fullData[0].uid].mesh;
+  const methods = [mesh.draw, mesh.drawTransparent, mesh.drawPick];
+  const buffer = container.data[0].x;
+  const snapshot = { x: new Float32Array([5, 7, 5]), y: [6, 6, 9], z: [7, 7, 8] };
+  assert.equal(viewer.initMeshAnimation(() => [snapshot]), true);
+  const animation = viewer.mesh_animation;
+  try {
+    const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    const rotation = [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1];
+    viewer.updateMeshTransforms([rotation]);
+    const [x_scale, y_scale, z_scale] = scene.dataScale;
+    const displayed = animation._drawParameters({ model: identity, view: identity }, animation.entries[0].matrix);
+    assert.ok(Math.abs(displayed.model[1] - y_scale / x_scale) < 1e-6);
+    assert.ok(Math.abs(displayed.model[4] + x_scale / y_scale) < 1e-6);
+    [5 * x_scale, 6 * y_scale, 7 * z_scale, 1].forEach((value, i) => {
+      assert.ok(Math.abs(displayed.model[12 + i] - value) < 1e-6);
+    });
+    assert.equal(displayed.view, identity);
+    assert.equal(animation.entries[0].mesh, mesh);
+    assert.ok([mesh.draw, mesh.drawTransparent, mesh.drawPick].every((method, i) => method !== methods[i]));
+    assert.equal(container.data[0].x, buffer);
+    assert.equal(buffer[0], 0);
+    assert.equal(animation.exportData()[0].x[0], 5);
+    assert.equal(animation.exportData()[0].color, 'blue');
+    assert.throws(() => viewer.updateMeshTransforms([]), /mesh count/);
+    await new Promise(requestAnimationFrame);
+  } finally {
+    viewer._disposeMeshAnimation();
+  }
+  assert.deepEqual([mesh.draw, mesh.drawTransparent, mesh.drawPick], methods);
+}, 'runtime-plot-mesh');
+
+addPlotRendererTest('animated plot exports use current world coordinates and release hooks when loading JSON', async function(assert, viewer) {
+  await viewer.newPlot({}, [{ id: 'body', type: 'mesh3d', x: [0, 2, 0], y: [0, 0, 2], z: [0, 0, 1],
+    i: [0], j: [1], k: [2], color: 'blue' }], {});
+  const container = viewer.plot_cont;
+  const scene = container._fullLayout.scene._scene;
+  const mesh = scene.traces[container._fullData[0].uid].mesh;
+  const draw = mesh.draw;
+  assert.equal(viewer.initMeshAnimation(() => [{
+    x: new Float32Array([5, 7, 5]), y: [6, 6, 8], z: [7, 7, 8]
+  }]), true);
+  viewer.updateMeshTransforms([[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1]]);
+  const data = JSON.parse(viewer.toJSON()).data[0];
+  assert.deepEqual(data.x, [5, 7, 5]);
+  assert.deepEqual(data.y, [6, 6, 8]);
+  assert.deepEqual(data.z, [7, 7, 8]);
+  const image = await viewer.toImage('png', [240, 160]);
+  const png = image.match(/^data:image\/png;base64,(.+)$/);
+  assert.ok(png);
+  assert.equal(atob(png[1].slice(0, 12)).slice(1, 4), 'PNG');
+  assert.ok(mesh.draw !== draw);
+  await viewer.fromJSON({ data: [{ x: [1], y: [2] }] });
+  assert.equal(container.isConnected, false);
+  assert.equal(viewer.mesh_animation, null);
+  assert.equal(mesh.draw, draw);
+  assert.deepEqual(JSON.parse(viewer.toJSON()).data[0].y, [2]);
+}, 'runtime-plot-mesh');
+
+addPlotRendererTest('a live figure exports intersecting 3D mesh planes as SVG geometry', async function(assert, viewer) {
+  const common = { type: 'mesh3d', i: [0], j: [1], k: [2], x: [-1, 1, 0], y: [-1, -1, 1],
+    lighting: { ambient: 1, diffuse: 0, specular: 0 }, flatshading: true };
+  await viewer.newPlot({}, [
+    { ...common, z: [0, 0, 0], color: 'red' },
+    { ...common, z: [-0.6, 0.6, 0.1], color: 'blue', opacity: 0.55 }
+  ], {
+    scene: {
+      camera: { eye: { x: 0, y: 0, z: 2.2 }, up: { x: 0, y: 1, z: 0 }, projection: { type: 'orthographic' } },
+      aspectmode: 'cube'
     }
   });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.setCont();
-  await viewer.newPlot({}, [{ x: [1], y: [1] }], {});
-  const image = viewer.toImage('png');
-  viewer._loadLayoutFonts = layout => layout?.font ? new Promise(resolve => { finishFonts = resolve; }) : undefined;
-  const relayout = viewer.relayout({ font: { family: 'Roboto' } });
-  viewer.updateData({ x: [9] }, 0);
-  frames.shift()();
-  assert.deepEqual(data, [9]);
-  await viewer.newPlot({}, [{ x: [2], y: [2] }], {});
-  await relayout;
-  assert.equal(await image, undefined);
-  finishFonts();
-  finishImage('old image');
-  assert.deepEqual(layouts, []);
-  assert.equal(viewer.plot_cont.data[0].x[0], 2);
-  viewer._close();
-  assert.equal(await viewer.toImage('png'), undefined);
-  assert.equal(viewer.toJSON(), undefined);
-  viewer.updateMeshTransforms([]);
-  assert.equal(viewer.plot_cont, undefined);
-}, { tags: ['unit', 'windows', 'plot'] });
+  const image = await viewer.toImage('svg', [320, 240]);
+  assert.ok(image.startsWith('data:image/svg+xml,'));
+  const svg = new DOMParser().parseFromString(decodeURIComponent(image.split(',').slice(1).join(',')), 'image/svg+xml');
+  assert.equal(svg.querySelector('parsererror'), null);
+  assert.equal(svg.documentElement.getAttribute('width'), '320');
+  assert.equal(svg.documentElement.getAttribute('height'), '240');
+  const geometry = svg.querySelector('[data-jslab-vector-3d] [data-jslab-geometry]');
+  assert.ok(geometry, 'Live Plotly geometry appears in the vector viewport');
+  const faces = [...geometry.querySelectorAll('path, polygon')];
+  assert.ok(faces.length >= 2, 'Both meshes contribute vector faces');
+  assert.equal(geometry.querySelector('image'), null);
+}, 'runtime-plot-mesh');
 
-tests.add('rigid mesh playback retains buffers, composes normalized transforms and exports current world meshes', function(assert) {
-  const draws = [];
-  let redraws = 0;
-  const original = function(parameters) { draws.push(parameters); };
-  const mesh = { draw: original, drawTransparent: original, drawPick: original };
-  const scene = { dataScale: [2, 3, 4],
-    fullSceneLayout: { xaxis: { type: 'linear' }, yaxis: { type: 'linear' }, zaxis: { type: 'linear' } },
-    traces: { body: { mesh } }, glplot: { redraw: () => redraws++ } };
-  const viewer = { plot_cont: { _fullLayout: { scene: { _scene: scene } },
-    _fullData: [{ uid: 'body' }], data: [{ id: 'body', x: [0], y: [0], z: [0], color: 'blue' }] } };
-  const context = vm.createContext({ document: { getElementById: () => ({}) },
-    Plotly: { version: '3.3.0' } });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8') +
-    '\nglobalThis.Animation = PRDC_JSLAB_PLOT_MESH_ANIMATION;', context);
-  const animation = new context.Animation(viewer, () => [{ x: new Float32Array([5]), y: [6], z: [7] }]);
+addPlotRendererTest('vector faces split across intersecting depth planes', async function(assert, viewer) {
+  await viewer.newPlot({}, [{
+    type: 'mesh3d', x: [0, 1, 0], y: [0, 0, 1], z: [0, 0, 1], i: [0], j: [1], k: [2]
+  }], {});
+  const scene = viewer.plot_cont._fullLayout.scene._scene;
+  const viewport = { x: 0, y: 0, width: 100, height: 100 };
+  const renderer = new PRDC_JSLAB_PLOT_3D_VECTOR_EXPORT(document, scene, viewport, [], false);
   const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-  const rotation = [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1];
-  animation.update([rotation]);
-  assert.equal(redraws, 1);
-  mesh.draw({ model: identity, view: identity });
-  assert.ok(Math.abs(draws[0].model[1] - 1.5) < 1e-6);
-  assert.ok(Math.abs(draws[0].model[4] + 2 / 3) < 1e-6);
-  assert.deepEqual(Array.from(draws[0].model.slice(12)), [10, 18, 28, 1]);
-  assert.equal(draws[0].view, identity);
-  mesh.drawPick({ model: identity });
-  assert.deepEqual(Array.from(draws[1].model), Array.from(draws[0].model));
-  assert.equal(animation.exportData()[0].x[0], 5);
-  assert.equal(animation.exportData()[0].color, 'blue');
-  assert.equal(viewer.plot_cont.data[0].x[0], 0);
-  assert.throws(() => animation.update([]), /mesh count/);
-  animation.dispose();
-  assert.equal(mesh.draw, original);
-  assert.equal(mesh.drawPick, original);
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('animated plot exports use current world coordinates and release hooks when loading JSON', async function(assert) {
-  let image_source;
-  let disposed = false;
-  const context = vm.createContext({ document: { getElementById: () => ({}) },
-    Plotly: { toImage: async source => { image_source = source; return 'image'; },
-      newPlot: async () => {}, Plots: { graphJson: () => JSON.stringify({ data: [{ x: [0] }], layout: {} }) } } });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot.js'), 'utf8'), context);
-  const viewer = context.plot;
-  viewer.plot_cont = { clientWidth: 640, clientHeight: 480, layout: { scene: {} }, data: [{ x: [0] }] };
-  viewer.mesh_animation = { exportData: () => [{ x: new Float32Array([5]), y: [6], z: [7] }],
-    dispose: () => { disposed = true; } };
-  assert.deepEqual(JSON.parse(viewer.toJSON()).data[0].x, [5]);
-  assert.equal(await viewer.toImage('png'), 'image');
-  assert.equal(image_source.data[0].x[0], 5);
-  assert.equal(image_source.layout, viewer.plot_cont.layout);
-  await viewer.fromJSON({ data: [] });
-  assert.equal(disposed, true);
-  assert.equal(viewer.mesh_animation, null);
-}, { tags: ['unit', 'windows', 'plot'] });
-
-tests.add('vector faces split across intersecting depth planes', function(assert) {
-  const context = vm.createContext({});
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../plot-3d-vector-export.js'), 'utf8') +
-    '\nglobalThis.VectorPlot = PRDC_JSLAB_PLOT_3D_VECTOR_EXPORT;', context);
-  const renderer = Object.create(context.VectorPlot.prototype);
-  renderer.width = renderer.height = 100;
+  const camera = { model: identity, view: identity, projection: identity, _ortho: true };
   const translucentPaint = renderer._scatterLinePaint([[0, 0], [1, 1]],
     [35 / 255, 82 / 255, 160 / 255, .35], [35 / 255, 82 / 255, 160 / 255, .35], 0, 1);
   assert.equal(translucentPaint.color, 'rgb(100,234,255)');
   assert.equal(translucentPaint.alpha, .35);
-  renderer._rgb = color => color === '#143c96' ? [20, 60, 150] : [220, 70, 20, .5];
   const scale = { colorscale: [[0, '#143c96'], [1, 'rgba(220,70,20,.5)']] };
   assert.equal(renderer._color(scale, [0, 1], .5, '#000'), 'rgba(120,65,85,0.75)');
   renderer.translucent_gradients = new Set(['url(#translucent)']);
@@ -765,17 +842,17 @@ tests.add('vector faces split across intersecting depth planes', function(assert
   const threeDepths = renderer._perspectiveVertexRamp([[0, 0, 0, 1], [1, 0, 0, 4 / 3], [0, 1, 0, 2]],
     { ...depthColors, values: [0, .5, 1] });
   assert.deepEqual(Array.from(threeDepths.values), [0, 1 / 3, 1]);
-  const maskRenderer = Object.create(renderer);
+  const maskRenderer = new PRDC_JSLAB_PLOT_3D_VECTOR_EXPORT(document, scene, viewport, [], false);
   let projectedMaskValues;
-  maskRenderer.definitions = { childElementCount: 0, querySelector: () => null };
-  maskRenderer._node = (tag, attrs) => ({ ...attrs });
-  maskRenderer._triangleGradient = (points, values) => {
+  const maskGradient = maskRenderer._triangleGradient;
+  maskRenderer._triangleGradient = function(points, values, ...rest) {
     projectedMaskValues = Array.from(values);
-    return 'url(#gradient)';
+    return maskGradient.call(this, points, values, ...rest);
   };
   assert.ok(maskRenderer._surfaceOpacityMask([[0, 0, 0, 1], [1, 0, 0, 4 / 3], [0, 1, 0, 2]],
     [0, .5, 1], [0, 1], value => value, [[0, 0], [1, 1]]).includes('surface-opacity-'));
   assert.deepEqual(projectedMaskValues, [0, 1 / 3, 1]);
+  assert.ok(maskRenderer.definitions.querySelector('mask'));
   const fields = [(i, j) => i, (i, j) => j, (i, j) => 2 * i + 3 * j].map(get => ({ get }));
   assert.deepEqual(Array.from(renderer._surfaceNormal(fields, 2, 2)), [-2, -3, 1]);
   assert.equal(renderer._surfaceGridIsNonoverlapping([
@@ -863,28 +940,26 @@ tests.add('vector faces split across intersecting depth planes', function(assert
   assert.equal(separated.length, disjointFaces.length);
   assert.ok(separated.every(face => face.points === disjoint.points));
   const glyphRenderer = Object.create(renderer);
-  glyphRenderer.camera = {};
-  glyphRenderer._clipCoordinates = ([x, y, z]) => [x, y, z, 1];
-  glyphRenderer._projectClip = point => point;
+  glyphRenderer.camera = camera;
   const wallGlyph = [[0, 0, -2], [1, 0, 0], [0, 1, 0]];
-  const wallFill = glyphRenderer._projectWallGeometry(wallGlyph, null, false);
+  const wallFill = glyphRenderer._projectWallGeometry(wallGlyph, identity, false);
   assert.equal(wallFill.length, 4);
   assert.equal(wallFill.filter(point => point[2] === -1).length, 2);
-  const wallOutline = glyphRenderer._projectWallGeometry(wallGlyph.slice(0, 2), null, true);
+  const wallOutline = glyphRenderer._projectWallGeometry(wallGlyph.slice(0, 2), identity, true);
   assert.equal(wallOutline.length, 2);
   assert.equal(wallOutline[0][2], -1);
   const wallBounds = [[0, 0, -1], [1, 1, 1]];
   const wideGlyph = [[-2, .25, 0], [.75, .25, 0], [.75, .75, 0]];
-  const clippedGlyph = glyphRenderer._projectWallGeometry(wideGlyph, null, false, wallBounds);
+  const clippedGlyph = glyphRenderer._projectWallGeometry(wideGlyph, identity, false, wallBounds);
   assert.equal(clippedGlyph.length, 4);
-  assert.equal(clippedGlyph.filter(point => point[0] === 0).length, 2);
+  assert.equal(clippedGlyph.filter(point => point[0] === 50).length, 2);
   const clippedLine = glyphRenderer._projectDepthClippedPolygon([
     [0, 0, -2, 1], [2, 0, 0, 1], [2, 1, 0, 1], [0, 1, -2, 1]
   ]);
   assert.equal(clippedLine.length, 4);
-  assert.ok(clippedLine.every(([x]) => x >= 1));
+  assert.ok(clippedLine.every(([x]) => x >= 100));
   assert.equal(clippedLine.filter(point => point[2] === -1).length, 2);
-  glyphRenderer._clipCoordinates = () => [.0001, -.0002, .00005, -.25];
+  glyphRenderer.camera = { ...camera, model: [...identity.slice(0, 12), .0001, -.0002, .00005, -.25] };
   assert.deepEqual(Array.from(glyphRenderer._axisClipCoordinates([0, 0, 0])), [1, -2, .5, 1]);
   for(const kind of ['data-jslab-scatter-line', 'data-jslab-surface-contour']) {
     renderer.primitives = [opaque, { tag: 'path', points: [[10, 10, .3], [60, 10, .1]],
@@ -927,31 +1002,32 @@ tests.add('vector faces split across intersecting depth planes', function(assert
   assert.equal(opaqueVisible.length, 2);
   assert.ok(opaqueVisible.every(face => face.attrs.d.includes('50.000')));
   const colors = [];
-  renderer._triangleGradient = (_points, values) => colors.push(values);
-  renderer._triangle = () => {};
+  const triangleGradient = renderer._triangleGradient;
+  renderer._triangleGradient = function(points, values, ...rest) {
+    colors.push(values);
+    return triangleGradient.call(this, points, values, ...rest);
+  };
   renderer._coloredTriangle([[0, 0, 0, 1], [100, 0, 0, .5], [0, 100, 0, .5]],
-    [0, 1, 1], {}, [0, 1], '#000', .5, null, 5);
+    [0, 1, 1], scale, [0, 1], '#000', .5, null, 5);
   assert.equal(colors.length, 2);
   assert.equal(colors[0][1], 1 / 3);
   assert.equal(colors[1][0], 1 / 3);
-  renderer._project = point => point;
+  renderer.camera = camera;
   const bounds = [[0, -1, -1], [1, 1, 1]];
   const world = [[-1, 0, 0], [.5, -.5, 0], [.5, .5, 0]];
-  const triangles = renderer._clipTriangle(world, world, [-1, .5, .5], bounds);
+  const triangles = renderer._clipTriangle(world, world.map(point => renderer._project(point)), [-1, .5, .5], bounds);
   assert.equal(triangles.length, 2);
   for(const [points, values] of triangles) {
-    assert.ok(points.every((point, i) => point[0] >= 0 && point[0] == values[i]));
+    assert.ok(points.every((point, i) => point[0] >= 50 && Math.abs((point[0] - 50) / 50 - values[i]) < 1e-9));
   }
   const ends = renderer._clipSegment([2, 0, 0], [-2, 0, 0], bounds);
-  assert.equal(ends[0][0], 1);
-  assert.equal(ends[1][0], 0);
-  renderer.camera = {};
-  renderer._clipCoordinates = point => [...point, 1];
+  assert.equal(ends[0][0], 100);
+  assert.equal(ends[1][0], 50);
   const close = [[0, .5, -2], [-.5, 0, 0], [.5, 0, 0]];
   const near = renderer._clipTriangle(close, close, [-2, 0, 0], null);
   assert.equal(near.length, 2);
   assert.ok(near.flatMap(([points]) => points).every(point => point[2] >= -1));
   assert.equal(renderer._clipSegment([0, 0, -2], [0, 0, 0], null)[0][2], -1);
-}, { tags: ['unit', 'windows', 'plot'] });
+}, 'runtime-plot-mesh');
 
 exports.MODULE_TESTS = tests;

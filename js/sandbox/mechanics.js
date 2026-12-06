@@ -47,12 +47,14 @@ class PRDC_JSLAB_LIB_MECHANICS {
    * @param {PRDC_JSLAB_WINDOW} win Window that owns the Plotly renderer.
    * @param {Array} data Diagram data and labels.
    * @param {Object} opts_in Plotting options.
-   * @returns {Promise<{extrems: string[], context: Object}>} Rendered diagram and extrema.
+   * @returns {Promise<{extrems: string[], context: Object}|false>} Rendered diagram or false if its window closes.
    */
   async _drawBeamDiagrams(win, data, opts_in) {
     const windows = this.jsl.inter.windows;
     const context = win.context;
-    context.setTitle(this.jsl.inter.lang.currentString(531));
+    const title = this.jsl.inter.lang.currentString(531);
+    await win.setTitle(title);
+    if(!windows._isWindowCurrent(win.wid, win)) return false;
     var plot_config = {
       responsive: true,
       scrollZoom: true,

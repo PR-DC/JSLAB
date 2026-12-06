@@ -532,7 +532,7 @@ class PRDC_JSLAB_PLOTTER {
 
     if(plot.hasOwnProperty('legend_state_val') &&
         ['on', 'off', 1, 0].includes(plot.legend_state_val)) {
-      layout.showlegend = plot.legend_state_val == 'on' || plot.legend_state_val;
+      layout.showlegend = plot.legend_state_val === 'on' || plot.legend_state_val === 1;
     }
 
     if(figure.layout_3d) {

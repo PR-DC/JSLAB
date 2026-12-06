@@ -11,18 +11,31 @@ const CPP_EXTENSIONS = new Set(['.ino', '.cpp', '.cc', '.cxx', '.h', '.hpp', '.h
 
 /** Opens one language-server session per Arduino sketch, shared by its editor tabs. */
 class PRDC_JSLAB_EDITOR_ARDUINO_LANGUAGE {
+
+  /**
+   * Stores the host services used to discover sketches and start language servers.
+   * @param {Object} platform Editor host with filesystem and Arduino adapter services.
+   */
   constructor(platform) {
     this.platform = platform;
     this.projects = new Map();
   }
 
-  /** Identifies files that use the C or C++ editor mode. */
+  /**
+   * Identifies files that use the C or C++ editor mode.
+   * @param {string} extension Lowercase filename extension including its leading dot.
+   * @returns {string|undefined} CodeMirror language mode for supported files.
+   */
   static mode(extension) {
     if(extension === '.c') return 'text/x-csrc';
     if(CPP_EXTENSIONS.has(extension)) return 'text/x-c++src';
   }
 
-  /** Finds a sketch root and its configured board without blocking the editor. */
+  /**
+   * Finds a sketch root and its configured board without blocking the editor.
+   * @param {string} file Absolute path of a candidate sketch document.
+   * @returns {Promise<Object|undefined>} Sketch root, selected board, and optional build property.
+   */
   async findProject(file) {
     const { fs, path } = this.platform;
     const directory = path.dirname(file);
@@ -55,7 +68,13 @@ class PRDC_JSLAB_EDITOR_ARDUINO_LANGUAGE {
     }
   }
 
-  /** Attaches a supported file, or leaves its editor available while discovery runs. */
+  /**
+   * Attaches a supported file, or leaves its editor available while discovery runs.
+   * @param {string} file Path of the document to attach.
+   * @param {Object} cm CodeMirror editor for the document.
+   * @param {string} saved_text Last saved document contents.
+   * @returns {PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT} Document adapter available during discovery.
+   */
   attach(file, cm, saved_text) {
     const doc = new PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT(this, cm, file, saved_text);
     this.findProject(file).then(project => {
@@ -70,7 +89,10 @@ class PRDC_JSLAB_EDITOR_ARDUINO_LANGUAGE {
     return doc;
   }
 
-  /** Closes native sessions when the editor window unloads. */
+  /**
+   * Closes native sessions when the editor window unloads.
+   * @returns {void} No result is returned.
+   */
   unload() {
     this.closed = true;
     for(const session of this.projects.values()) session.close(true);
@@ -79,6 +101,12 @@ class PRDC_JSLAB_EDITOR_ARDUINO_LANGUAGE {
 
 /** Synchronizes the open files of one sketch with its language server. */
 class PRDC_JSLAB_EDITOR_ARDUINO_PROJECT {
+
+  /**
+   * Creates the editor-side session for one sketch project.
+   * @param {PRDC_JSLAB_EDITOR_ARDUINO_LANGUAGE} editor Owning editor service.
+   * @param {Object} project Sketch root, board, and build settings.
+   */
   constructor(editor, project) {
     this.editor = editor;
     this.project = project;
@@ -89,6 +117,10 @@ class PRDC_JSLAB_EDITOR_ARDUINO_PROJECT {
     this.start().catch(() => this.close());
   }
 
+  /**
+   * Starts and initializes the sketch language-server session.
+   * @returns {Promise<void>} Completion of initialization and document registration.
+   */
   async start() {
     const connection = await this.host.connect(this.project,
       (method, params) => this.notification(method, params), () => this.close());
@@ -116,6 +148,11 @@ class PRDC_JSLAB_EDITOR_ARDUINO_PROJECT {
     for(const doc of this.documents.values()) doc.open();
   }
 
+  /**
+   * Registers a document and opens it when the server is ready.
+   * @param {PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT} doc Document to attach.
+   * @returns {void} No result is returned.
+   */
   add(doc) {
     doc.session = this;
     doc.uri = this.host.toURI(doc.file);
@@ -123,11 +160,22 @@ class PRDC_JSLAB_EDITOR_ARDUINO_PROJECT {
     if(this.ready) doc.open();
   }
 
+  /**
+   * Removes a document and closes the session when no documents remain.
+   * @param {PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT} doc Document to detach.
+   * @returns {void} No result is returned.
+   */
   remove(doc) {
     this.documents.delete(this.fileKey(doc.file));
     if(!this.documents.size) this.close();
   }
 
+  /**
+   * Routes diagnostics to the document identified in a server notification.
+   * @param {string} method Language Server Protocol method.
+   * @param {Object} params Notification payload.
+   * @returns {void} No result is returned.
+   */
   notification(method, params) {
     if(method !== 'textDocument/publishDiagnostics' || typeof params?.uri !== 'string') return;
     let filename;
@@ -139,12 +187,22 @@ class PRDC_JSLAB_EDITOR_ARDUINO_PROJECT {
     this.documents.get(this.fileKey(filename))?.diagnostics(params);
   }
 
+  /**
+   * Normalizes the document path used as the session lookup key.
+   * @param {string} file Local document path.
+   * @returns {string} Platform-normalized lookup key.
+   */
   fileKey(file) {
     const { path } = this.editor.platform;
     const normalized = path.normalize(file);
     return path.sep === '\\' ? normalized.toLowerCase() : normalized;
   }
 
+  /**
+   * Disconnects the project and disables its document integrations.
+   * @param {boolean} [unloading] Whether the renderer is already unloading.
+   * @returns {void} No result is returned.
+   */
   close(unloading = false) {
     if(this.closed) return;
     this.closed = true;
@@ -158,6 +216,14 @@ class PRDC_JSLAB_EDITOR_ARDUINO_PROJECT {
 
 /** Connects an individual CodeMirror document to its sketch's language features. */
 class PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT {
+
+  /**
+   * Stores a sketch editor document and its initial synchronized content.
+   * @param {PRDC_JSLAB_EDITOR_ARDUINO_LANGUAGE} editor Owning editor service.
+   * @param {Object} cm CodeMirror editor.
+   * @param {string} file Document path.
+   * @param {string} saved_text Last saved document contents.
+   */
   constructor(editor, cm, file, saved_text) {
     this.editor = editor;
     this.cm = cm;
@@ -170,6 +236,10 @@ class PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT {
     this.on_change = () => this.changed();
   }
 
+  /**
+   * Opens the document in the language server and installs editor handlers.
+   * @returns {void} No result is returned.
+   */
   open() {
     if(this.closed || this.opened) return;
     this.opened = true;
@@ -188,6 +258,10 @@ class PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT {
     this.flush();
   }
 
+  /**
+   * Clears outdated diagnostics and queues the next incremental edit.
+   * @returns {void} No result is returned.
+   */
   changed() {
     this.annotations = [];
     this.cm.performLint();
@@ -195,7 +269,10 @@ class PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT {
     this.change_timer = setTimeout(() => this.flush(), 60);
   }
 
-  /** Sends a ranged edit because the Arduino server requires incremental synchronization. */
+  /**
+   * Sends a ranged edit because the Arduino server requires incremental synchronization.
+   * @returns {void} No result is returned.
+   */
   flush() {
     clearTimeout(this.change_timer);
     const next = this.cm.getValue();
@@ -207,6 +284,12 @@ class PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT {
     });
   }
 
+  /**
+   * Computes a single ranged edit between two versions of a document.
+   * @param {string} before Previously synchronized source.
+   * @param {string} after Current source.
+   * @returns {Object} Edit containing an LSP range and replacement text.
+   */
   static getChange(before, after) {
     let start = 0;
     while(start < before.length && start < after.length && before[start] === after[start]) start++;
@@ -230,6 +313,11 @@ class PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT {
     return { range: { start: position(start), end: position(old_end) }, text: after.slice(start, new_end) };
   }
 
+  /**
+   * Flushes unsent edits and notifies the server that a document was saved.
+   * @param {string} text Saved source text.
+   * @returns {void} No result is returned.
+   */
   save(text) {
     if(!this.opened) {
       this.text = text.replace(/\r\n?/g, '\n');
@@ -239,6 +327,11 @@ class PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT {
     this.session.connection.notify('textDocument/didSave', { textDocument: { uri: this.uri }, text: this.text });
   }
 
+  /**
+   * Converts current server diagnostics into editor annotations.
+   * @param {Object} params Notification containing diagnostics and an optional document version.
+   * @returns {void} No result is returned.
+   */
   diagnostics(params) {
     if(!this.opened || this.cm.getValue() !== this.text ||
         (Number.isInteger(params.version) && params.version !== this.version)) return;
@@ -248,11 +341,22 @@ class PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT {
     this.cm.performLint();
   }
 
+  /**
+   * Maps a server position to a valid CodeMirror position.
+   * @param {Object} position LSP line and character offsets.
+   * @returns {Object} CodeMirror line and column.
+   */
   position(position) {
     const line = Math.max(0, Math.min(this.cm.lineCount() - 1, position.line));
     return { line, ch: Math.max(0, Math.min(this.cm.getLine(line).length, position.character)) };
   }
 
+  /**
+   * Flushes pending edits and sends a position-based language request.
+   * @param {string} method Language Server Protocol method.
+   * @param {Object} position CodeMirror position.
+   * @returns {Promise<*>} Response if the document still matches the request.
+   */
   async requestAt(method, position) {
     if(!this.opened) return undefined;
     this.flush();
@@ -261,6 +365,11 @@ class PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT {
     if(this.opened && this.version === version && this.cm.getValue() === this.text) return result;
   }
 
+  /**
+   * Requests hover information and extracts its display text.
+   * @param {Object} position CodeMirror position.
+   * @returns {Promise<string>} Hover text, or an empty string when unavailable.
+   */
   async getHover(position) {
     const result = await this.requestAt('textDocument/hover', position);
     const contents = result?.contents;
@@ -268,6 +377,10 @@ class PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT {
       typeof item === 'string' ? item : item?.value).filter(Boolean).join('\n\n');
   }
 
+  /**
+   * Requests completions and converts them to CodeMirror hints.
+   * @returns {Promise<Object|null>} Suggestions and their replacement range.
+   */
   async complete() {
     const { cm } = this;
     const to = cm.getCursor();
@@ -286,6 +399,10 @@ class PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT {
     return { list, from, to };
   }
 
+  /**
+   * Removes language-server handlers and restores the document's editor options.
+   * @returns {void} No result is returned.
+   */
   disable() {
     clearTimeout(this.change_timer);
     if(!this.opened) return;
@@ -296,6 +413,10 @@ class PRDC_JSLAB_EDITOR_ARDUINO_DOCUMENT {
     this.hover?.destroy();
   }
 
+  /**
+   * Closes the document and detaches it from its sketch session.
+   * @returns {void} No result is returned.
+   */
   close() {
     if(this.closed) return;
     this.closed = true;

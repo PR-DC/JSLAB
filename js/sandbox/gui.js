@@ -356,7 +356,8 @@ class PRDC_JSLAB_LIB_GUI {
    */
   setInputWithWarning(el_or_sel, val) {
     var n = this._resolveEl(el_or_sel);
-    if(!n || this._getWindowLifetime(n.ownerDocument?.defaultView).closed) {
+    const document = n?.ownerDocument;
+    if(!n || this._getWindowLifetime(document?.defaultView, document).closed) {
       return;
     }
     n.value = val;
@@ -371,7 +372,8 @@ class PRDC_JSLAB_LIB_GUI {
    * @returns {void}
    */
   addClassMs(node, cls, ms) {
-    const { target, event, closed } = this._getWindowLifetime(node.ownerDocument?.defaultView);
+    const document = node.ownerDocument;
+    const { target, event, closed } = this._getWindowLifetime(document?.defaultView, document);
     if(closed) return;
     let classes = this._temporary_classes.get(node);
     if(!classes) {
@@ -405,10 +407,11 @@ class PRDC_JSLAB_LIB_GUI {
   /**
    * Selects the close event for managed and ordinary DOM windows.
    * @param {Window} [view] Window owning the DOM element.
+   * @param {Document} [document] Document owning the DOM element.
    * @returns {Object} Event target, event name and whether the window has closed.
    */
-  _getWindowLifetime(view) {
-    const signal = view?.getWindow?.()?._closedSignal?.();
+  _getWindowLifetime(view, document) {
+    const signal = this.jsl.inter.windows?._getWindowDocumentSignal(document) ?? view?.getWindow?.()?._closedSignal?.();
     return { target: signal || view, event: signal ? 'abort' : 'unload', closed: signal?.aborted || view?.closed };
   }
 
@@ -423,9 +426,10 @@ class PRDC_JSLAB_LIB_GUI {
     if(!el) {
       return;
     }
-    const view = el.ownerDocument?.defaultView;
-    if(this._getWindowLifetime(view).closed) return;
-    const { execution } = this.jsl.inter;
+    const document = el.ownerDocument;
+    const view = document?.defaultView;
+    if(this._getWindowLifetime(view, document).closed) return;
+    const { env, execution } = this.jsl.inter;
     const ResizeObserver = view?.ResizeObserver ?? this.jsl.inter.ResizeObserver;
     let run;
     const notify = (current, size) => {
@@ -467,9 +471,10 @@ class PRDC_JSLAB_LIB_GUI {
         if(!closed) current.lifetime?.removeEventListener(current.event, current.onClose);
       }
     };
-    ro.observe = (target, options) => {
-      const target_view = target.ownerDocument?.defaultView;
-      const lifetime = this._getWindowLifetime(target_view);
+    const observeTarget = (target, options) => {
+      const target_document = target.ownerDocument;
+      const target_view = target_document?.defaultView;
+      const lifetime = this._getWindowLifetime(target_view, target_document);
       if(lifetime.closed) return;
       const generation = execution?.generation;
       if(run && run.generation !== generation) stop(run);
@@ -492,15 +497,19 @@ class PRDC_JSLAB_LIB_GUI {
       run?.targets.add(target);
       return result;
     };
-    if(unobserve) {
-      ro.unobserve = target => {
-        unobserve(target);
-        if(run?.targets.delete(target) && !run.targets.size) stop(run);
-      };
-    }
-    ro.disconnect = () => {
+    const unobserveTarget = target => {
+      unobserve(target);
+      if(run?.targets.delete(target) && !run.targets.size) stop(run);
+    };
+    const disconnectObserver = () => {
       if(run) stop(run);
     };
+    const methods = { observe: observeTarget, disconnect: disconnectObserver };
+    if(unobserve) methods.unobserve = unobserveTarget;
+    for(const [name, method] of Object.entries(methods)) {
+      if(env?._setRemoteMethod) env._setRemoteMethod(ro, name, method);
+      else ro[name] = method;
+    }
     ro.observe(el);
     return ro;
   }
@@ -597,8 +606,8 @@ class PRDC_JSLAB_LIB_GUI {
   _listenInput(target, type, handler, capture = false) {
     const { env, execution } = this.jsl.inter;
     const generation = execution?.generation;
-    const view = (target.ownerDocument || target).defaultView;
-    const { target: lifetime, event, closed } = this._getWindowLifetime(view);
+    const document = target.ownerDocument || target;
+    const { target: lifetime, event, closed } = this._getWindowLifetime(document.defaultView, document);
     if(closed) return;
     const guarded = execution?.wrap?.(handler) ?? handler;
     let active = true;

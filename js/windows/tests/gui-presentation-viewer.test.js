@@ -5,871 +5,1038 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for gui presentation viewer test fixtures.
- */
-class PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER {
-
-  /**
-   * Substitutes the same presentation config placeholder used by the builder.
-   * @param {Object} f Fixture.
-   * @param {boolean} [embedded]
-   * @returns {Object} Presentation controller.
-   */
-  static setup(f, embedded = true) {
-    f.window.__JSLAB_PRESENTATION_EMBEDDED__ = embedded;
-    f.query('#slides-cont').setAttribute('transition', 'none');
-    var config = { slide_width: 1280, slide_height: 720, presentation_mode: 'offline' };
-    f.load(path.join(root, 'js/windows/presentation-content.js'));
-    var exports = f.load(path.join(root, 'js/windows/presentation-viewer.js'), ['presentation', 'PRDC_JSLAB_PRESENTATION_VIEWER_HELPER'],
-      source => source.replace('%presentation_config%', JSON.stringify(config))
-        // The file-backed fixture emulates an HTTP standalone viewer's hash support.
-        .replace("window.location.protocol != 'file:' && !is_embedded_web", embedded ? 'false' : 'true'));
-    var controller = exports.presentation;
-    f.window.loadFileBuf = exports.PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.loadFileBuf;
-    f.window.presentation = controller;
-    return controller;
-  }
-}
-
-const path = require('path');
-const { pathToFileURL } = require('node:url');
-const PDFDocument = require('pdfkit');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { guiTest } = require('../../dev/component-test-utils');
-const { root } = require('../../dev/gui-test-fixture');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 var tests = new PRDC_JSLAB_TESTS();
-// These scenarios require their isolated GUI runner; ordinary module tests stay headless.
-if(!globalThis.__JSLAB_GUI_COMPONENT__) {
-  exports.MODULE_TESTS = tests;
-  return;
+
+/** Opens the viewer for a real presentation created from the Command Window. */
+async function withPresentationViewer(assert, action, project = {}) {
+  await PRDC_JSLAB_GUI_TESTER.withWorkspaceDirectory({
+    name: 'create and open a Presentation Viewer project',
+    timeout_ms: 25000,
+    return_value: true,
+    fun: async function(assert, directory, project) {
+      const title = 'JSLAB GUI Presentation Viewer';
+      assert.equal(await createPresentation(directory, { presentation_mode: 'standalone' }, false), true);
+      if(project.assets) {
+        const { base, files } = project.assets;
+        await Promise.all(files.map(async file => {
+          const response = await fetch(base + '/' + file);
+          assert.equal(response.status, 200, file);
+          const destination = pathJoin(directory, file);
+          writeFile(destination, new Uint8Array(await response.arrayBuffer()));
+          assert.ok(existFile(destination), file);
+        }));
+        await updatePresentation(directory);
+        const flags = jsl.inter.presentation._readPresentationResourceFlags(directory);
+        assert.equal(flags.pdfjs, true, 'The project includes PDF.js');
+        assert.equal(flags.plotly, true, 'The project includes Plotly');
+        for(const file of files.filter(file => /\.(pdf|json)$/.test(file))) {
+          jsl.inter.presentation._fileToBuffer(directory, file);
+        }
+      }
+      if(project.slide) {
+        const filename = pathJoin(directory, 'index.html');
+        writeFile(filename, readFile(filename, 'utf8').replace(/<slide>[\s\S]*?<\/slide>/, project.slide));
+      }
+      if(project.script) {
+        writeFile(pathJoin(directory, 'main.js'), project.script);
+      }
+      const context = await openPresentation(directory);
+      assert.ok(context);
+      const win = context.getWindow();
+      try {
+        await win.setTitle(title);
+        return { wid: win.wid, title };
+      } catch(error) {
+        await win.close();
+        throw error;
+      }
+    },
+    workspace_directory: {
+      args: [project],
+      verify: async (assert, { wid, title }) => {
+        let connected = false;
+        const closeViewer = () => PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+          name: 'close the real Presentation Viewer',
+          fun: async function(assert, wid) { await closeWindow(wid); }
+        }, assert, wid);
+        try {
+          await PRDC_JSLAB_GUI_TESTER.withManagedWindow(wid, title, async surface => {
+            connected = true;
+            try {
+              const viewer = globalThis.gui_desktop ? surface : surface.frame('body > iframe');
+              await viewer.waitFor(() => document.querySelector('#slides-cont slide.active')?.getClientRects().length,
+                'the presentation opens on its first slide', 15000);
+              await viewer.click('#slides-cont slide.active');
+              await action(viewer, wid);
+            } finally {
+              await closeViewer();
+            }
+          });
+        } finally {
+          if(!connected) await closeViewer();
+        }
+      }
+    }
+  }, assert);
 }
 
-
-for(const [selector, start, expected] of [
-  ['#first-slide', 1, 0], ['#prev-slide', 1, 0], ['#next-slide', 0, 1], ['#last-slide', 0, 2]
-]) {
-  guiTest(tests, 'presentation', 'viewer ' + selector + ' changes slide', [selector], async function(assert, f) {
-    var c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-    await c.setSlide(start);
-    f.click(selector);
-    await f.tick();
-    assert.equal(c.current_slide, expected);
-  });
+/** Waits for a visible slide and for the outgoing transition to finish. */
+function waitForPresentationSlide(viewer, number) {
+  return viewer.waitFor(number => {
+    const slides = [...document.querySelectorAll('#slides-cont > slide')];
+    return slides[number - 1]?.matches('.active') && slides[number - 1].getClientRects().length > 0 &&
+      !slides.some(slide => slide.matches('.slide-in, .slide-out'));
+  }, 'presentation slide ' + number, 5000, number);
 }
-guiTest(tests, 'presentation', 'viewer slide input ignores out-of-range values', ['#set-slide'], async function(assert, f) {
-  var c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  f.input('#set-slide', '2', 'change');
-  await f.tick();
-  assert.equal(c.current_slide, 1);
-  f.input('#set-slide', '999', 'change');
-  await f.tick();
-  assert.equal(c.current_slide, 1);
-  f.input('#set-slide', '-10', 'change');
-  await f.tick();
-  assert.equal(c.current_slide, 1);
-});
-for(const [key, start, expected] of [['ArrowRight', 0, 1], ['ArrowLeft', 1, 0], ['PageDown', 0, 1], ['PageUp', 1, 0]]) {
-  guiTest(tests, 'presentation', 'viewer keyboard navigation ' + key, [], async function(assert, f) {
-    var c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-    await c.setSlide(start);
-    f.key(null, key);
-    await f.tick();
-    assert.equal(c.current_slide, expected);
-  });
+
+/** Publishes a generated project to the fixture server and opens it in a visible browser. */
+async function withPublishedPresentation(assert, assets, project, action) {
+  const { base, exportPaths, openPublishedViewer } = assets;
+  await PRDC_JSLAB_GUI_TESTER.withWorkspaceDirectory({
+    name: 'publish the generated presentation to a loopback site',
+    timeout_ms: 25000,
+    fun: async function(assert, directory, base, files, project) {
+      assert.equal(await createPresentation(directory, { presentation_mode: 'standalone' }, false), true);
+      const filename = pathJoin(directory, 'index.html');
+      const html = readFile(filename, 'utf8');
+      const last = html.lastIndexOf('</slide>');
+      assert.ok(last >= 0);
+      const slides = html.slice(0, last) + (project.last_slide || '') + html.slice(last);
+      const content = [project.first_slide, project.second_slide];
+      let number = 0;
+      writeFile(filename, slides.replace(/<\/slide>/g, tag => (content[number++] || '') + tag));
+      if(project.modules) jsl.inter.presentation._writePresentationGlobals(directory, project.modules);
+      await Promise.all(files.map(async file => {
+        const upload = await fetch(base + '/presentation/' + file, { method: 'POST', body: readFile(pathJoin(directory, file), 'utf8') });
+        assert.equal(upload.status, 204, file);
+      }));
+    },
+    workspace_directory: {
+      args: [base, exportPaths, project],
+      verify: () => openPublishedViewer(project.hash, action)
+    }
+  }, assert);
 }
-guiTest(tests, 'presentation', 'viewer discards animation listeners when jumping during a transition', [], function(assert, f) {
-  const c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  c.setSlide(0);
-  c.setTransition('slide');
-  c.showSlide(1);
-  assert.equal(c._animating, true);
 
-  c.setSlide(1);
-  assert.equal(c.slides[0].style.display, 'none');
-  assert.equal(c.slides[0].classList.contains('slide-out'), false);
-  c.setSlide(0);
-  c.slides[0].dispatchEvent(new f.window.Event('animationend'));
-  assert.equal(c.slides[0].style.display, 'block');
-  assert.equal(c.current_slide, 0);
+if(globalThis.gui_test_app) {
+  const options = { tags: ['gui', 'presentation-viewer-migration'], timeout_ms: 50000 };
 
-  c.showSlide(1);
-  const child = c.slides[1].appendChild(f.document.createElement('span'));
-  child.dispatchEvent(new f.window.Event('animationend', { bubbles: true }));
-  assert.equal(c._animating, true);
-  c.slides[1].dispatchEvent(new f.window.Event('animationend'));
-  c.slides[0].dispatchEvent(new f.window.Event('animationend'));
-  assert.equal(c._animating, false);
-  assert.equal(c._slide_transition, undefined);
-});
-
-guiTest(tests, 'presentation', 'viewer Ctrl+S toggles navigation and F9 toggles stopwatch', [], function(assert, f) {
-  var c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f), original = c.slide_nav.hidden;
-  f.key(null, 's', { ctrlKey: true });
-  assert.equal(c.slide_nav.hidden, !original);
-  assert.equal(c.stopwatch.el.hidden, true);
-  f.key(null, 'F9');
-  assert.equal(c.stopwatch.el.hidden, false);
-  f.key(null, 'F9');
-  assert.equal(c.stopwatch.el.hidden, true);
-});
-
-guiTest(tests, 'presentation', 'viewer keeps only one keepalive request in flight', [], async function(assert, f) {
-  const w = f.window;
-  const requests = [];
-  let tick, cleared;
-  w.setInterval = (callback, delay) => {
-    assert.equal(delay, 10_000);
-    tick = callback;
-    return 73;
-  };
-  w.clearInterval = id => { cleared = id; };
-  w.fetch = (url, options) => {
-    assert.equal(url, '/keepalive');
-    assert.equal(options.method, 'HEAD');
-    return new Promise((resolve, reject) => {
-      requests.push({ signal: options.signal, resolve });
-      options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+  tests.add('Presentation Viewer navigates with controls, keyboard, wheel and drag and settles transitions', async function(assert) {
+    await withPresentationViewer(assert, async viewer => {
+      const controls = '#slide-controls';
+      const input = '#set-slide';
+      const slide = number => waitForPresentationSlide(viewer, number);
+      await slide(1);
+      await viewer.press('s', 2);
+      await viewer.waitVisible(controls);
+      for(const [button, number] of [['next', 2], ['prev', 1], ['last', 3], ['first', 1]]) {
+        await viewer.click('#' + button + '-slide');
+        await slide(number);
+      }
+      for(const [value, number] of [['2', 2], ['999', 2], ['-10', 2]]) {
+        await viewer.fill(input, value);
+        await viewer.press('Tab');
+        await slide(number);
+      }
+      await viewer.click('#slides-cont slide.active');
+      await viewer.press('s', 2);
+      await viewer.waitVisible(controls, false);
+      for(const [key, number] of [['ArrowRight', 3], ['ArrowLeft', 2], ['PageUp', 1], ['PageDown', 2]]) {
+        await viewer.press(key);
+        await slide(number);
+      }
+      const active = '#slides-cont slide.active';
+      await viewer.scroll(active, 125);
+      await slide(3);
+      await viewer.withPointerDrag(active, move => move(120, 0));
+      await slide(2);
+      await viewer.evaluate(() => {
+        const style = document.createElement('style');
+        style.id = 'gui-transition-probe';
+        style.textContent = `
+          #slides-cont > slide:is(.slide-in, .slide-out) { animation-play-state: paused; }
+          @keyframes guiSlideChildAnimation { to { opacity: 0.7; } }
+        `;
+        document.head.appendChild(style);
+      });
+      await viewer.press('ArrowRight');
+      await viewer.waitVisible('#slides-cont .slide-in');
+      const ends = number => viewer.eventListenerCount('#slides-cont > slide:nth-of-type(' + number + ')', 'animationend');
+      assert.equal(await ends(2), 1);
+      assert.equal(await ends(3), 1);
+      await viewer.evaluate(() => window.postMessage({ set: 0 }, location.origin === 'null' ? '*' : location.origin));
+      await slide(1);
+      assert.equal(await ends(2), 0, 'the jump removes the outgoing animation listener');
+      assert.equal(await ends(3), 0, 'the jump removes the incoming animation listener');
+      await viewer.waitVisible('#slides-cont > slide:nth-of-type(3)', false);
+      await viewer.press('ArrowRight');
+      await viewer.waitVisible('#slides-cont .slide-in');
+      await viewer.evaluate(() => {
+        const child = document.createElement('span');
+        child.id = 'gui-slide-child';
+        child.textContent = 'Child animation';
+        child.style.animation = 'guiSlideChildAnimation 30ms';
+        child.addEventListener('animationend', event => {
+          child.dataset.animationEnded = String(event.isTrusted);
+        }, { once: true });
+        document.querySelector('#slides-cont .slide-in').appendChild(child);
+      });
+      await viewer.waitFor(() => document.querySelector('#gui-slide-child')?.dataset.animationEnded === 'true',
+        'the child dispatches a real animationend event');
+      assert.equal(await ends(2), 1, 'a bubbling child event does not remove the slide listener');
+      assert.ok(await viewer.evaluate(() => document.querySelector('#slides-cont > slide:nth-of-type(2)').matches('.slide-in')));
+      await viewer.evaluate(() => document.querySelector('#gui-transition-probe').remove());
+      await slide(2);
+      assert.equal(await ends(1), 0);
+      assert.equal(await ends(2), 0);
+      await viewer.evaluate(() => {
+        const stage = document.querySelector('#slides-cont');
+        for(const type of ['pointerup', 'pointercancel']) {
+          stage.addEventListener(type, event => {
+            if(event.isTrusted && event.pointerType === 'touch') stage.dataset.lastTouchEvent = event.type;
+          });
+        }
+      });
+      const waitForTouch = type => viewer.waitFor(type =>
+        document.querySelector('#slides-cont').dataset.lastTouchEvent === type, 'the viewer receives ' + type, 5000, type);
+      await viewer.swipeTouch(active, -120, 0, { cancel: true });
+      await waitForTouch('pointercancel');
+      await slide(2);
+      await viewer.swipeTouch(active, -120, 0);
+      await waitForTouch('pointerup');
+      await slide(3);
     });
-  };
-  const c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f, false);
-  try {
-    for(let i = 0; i < 50; i++) tick();
-    assert.equal(requests.length, 1);
-    requests[0].resolve();
-    await f.tick();
-    tick();
-    assert.equal(requests.length, 2);
-  } finally {
-    c._close();
-  }
-  await f.tick();
-  tick();
-  assert.equal(cleared, 73);
-  assert.equal(requests[1].signal.aborted, true);
-  assert.equal(requests.length, 2);
-});
+  }, { ...options, tags: [...options.tags, 'presentation-viewer-input'] });
 
-guiTest(tests, 'presentation', 'stopwatch context menu starts, stops and resets elapsed time',
-  ['#presentation-stopwatch-menu [data-action="start"]', '#presentation-stopwatch-menu [data-action="stop"]', '#presentation-stopwatch-menu [data-action="reset"]'], function(assert, f) {
-    var c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f), watch = c.stopwatch;
-    watch.show();
-    f.mouse(watch.el, 'contextmenu', 30, 30);
-    assert.equal(watch.menu.hidden, false);
-    f.click('#presentation-stopwatch-menu [data-action="start"]');
-    assert.ok(watch.interval);
-    f.click('#presentation-stopwatch-menu [data-action="stop"]');
-    assert.equal(watch.interval, null);
-    watch.elapsed_ms = 123000;
-    f.click('#presentation-stopwatch-menu [data-action="reset"]');
-    assert.equal(watch.elapsed_ms, 0);
-    assert.equal(watch.time_el.textContent, '00:00');
-  });
-guiTest(tests, 'presentation', 'stopwatch can be dragged and every resize corner enforces minimum size', ['#presentation-stopwatch'], function(assert, f) {
-  var watch = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f).stopwatch;
-  watch.show();
-  var original = watch.el.getBoundingClientRect();
-  f.pointer(watch.el, 'pointerdown', original.left + 10, original.top + 10);
-  f.pointer(f.document, 'pointermove', original.left + 80, original.top + 60);
-  f.pointer(f.document, 'pointerup', original.left + 80, original.top + 60);
-  var moved = watch.el.getBoundingClientRect();
-  assert.ok(moved.left !== original.left || moved.top !== original.top);
-  for(const handle of watch.el.querySelectorAll('.resize-handle')) {
-    var rect = handle.getBoundingClientRect();
-    f.pointer(handle, 'pointerdown', rect.left, rect.top);
-    f.pointer(f.document, 'pointermove', rect.left + 20, rect.top + 20);
-    f.pointer(f.document, 'pointerup', rect.left + 20, rect.top + 20);
-    var resized = watch.el.getBoundingClientRect();
-    assert.ok(resized.width >= watch.min_width);
-    assert.ok(resized.height >= watch.min_height);
-  }
-});
-
-guiTest(tests, 'presentation', 'viewer waits for MathJax startup before typesetting with one then lookup per wait', [], async function(assert, f) {
-  const controller = Object.create(PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f));
-  controller._hasPresentationResource = () => true;
-  const root = f.document.querySelector('slide');
-  let reads = 0, ready = false, finish, typeset = 0;
-  f.window.MathJax = {
-    startup: { promise: {
-      get then() {
-        if(++reads > 1) throw Error('then read twice');
-        return resolve => { finish = () => { ready = true; resolve(); }; };
-      }
-    } },
-    typesetPromise(nodes) {
-      assert.equal(ready, true);
-      assert.equal(nodes[0], root);
-      typeset++;
-    }
-  };
-  for(const run of [() => controller.ensureMathJax(), () => controller._typesetMath(root)]) {
-    reads = 0;
-    ready = false;
-    finish = undefined;
-    const pending = run();
-    void pending.catch(() => {});
-    await Promise.resolve();
-    assert.equal(reads, 1);
-    assert.equal(typeset, 0);
-    finish();
-    await pending;
-  }
-  assert.equal(typeset, 1);
-});
-
-guiTest(tests, 'presentation', 'viewer skips delayed typesetting after close and lets a live slide retry a failure', [], async function(assert, f) {
-  const controller = Object.create(PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f));
-  controller._lifetime = new AbortController();
-  controller._hasPresentationResource = () => true;
-  const root = f.document.createElement('slide');
-  f.query('#slides-cont').appendChild(root);
-  const log = f.window.console.error;
-  const errors = [];
-  let typeset = 0;
-  try {
-    f.window.console.error = error => errors.push(error.message);
-    f.window.MathJax = {
-      async typesetPromise() {
-        if(++typeset === 1) throw Error('MathJax typesetting failed');
-      }
+  tests.add('Published Presentation Viewer follows slide links and manages keepalive requests', async function(assert, fixtures) {
+    const assets = fixtures['presentation-assets'];
+    const { keepalive } = assets;
+    const project = {
+      hash: '#s2',
+      first_slide: '<p><a href="./closed.html" id="leave-presentation">Leave presentation</a></p>',
+      last_slide: '<p><a href="#s1" id="return-to-start">Return to start</a></p>'
     };
-    await controller._ensureSlideMath(root);
-    assert.ok(!root._math_typeset);
-    assert.deepEqual(errors, ['MathJax typesetting failed']);
-    await controller._ensureSlideMath(root);
-    assert.equal(root._math_typeset, true);
+    await withPublishedPresentation(assert, assets, project, async viewer => {
+      await waitForPresentationSlide(viewer, 2);
+      await viewer.click('#slides-cont slide.active');
+      await viewer.press('ArrowRight');
+      await waitForPresentationSlide(viewer, 3);
+      assert.equal(await viewer.evaluate(() => location.hash), '#s3');
+      await viewer.click('#return-to-start');
+      await waitForPresentationSlide(viewer, 1);
+      assert.equal(await viewer.evaluate(() => location.hash), '#s1');
+      await assert.waitFor(() => keepalive.count() > 0, 'the published viewer sends its first keepalive');
+      await viewer.advanceVirtualTime(12000);
+      assert.equal(keepalive.count(), 1, 'a pending keepalive prevents duplicate requests');
+      await viewer.send('Emulation.setVirtualTimePolicy', { policy: 'advance' });
+      keepalive.complete(0);
+      await viewer.waitFor(() => performance.getEntriesByName(location.origin + '/keepalive', 'resource').length > 0,
+        'Chromium receives the completed keepalive response');
+      await viewer.advanceVirtualTime(12000);
+      await assert.waitFor(() => keepalive.count() > 1, 'the next keepalive follows the completed response');
+      assert.equal(keepalive.count(), 2);
+      await viewer.send('Emulation.setVirtualTimePolicy', { policy: 'advance' });
+      await viewer.click('#leave-presentation');
+      await viewer.waitFor(() => location.pathname === '/presentation/closed.html', 'the viewer navigates away');
+      await assert.waitFor(() => keepalive.wasAborted(1), 'leaving the viewer cancels the pending keepalive');
+      await viewer.advanceVirtualTime(12000);
+      assert.equal(keepalive.count(), 2, 'the retired viewer initiates no further requests');
+    });
+  }, { ...options, tags: [...options.tags, 'presentation-keepalive'], gui_overrides: ['presentation-assets'] });
 
-    let finish_startup;
-    f.window.MathJax.startup = { promise: new Promise(resolve => { finish_startup = resolve; }) };
-    const pending = controller._typesetMath(root);
-    controller._lifetime.abort();
-    finish_startup();
-    assert.equal(await pending, false);
-    assert.equal(typeset, 2);
-  } finally {
-    f.window.console.error = log;
-  }
-});
-
-guiTest(tests, 'presentation', 'closing the viewer releases MathJax startup and rendering waits', [], async function(assert, f) {
-  const controller = Object.create(PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f));
-  controller._lifetime = new AbortController();
-  controller._hasPresentationResource = () => true;
-  const slide = f.document.createElement('slide');
-  let started, fail_render, fail_startup;
-  const rendering = new Promise(resolve => { started = resolve; });
-  f.window.MathJax = { typesetPromise() {
-    started();
-    return new Promise((_resolve, reject) => { fail_render = reject; });
-  } };
-  const slide_ready = controller._ensureSlideMath(slide);
-  await rendering;
-  f.window.MathJax.startup = { promise: new Promise((_resolve, reject) => { fail_startup = reject; }) };
-  const startup = controller.ensureMathJax();
-  try {
-    controller._lifetime.abort();
-    const result = await Promise.race([Promise.all([slide_ready, startup]), f.tick().then(() => 'pending')]);
-    assert.deepEqual(result, [undefined, false]);
-    assert.equal(slide._math_typeset_promise, null);
-    assert.ok(!slide._math_typeset);
-  } finally {
-    void startup.catch(() => {});
-    fail_startup(Error('Startup finished after close'));
-    fail_render(Error('Render finished after close'));
-    await f.tick();
-  }
-});
-
-guiTest(tests, 'presentation', 'viewer removes stalled asset listeners after every timeout', [], async function(assert, f) {
-  const c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const listeners = new Map();
-  const video = {
-    readyState: 0,
-    addEventListener(event, callback) { listeners.set(event, callback); },
-    removeEventListener(event, callback) {
-      assert.equal(listeners.get(event), callback);
-      listeners.delete(event);
-    }
-  };
-  const slide = { querySelectorAll: kind => kind === 'video' ? [video] : [] };
-  c._isInsideSlideNotes = () => false;
-  for(let i = 0; i < 3; i++) {
-    const wait = c._waitForSlideAssets(slide, 5);
-    assert.equal(listeners.size, 2);
-    await wait;
-    assert.equal(listeners.size, 0);
-  }
-  const wait = c._waitForSlideAssets(slide, 1000);
-  listeners.get('error')();
-  await wait;
-  assert.equal(listeners.size, 0);
-});
-
-guiTest(tests, 'presentation', 'slide preloading preserves buffered video frames', [], function(assert, f) {
-  const viewer = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const slide = f.document.createElement('slide');
-  slide.innerHTML = '<video preload="none"></video><video preload="none"></video>';
-  const [buffered, unloaded] = slide.querySelectorAll('video');
-  Object.defineProperty(buffered, 'readyState', { value: buffered.HAVE_CURRENT_DATA });
-  let buffered_loads = 0, unloaded_loads = 0;
-  buffered.load = () => { buffered_loads++; };
-  unloaded.load = () => { unloaded_loads++; };
-
-  viewer._primeSlideAssets(slide);
-
-  assert.equal(buffered_loads, 0);
-  assert.equal(buffered.preload, 'none');
-  assert.equal(unloaded_loads, 1);
-  assert.equal(unloaded.preload, 'auto');
-});
-
-guiTest(tests, 'presentation', 'revisiting a slide does not attach more observers to a stalled render', [], async function(assert, f) {
-  const viewer = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  viewer.setSlide(0);
-  viewer._cancelScheduledPreloadJob();
-  viewer._scheduleNextSlidePreload = () => {};
-  const slide = viewer.slides[1];
-  slide.insertAdjacentHTML('beforeend', '<plot-json></plot-json>');
-  const plot = slide.querySelector('plot-json');
-  const listeners = [];
-  let renders = 0, capture;
-  plot._render = () => {
-    renders++;
-    return plot._render_promise = { then: resolve => listeners.push(resolve) };
-  };
-  try {
-    for(let visit = 0; visit < 32; visit++) {
-      viewer.setSlide(1);
-      viewer.setSlide(0);
-    }
-    await f.tick();
-    assert.equal(renders, 1);
-    assert.equal(listeners.length, 1);
-    capture = viewer._lazyRender(slide);
-    await f.tick();
-    assert.equal(listeners.length, 2);
-  } finally {
-    for(const resolve of listeners) resolve(true);
-    await capture;
-    plot._render_promise = null;
-  }
-});
-
-guiTest(tests, 'presentation', 'viewer releases a paint request when animation frames stall', [], async function(assert, f) {
-  const c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const request = f.window.requestAnimationFrame;
-  const cancel = f.window.cancelAnimationFrame;
-  const cancelled = [];
-  f.window.requestAnimationFrame = () => 42;
-  f.window.cancelAnimationFrame = id => cancelled.push(id);
-  try {
-    assert.equal(await c._waitForPaint(5), false);
-    assert.deepEqual(cancelled, [42]);
-  } finally {
-    f.window.requestAnimationFrame = request;
-    f.window.cancelAnimationFrame = cancel;
-  }
-});
-
-guiTest(tests, 'presentation', 'viewer runs a preloaded scene only on its active slide and releases it before close', [], async function(assert, f) {
-  const c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const w = f.window;
-  w._standalone = true;
-  w.file_buffers['fixture.json'] = '{}';
-  const loops = [];
-  let renders = 0, disposals = 0;
-  w.THREE = {
-    ObjectLoader: function() { this.parse = () => ({}); },
-    PerspectiveCamera: function() {},
-    WebGLRenderer: function() {
-      return {
-        setSize() {},
-        setAnimationLoop(callback) { loops.push(callback); },
-        render() { renders++; },
-        dispose() { disposals++; }
-      };
-    }
-  };
-  c.ensureThree = async () => true;
-  c.setSlide(0);
-  c._cancelScheduledPreloadJob();
-  c.slides[1].insertAdjacentHTML('beforeend', '<scene-3d-json src="fixture.json"></scene-3d-json>');
-  const element = c.slides[1].querySelector('scene-3d-json');
-  await element._render();
-  assert.equal(renders, 1);
-  assert.deepEqual(loops, []);
-  c.setSlide(1);
-  const first = loops[0];
-  first();
-  assert.equal(renders, 2);
-  c.showSlide(0);
-  assert.equal(loops.at(-1), null);
-  first();
-  assert.equal(renders, 2);
-  c.setSlide(1);
-  const active = loops.at(-1);
-  first();
-  active();
-  assert.equal(renders, 3);
-  const samples = [];
-  element.renderer.setAnimationLoop(sample => samples.push(sample));
-  const custom = loops.at(-1);
-  c.setSlide(0);
-  custom('hidden');
-  c.setSlide(1);
-  loops.at(-1)('visible');
-  assert.deepEqual(samples, ['visible']);
-  element.remove();
-  assert.equal(disposals, 1);
-  c.slides[1].appendChild(element);
-  await element._render();
-  const reconnected = loops.at(-1);
-  assert.equal(typeof reconnected, 'function');
-  w.__JSLAB_RENDERER_CLOSE__();
-  active();
-  reconnected();
-  element.remove();
-  assert.equal(renders, 4);
-  assert.equal(disposals, 2);
-});
-
-guiTest(tests, 'presentation', 'viewer close cancels paint and prevents late 3D allocation', [], async function(assert, f) {
-  const c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const w = f.window;
-  w._standalone = true;
-  w.file_buffers['fixture.json'] = '{}';
-  const cancelled = [];
-  let allocations = 0, resolveThree, startThree, queuedFrame;
-  const started = new Promise(resolve => { startThree = resolve; });
-  c.ensureThree = () => {
-    startThree();
-    return new Promise(resolve => { resolveThree = resolve; });
-  };
-  w.THREE = {
-    ObjectLoader: function() { this.parse = () => ({}); },
-    PerspectiveCamera: function() {},
-    WebGLRenderer: function() { allocations++; }
-  };
-  const request = w.requestAnimationFrame, cancel = w.cancelAnimationFrame;
-  w.requestAnimationFrame = callback => { queuedFrame = callback; return 42; };
-  w.cancelAnimationFrame = id => cancelled.push(id);
-  try {
-    c.setSlide(0);
-    c._cancelScheduledPreloadJob();
-    c.slides[1].insertAdjacentHTML('beforeend', '<scene-3d-json src="fixture.json"></scene-3d-json>');
-    const render = c.slides[1].querySelector('scene-3d-json')._render();
-    await started;
-    const paint = c._waitForPaint(5000);
-    w.__JSLAB_RENDERER_CLOSE__();
-    queuedFrame();
-    assert.equal(await paint, false);
-    assert.deepEqual(cancelled, [42]);
-    assert.equal(await render, false);
-    resolveThree(true);
-    await f.tick();
-    assert.equal(allocations, 0);
-  } finally {
-    w.requestAnimationFrame = request;
-    w.cancelAnimationFrame = cancel;
-  }
-});
-
-guiTest(tests, 'presentation', 'late preload callbacks preserve cancellation of the current preload', [], function(assert, f) {
-  const c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const w = f.window;
-  c.setSlide(0);
-  c._cancelScheduledPreloadJob();
-  const callbacks = [];
-  const cancelled = [];
-  const request = w.requestIdleCallback, cancel = w.cancelIdleCallback;
-  w.requestIdleCallback = callback => callbacks.push(callback);
-  w.cancelIdleCallback = id => cancelled.push(id);
-  try {
-    c._scheduleNextSlidePreload();
-    c._scheduleNextSlidePreload();
-    callbacks[0]();
-    w.__JSLAB_RENDERER_CLOSE__();
-    assert.deepEqual(cancelled, [1, 2]);
-  } finally {
-    w.requestIdleCallback = request;
-    w.cancelIdleCallback = cancel;
-  }
-});
-
-guiTest(tests, 'presentation', 'closing the viewer releases 3D imports without publishing late globals', [], async function(assert, f) {
-  const controller = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const w = f.window;
-  controller._hasPresentationResource = () => true;
-  let finish_three, finish_controls, starting_controls;
-  const controls_started = new Promise(resolve => { starting_controls = resolve; });
-  w.__importPresentationModule = () => new Promise(resolve => { finish_three = resolve; });
-  w.__loadPresentationScript = () => new Promise(resolve => {
-    finish_controls = resolve;
-    starting_controls();
-  });
-  delete w.THREE;
-  const three = controller.ensureThree();
-  w.THREE = {};
-  const controls = controller._ensureKnownGlobal('OrbitControls');
-  await controls_started;
-  delete w.THREE;
-  w.__JSLAB_RENDERER_CLOSE__();
-  try {
-    const result = await Promise.race([Promise.all([three, controls]), f.tick().then(() => 'pending')]);
-    assert.deepEqual(result, [false, false]);
-  } finally {
-    finish_three({ WebGLRenderer: true });
-    w.__standalone_modules['./res/three.js-r162/examples/jsm/controls/OrbitControls.js'] = { OrbitControls: true };
-    finish_controls();
-    await f.tick();
-  }
-  assert.equal(w.THREE, undefined);
-  assert.equal(w.OrbitControls, undefined);
-});
-
-guiTest(tests, 'presentation', 'viewer disposes a real Three.js renderer on close', [], async function(assert, f) {
-  const c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const w = f.window;
-  const url = pathToFileURL(path.join(root, 'lib/three.js-r162/build/three.module.js')).href;
-  const script = f.document.createElement('script');
-  script.type = 'module';
-  script.textContent = 'import * as three from ' + JSON.stringify(url) + '; window.THREE = three;';
-  f.document.head.appendChild(script);
-  await f.waitFor(() => !!w.THREE, 'bundled Three.js');
-  w._standalone = true;
-  const scene = new w.THREE.Scene();
-  w.file_buffers['fixture.json'] = JSON.stringify(scene.toJSON());
-  c.setSlide(0);
-  c.slides[0].insertAdjacentHTML('beforeend', '<scene-3d-json src="fixture.json"></scene-3d-json>');
-  const element = c.slides[0].querySelector('scene-3d-json');
-  await element._render();
-  const renderer = element.renderer;
-  assert.ok(renderer?.isWebGLRenderer);
-  assert.ok(renderer.info.render.frame > 0);
-  let disposed = 0;
-  const dispose = renderer.dispose.bind(renderer);
-  renderer.dispose = () => { dispose(); disposed++; };
-  w.__JSLAB_RENDERER_CLOSE__();
-  assert.equal(disposed, 1);
-  assert.equal(element.renderer, undefined);
-});
-
-guiTest(tests, 'presentation', 'viewer close stops PDF page rendering and destroys its loading task', [], async function(assert, f) {
-  const c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const w = f.window;
-  const released = [];
-  let startRender, rejectRender;
-  const started = new Promise(resolve => { startRender = resolve; });
-  const page = {
-    getViewport: () => ({ width: 100, height: 100 }),
-    render() {
-      startRender();
-      return {
-        promise: new Promise((_resolve, reject) => { rejectRender = reject; }),
-        cancel() { released.push('page'); rejectRender(Error('cancelled')); }
-      };
-    }
-  };
-  c.ensurePdfJs = async () => true;
-  w.pdfjsLib = { getDocument: () => ({
-    promise: Promise.resolve({ getPage: async () => page }),
-    async destroy() { released.push('document'); }
-  }) };
-  c.slides[1].insertAdjacentHTML('beforeend', '<img-pdf src="fixture.pdf"></img-pdf>');
-  const element = c.slides[1].querySelector('img-pdf');
-  const rendering = element._render();
-  await started;
-  w.dispatchEvent(new w.Event('beforeunload'));
-  element.remove();
-  assert.equal(await rendering, false);
-  assert.deepEqual(released, ['page', 'document']);
-  assert.equal(element.pdf, undefined);
-});
-
-guiTest(tests, 'presentation', 'closing the viewer settles a pending global lookup and cancels its frame', [], async function(assert, f) {
-  const controller = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const raf = f.window.requestAnimationFrame;
-  const cancel = f.window.cancelAnimationFrame;
-  let requested;
-  const scheduled = new Promise(resolve => { requested = resolve; });
-  const cancelled = [];
-  f.window.requestAnimationFrame = () => { requested(); return 17; };
-  f.window.cancelAnimationFrame = id => { cancelled.push(id); };
-  try {
-    const pending = controller.waitForGlobal('pendingTestGlobal');
-    await scheduled;
-    f.window.dispatchEvent(new f.window.Event('beforeunload'));
-    await pending;
-    assert.ok(cancelled.includes(17));
-  } finally {
-    f.window.requestAnimationFrame = raf;
-    f.window.cancelAnimationFrame = cancel;
-  }
-});
-
-guiTest(tests, 'presentation', 'closing the viewer settles lazy script loads and skips fallback URLs', [], async function(assert, f) {
-  const controller = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const head = f.document.head;
-  const append = head.appendChild;
-  const scripts = [];
-  head.appendChild = function(element) {
-    if(element instanceof f.window.HTMLScriptElement && element.src.includes('fixture-lazy-')) {
-      element.type = 'application/x-jslab-test';
-      scripts.push(element);
-    }
-    return append.call(this, element);
-  };
-  try {
-    const retry = controller._loadScriptCandidatesOnce('retry', ['fixture-lazy-first.js', 'fixture-lazy-second.js']);
-    scripts[0].dispatchEvent(new f.window.Event('error'));
-    await f.tick();
-    scripts[1].dispatchEvent(new f.window.Event('load'));
-    assert.equal(await retry, true);
-    assert.equal(scripts[0].isConnected, false);
-    const single = controller._loadScriptOnce('single', 'fixture-lazy-single.js');
-    const fallback = controller._loadScriptCandidatesOnce('fallback', ['fixture-lazy-active.js', 'fixture-lazy-skipped.js']);
-    assert.equal(scripts.length, 4);
-    f.window.dispatchEvent(new f.window.Event('beforeunload'));
-    const pending = await Promise.race([Promise.all([single, fallback]), f.tick().then(() => 'pending')]);
-    assert.deepEqual(pending, [false, false]);
-    assert.equal(scripts[2].isConnected, false);
-    assert.equal(scripts[3].isConnected, false);
-    scripts[3].dispatchEvent(new f.window.Event('error'));
-    await f.tick();
-    assert.equal(scripts.length, 4);
-  } finally {
-    head.appendChild = append;
-  }
-});
-
-guiTest(tests, 'presentation', 'changing the PDF source retires the previous loading task', [], async function(assert, f) {
-  const c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const requests = [], destroyed = [];
-  c.ensurePdfJs = async () => true;
-  f.window.pdfjsLib = { getDocument(source) {
-    return {
-      promise: new Promise(resolve => requests.push({ source, resolve })),
-      async destroy() { destroyed.push(source); }
+  tests.add('Published Presentation Viewer typesets its equation after the real MathJax startup', async function(assert, fixtures) {
+    const assets = fixtures['presentation-assets'];
+    const project = {
+      hash: '#s1',
+      first_slide: String.raw`<p id="study-equation">\(\frac{1}{2}\)</p>`,
+      modules: ['latex']
     };
-  }};
-  c.setSlide(0);
-  c.slides[0].insertAdjacentHTML('beforeend', '<img-pdf src="first.pdf"></img-pdf>');
-  const element = c.slides[0].querySelector('img-pdf');
-  const first = element._render();
-  await f.waitFor(() => requests.length === 1, 'initial PDF request');
-  element.setAttribute('src', 'second.pdf');
-  assert.equal(await first, false);
-  await f.waitFor(() => requests.length === 2, 'replacement PDF request');
-  let staleReads = 0, currentReads = 0;
-  requests[0].resolve({ getPage() { staleReads++; } });
-  requests[1].resolve({ async getPage() {
-    currentReads++;
-    return { getViewport: () => ({ width: 32, height: 32 }), render: () => ({ promise: Promise.resolve() }) };
-  }});
-  assert.equal(await element._render(), true);
-  assert.equal(staleReads, 0);
-  assert.equal(currentReads, 1);
-  assert.equal(element.src, 'second.pdf');
-  assert.deepEqual(destroyed, ['first.pdf']);
-  f.window.__JSLAB_RENDERER_CLOSE__();
-  assert.deepEqual(destroyed, ['first.pdf', 'second.pdf']);
-});
+    await withPublishedPresentation(assert, assets, project, async viewer => {
+      await viewer.waitVisible('#study-equation');
+      await assert.waitFor(assets.mathStartup.requested, 'MathJax holds startup on the fixture request');
+      assert.equal(await viewer.evaluate(() => typeof MathJax.typesetPromise), 'function');
+      assert.equal(await viewer.evaluate(() => document.querySelector('#study-equation').textContent.trim()), String.raw`\(\frac{1}{2}\)`);
+      await viewer.waitVisible('#study-equation mjx-container', false);
+      assets.mathStartup.release();
+      await viewer.waitVisible('#study-equation mjx-container mjx-mfrac');
+      await viewer.click('#slides-cont slide.active');
+      await viewer.press('ArrowRight');
+      await waitForPresentationSlide(viewer, 2);
+    });
+  }, { ...options, tags: [...options.tags, 'presentation-mathjax-startup'], gui_overrides: ['presentation-assets'] });
 
-guiTest(tests, 'presentation', 'late Plotly completion purges only its retired container after a reconnect', [], async function(assert, f) {
-  const c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const w = f.window;
-  w._standalone = true;
-  w.file_buffers['fixture.json'] = '{"data":[]}';
-  c.ensurePlotly = async () => true;
-  const draws = [], purged = [];
-  w.Plotly = {
-    newPlot(target) {
-      target.data = [];
-      return new Promise(resolve => draws.push({ target, resolve }));
-    },
-    purge(target) {
-      delete target.data;
-      purged.push(target);
+  tests.add('Published Presentation Viewer cancels a slide equation when closed during MathJax startup', async function(assert, fixtures) {
+    const assets = fixtures['presentation-assets'];
+    const project = {
+      hash: '#s1',
+      first_slide: String.raw`<p id="pending-equation">\(\frac{1}{2}\)</p>` +
+        '<p><a href="./closed.html" id="leave-pending-equation">Leave presentation</a></p>',
+      modules: ['latex']
+    };
+    await withPublishedPresentation(assert, assets, project, async viewer => {
+      await viewer.waitVisible('#pending-equation');
+      await assert.waitFor(assets.mathStartup.requested, 'the real MathJax startup reaches its held network request');
+      await viewer.waitVisible('#pending-equation mjx-container', false);
+      const binding = '__jslabTestMathJaxClose';
+      let disposal, restore;
+      try {
+        await viewer.watchBinding(binding, message => { disposal = message; }, cleanup => { restore = cleanup; });
+        await viewer.evaluate(binding => {
+          const equation = document.querySelector('#pending-equation');
+          const slide = equation.closest('slide');
+          const ready = presentation.ensureMathJax();
+          const typesetting = presentation._typesetMath(equation);
+          const slideRender = presentation._ensureSlideMath(slide);
+          void Promise.all([ready, typesetting, slideRender]).then(([ready, typeset]) => {
+            window[binding](JSON.stringify({ ready, typeset, output: Boolean(equation.querySelector('mjx-container')),
+              pending: Boolean(slide._math_typeset_promise) }));
+          });
+        }, binding);
+        await viewer.click('#leave-pending-equation');
+        await viewer.waitFor(() => location.pathname === '/presentation/closed.html', 'the published viewer navigates away');
+        const report = await assert.waitFor(() => disposal, 'the retiring viewer reports the canceled startup and equation');
+        assert.deepEqual(JSON.parse(report), { ready: false, typeset: false, output: false, pending: false });
+      } finally {
+        await restore?.();
+      }
+    });
+  }, { ...options, tags: [...options.tags, 'presentation-mathjax-close'], gui_overrides: ['presentation-assets'] });
+
+  tests.add('Published Presentation Viewer retries a failed MathJax render and closes during a later render', async function(assert, fixtures) {
+    const assets = fixtures['presentation-assets'];
+    const equationError = 'The slide equation asset was unavailable';
+    const { mathStartup, mathDependencies } = assets;
+    const project = {
+      hash: '?lazy#s1',
+      modules: ['latex'],
+      first_slide: String.raw`<p id="retry-equation" data-equation-asset>\(\frac{1}{2}\)</p>
+        <button id="retry-formula">Retry equation</button>
+        <script>
+          document.querySelector('#retry-formula').addEventListener('click', event => {
+            void presentation._ensureSlideMath(event.currentTarget.closest('slide'));
+          });
+        </script>`,
+      second_slide: String.raw`<p id="retire-equation" data-equation-asset>\(\frac{5}{6}\)</p>
+        <button id="close-equation">Close viewer</button><output id="equation-close-state"></output>
+        <script>
+          document.querySelector('#close-equation').addEventListener('click', async event => {
+            const slide = event.currentTarget.closest('slide');
+            await Promise.all([slide._math_typeset_promise, window.__JSLAB_RENDERER_CLOSE__()]);
+            document.querySelector('#equation-close-state').textContent = JSON.stringify({
+              typeset: Boolean(slide._math_typeset), pending: Boolean(slide._math_typeset_promise)
+            });
+          });
+        </script>`
+    };
+    await withPublishedPresentation(assert, assets, project, async viewer => {
+      await assert.waitFor(mathStartup.requested, 'MathJax requests its project startup asset');
+      mathStartup.release();
+      const errors = [];
+      const stopObserving = await viewer.observeConsole(({ type, args }) => {
+        if(type === 'error') errors.push(args.map(entry => entry.description || entry.value).join(' '));
+      });
+      try {
+        await assert.waitFor(() => mathDependencies.count() === 1, 'typesetting requests the first equation asset');
+        mathDependencies.release(0, { error: equationError });
+        await viewer.waitFor(() => document.querySelector('#retry-equation').closest('slide')._math_typeset_promise === null,
+          'the failed typesetting attempt settles');
+        await viewer.waitVisible('#retry-equation mjx-container', false);
+        assert.equal(errors.length, 1, JSON.stringify(errors));
+        assert.ok(errors[0].includes(equationError), errors[0]);
+
+        await viewer.click('#retry-formula');
+        await assert.waitFor(() => mathDependencies.count() === 2, 'retrying requests a new equation asset');
+        mathDependencies.release(1, { tex: String.raw`\(\frac{3}{4}\)` });
+        await viewer.waitVisible('#retry-equation mjx-mfrac');
+        assert.equal(await viewer.evaluate(() => document.querySelector('#retry-equation').closest('slide')._math_typeset), true);
+
+        await viewer.press('ArrowRight');
+        await waitForPresentationSlide(viewer, 2);
+        await assert.waitFor(() => mathDependencies.count() === 3, 'the second slide starts typesetting before close');
+        await viewer.click('#close-equation');
+        const closed = await viewer.waitFor(() => {
+          const result = document.querySelector('#equation-close-state').textContent;
+          return result && JSON.parse(result);
+        }, 'the viewer settles the second typeset before its asset responds');
+        assert.deepEqual(closed, { typeset: false, pending: false });
+        mathDependencies.release(2, { error: 'Equation resource retired before completion' });
+        await viewer.waitFor(() => performance.getEntriesByType('resource')
+          .filter(entry => entry.name.endsWith('/mathjax-equation.json')).length === 3, 'the browser receives the late response');
+        await viewer.waitVisible('#retire-equation mjx-container', false);
+        assert.equal(errors.length, 1, JSON.stringify(errors));
+      } finally {
+        stopObserving();
+      }
+    });
+  }, { tags: ['gui', 'presentation-mathjax-render-retry'], gui_overrides: ['presentation-assets'], timeout_ms: 65000 });
+
+  tests.add('Presentation Viewer stopwatch starts, stops, resets and can be moved and resized', async function(assert) {
+    await withPresentationViewer(assert, async viewer => {
+      const watch = '#presentation-stopwatch';
+      const time = watch + ' .time';
+      const box = () => viewer.evaluate(watch => document.querySelector(watch).getBoundingClientRect().toJSON(), watch);
+      const choose = async action => {
+        await viewer.rightClick(watch);
+        await viewer.click('#presentation-stopwatch-menu [data-action=' + action + ']');
+      };
+      await viewer.waitVisible(watch, false);
+      await viewer.press('F9');
+      await viewer.waitVisible(watch);
+      await choose('start');
+      await viewer.waitFor(time => document.querySelector(time).textContent !== '00:00', 'stopwatch advances', 5000, time);
+      await choose('stop');
+      const stopped = await viewer.evaluate(time => document.querySelector(time).textContent, time);
+      const original = await box();
+      await viewer.withPointerDrag(watch, move => move(55, 35));
+      const moved = await box();
+      assert.ok(moved.left > original.left || moved.top > original.top);
+      for(const [corner, x, y] of [['se', 25, 20], ['nw', -25, -15], ['ne', 20, -10], ['sw', -20, 15]]) {
+        const before = await box();
+        await viewer.withPointerDrag(watch + ' .resize-handle.' + corner, move => move(x, y));
+        const after = await box();
+        assert.ok(after.width > before.width || after.height > before.height);
+      }
+      const expanded = await box();
+      await viewer.withPointerDrag(watch + ' .resize-handle.se', move => move(15 - expanded.width, 15 - expanded.height));
+      const collapsed = await box();
+      assert.equal(collapsed.width, 80);
+      assert.equal(collapsed.height, 36);
+      assert.equal(await viewer.evaluate(time => document.querySelector(time).textContent, time), stopped);
+      await choose('reset');
+      assert.equal(await viewer.evaluate(time => document.querySelector(time).textContent, time), '00:00');
+      await viewer.rightClick(watch);
+      await viewer.waitVisible('#presentation-stopwatch-menu');
+      await viewer.click('#slides-cont slide.active');
+      await viewer.waitVisible('#presentation-stopwatch-menu', false);
+      await viewer.press('F9');
+      await viewer.waitVisible(watch, false);
+    });
+  }, options);
+
+  tests.add('Presentation Viewer renders buffered assets and releases PDF and Plotly resources when replaced or closed', async function(assert, fixtures) {
+    const { base, files, delayedAsset, missingRequested, observeRelease, releasedMedia } = fixtures['presentation-assets'];
+    const slowPdf = delayedAsset('/delayed.pdf');
+    const slowChart = delayedAsset('/delayed.json');
+    const missing = base + '/unavailable.pdf';
+    const project = {
+      assets: { base, files },
+      slide: `<slide style="padding: 48px">
+        <button id="load-slow-pdf" style="font-size: 36px">Load slow PDF</button>
+        <button id="replace-pdf" style="font-size: 36px">Load another PDF</button>
+        <button id="load-plot" style="font-size: 36px">Load slow chart</button>
+        <button id="hide-plot" style="font-size: 36px">Hide chart</button>
+        <button id="show-plot" style="font-size: 36px">Show another chart</button>
+        <button id="missing-pdf" style="font-size: 28px">Open unavailable PDF</button>
+        <output id="pdf-status"></output>
+        <img-pdf src="res/red.pdf" width="240"></img-pdf>
+        <plot-json src="res/first.json" width="600" height="400"></plot-json>
+      </slide>`,
+      script: `
+        const documentPdf = document.querySelector('img-pdf');
+        const documentPlot = document.querySelector('plot-json');
+        const replacePdf = document.querySelector('#replace-pdf');
+        const loadSlowPdf = document.querySelector('#load-slow-pdf');
+        const hidePlot = document.querySelector('#hide-plot');
+        loadSlowPdf.addEventListener('click', () => {
+          loadSlowPdf.previousPdf = documentPdf._pdf_loading;
+          documentPdf.setAttribute('src', ${JSON.stringify(slowPdf.url)});
+          loadSlowPdf.pendingRender = documentPdf._render_promise;
+        });
+        replacePdf.addEventListener('click', () => documentPdf.setAttribute('src', 'res/blue.pdf'));
+        document.querySelector('#load-plot').addEventListener('click', () => {
+          documentPlot.setAttribute('src', ${JSON.stringify(slowChart.url)});
+          document.querySelector('#load-plot').pendingRender = documentPlot._render_promise;
+        });
+        hidePlot.addEventListener('click', () => {
+          hidePlot.previousPlot = documentPlot.querySelector('.js-plotly-plot');
+          hidePlot.previousRender = documentPlot._render_promise;
+          documentPlot.removeAttribute('src');
+        });
+        document.querySelector('#show-plot').addEventListener('click', () => {
+          documentPlot.setAttribute('src', 'res/second.json');
+        });
+        document.querySelector('#missing-pdf').addEventListener('click', async () => {
+          const status = document.querySelector('#pdf-status');
+          try {
+            await PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.loadFileBuf(${JSON.stringify(missing)});
+            status.textContent = 'PDF loaded';
+          } catch(error) {
+            status.textContent = error.message;
+          }
+        });`
+    };
+    await withPresentationViewer(assert, async viewer => {
+      const pdfColor = (red, blue) => viewer.waitFor((red, blue) => {
+        const canvas = document.querySelector('img-pdf canvas');
+        if(!canvas?.width) return false;
+        const [r, g, b, alpha] = canvas.getContext('2d').getImageData(8, 8, 1, 1).data;
+        return r === red && g === 0 && b === blue && alpha === 255;
+      }, 'PDF page renders its expected color', 15000, red, blue);
+      const chartValue = value => viewer.waitFor(value =>
+        document.querySelector('plot-json .js-plotly-plot')?.data?.[0]?.y?.[1] === value,
+      'Plotly displays the expected trace', 15000, value);
+
+      await pdfColor(255, 0);
+      await chartValue(4);
+      await viewer.click('#missing-pdf');
+      await assert.waitFor(missingRequested, 'the unavailable PDF buffer is requested');
+      await viewer.waitFor(url => document.querySelector('#pdf-status').textContent === 'Failed to load buffered file: ' + url &&
+        ![...document.scripts].some(script => script.src === url + '.buf.js'), 'the missing PDF settles and removes its loader', 10000, missing);
+      await viewer.click('#load-slow-pdf');
+      await assert.waitFor(slowPdf.requested, 'the real PDF buffer request is pending');
+      assert.equal(await viewer.evaluate(() => document.querySelector('#load-slow-pdf').previousPdf?.destroyed), true);
+      await viewer.click('#replace-pdf');
+      assert.equal(await viewer.evaluate(() => document.querySelector('#load-slow-pdf').pendingRender), false);
+      assert.equal(await viewer.evaluate(url => [...document.scripts].some(script => script.src === url + '.buf.js'), slowPdf.url), false);
+      slowPdf.release();
+      await pdfColor(0, 255);
+      await viewer.click('#load-plot');
+      await assert.waitFor(slowChart.requested, 'the request for the slow chart reaches the test server');
+      for(let visit = 0; visit < 2; visit++) {
+        await viewer.press('ArrowRight');
+        await waitForPresentationSlide(viewer, 2);
+        await viewer.press('ArrowLeft');
+        await waitForPresentationSlide(viewer, 1);
+        assert.equal(await viewer.evaluate(() => {
+          const pending = document.querySelector('#load-plot').pendingRender;
+          return Boolean(pending && document.querySelector('plot-json')._render_promise === pending);
+        }), true, 'revisiting the slide keeps its in-flight render');
+      }
+      assert.equal(slowChart.requestCount(), 1, 'revisits do not start another chart resource request');
+      await viewer.click('#hide-plot');
+      await viewer.waitFor(() => {
+        const previous = document.querySelector('#hide-plot').previousPlot;
+        return previous && !previous.isConnected && previous._fullLayout === undefined;
+      }, 'the removed chart is purged and detached');
+      assert.equal(await viewer.evaluate(() => document.querySelector('#hide-plot').previousRender), false);
+      assert.equal(await viewer.evaluate(url => [...document.scripts].some(script => script.src === url + '.buf.js'), slowChart.url), false);
+      slowChart.release();
+      await viewer.click('#show-plot');
+      await chartValue(9);
+      const binding = await observeRelease(viewer);
+      await viewer.evaluate(binding => {
+        const pdf = document.querySelector('img-pdf')._pdf_loading;
+        const chart = document.querySelector('plot-json .js-plotly-plot');
+        presentation._lifetime.signal.addEventListener('abort', () => {
+          queueMicrotask(async () => {
+            await presentation._close_cleanup;
+            window[binding](JSON.stringify({
+              pdf: pdf?.destroyed === true,
+              chart: Boolean(chart && !chart.isConnected && chart._fullLayout === undefined)
+            }));
+          });
+        }, { once: true });
+      }, binding);
+    }, project);
+    await assert.waitFor(releasedMedia, 'the closing viewer reports release of its active PDF and chart');
+    assert.deepEqual(releasedMedia(), { pdf: true, chart: true });
+  }, { tags: ['gui', 'presentation-rendering-migration'], gui_overrides: ['presentation-assets'], timeout_ms: 90000 });
+
+  tests.add('A late Plotly draw purges only its retired Viewer container after reconnecting the chart', async function(assert, fixtures) {
+    const { base, files } = fixtures['presentation-assets'];
+    const project = {
+      assets: { base, files },
+      slide: `<slide style="padding: 48px">
+        <button id="update-plot" style="font-size: 36px">Load second chart</button>
+        <button id="detach-plot" style="font-size: 36px">Detach chart</button>
+        <button id="reconnect-plot" style="font-size: 36px">Reconnect chart</button>
+        <div id="plot-slot"><plot-json src="res/first.json" width="500" height="300"></plot-json></div>
+      </slide>`,
+      script: `
+        const slot = document.querySelector('#plot-slot');
+        const chart = slot.querySelector('plot-json');
+        document.querySelector('#update-plot').addEventListener('click', event => {
+          chart.setAttribute('src', 'res/second.json');
+          event.currentTarget.pending = chart._render_promise;
+        });
+        document.querySelector('#detach-plot').addEventListener('click', () => chart.remove());
+        document.querySelector('#reconnect-plot').addEventListener('click', () => slot.appendChild(chart));`
+    };
+    await withPresentationViewer(assert, async viewer => {
+      const chartValue = value => viewer.waitFor(value =>
+        document.querySelector('#plot-slot .js-plotly-plot')?.data?.[0]?.y?.[1] === value,
+      'the active Plotly chart contains the expected data', 15000, value);
+      await chartValue(4);
+      const gate = await fixtures['presentation-plot-gate'](viewer);
+      try {
+        await viewer.click('#update-plot');
+        await assert.waitFor(async () => (await gate.status()).pending, 'the second draw is waiting at the real Plotly boundary');
+        await viewer.click('#detach-plot');
+        assert.equal(await viewer.evaluate(() => document.querySelector('#update-plot').pending), false);
+        assert.equal((await gate.status()).clean, true);
+        await viewer.click('#reconnect-plot');
+        await chartValue(9);
+        await gate.release();
+        await assert.waitFor(async () => {
+          const { drewLate, clean } = await gate.status();
+          return drewLate && clean;
+        }, 'Plotly finishes the late draw and the Viewer purges its retired container');
+        await chartValue(9);
+      } finally {
+        await gate.restore();
+      }
+    }, project);
+  }, { tags: ['gui', 'presentation-plot-reconnect'], gui_overrides: ['presentation-assets', 'presentation-plot-gate'], timeout_ms: 75000 });
+
+  tests.add('Presentation Viewer retires a pending PDF load on replacement and cancels page rendering on close', async function(assert, fixtures) {
+    const { base, files, observeRelease, releasedMedia } = fixtures['presentation-assets'];
+    const worker = fixtures['pdf-worker'];
+    const project = {
+      assets: { base, files },
+      slide: `<slide style="padding: 48px">
+        <button id="load-red-page" style="font-size: 36px">Open red PDF</button>
+        <button id="load-blue-page" style="font-size: 36px">Open blue PDF</button>
+        <img-pdf id="worker-pdf" width="240"></img-pdf>
+      </slide>`,
+      script: `
+        const pdf = document.querySelector('#worker-pdf');
+        for(const color of ['red', 'blue']) {
+          const button = document.querySelector('#load-' + color + '-page');
+          button.addEventListener('click', () => {
+            pdf.setAttribute('src', 'res/' + color + '.pdf');
+            button.pending = pdf._render_promise;
+          });
+        }`
+    };
+    let closingWorker;
+    await withPresentationViewer(assert, async viewer => {
+      const pdf = await worker.observe(viewer);
+      await pdf.hold('GetDocRequest');
+      await viewer.click('#load-red-page');
+      const loadingWorker = await assert.waitFor(pdf.held, 'opening the red PDF starts a real worker');
+      await viewer.click('#load-blue-page');
+      await assert.waitFor(() => worker.terminated(loadingWorker), 'replacing the source terminates the pending PDF document worker');
+      assert.equal(await viewer.evaluate(() => document.querySelector('#load-red-page').pending), false);
+      await viewer.waitFor(() => {
+        const canvas = document.querySelector('#worker-pdf canvas');
+        const [r, g, b, alpha] = canvas.getContext('2d').getImageData(8, 8, 1, 1).data;
+        return r === 0 && g === 0 && b === 255 && alpha === 255;
+      }, 'the replacement PDF draws the blue page');
+      await pdf.hold('GetOperatorList');
+      await viewer.click('#load-red-page');
+      closingWorker = await assert.waitFor(pdf.held, 'the renderer requests the real red page operators');
+      assert.notEqual(closingWorker, loadingWorker);
+      const binding = await observeRelease(viewer);
+      await viewer.evaluate(binding => {
+        const pdf = document.querySelector('#worker-pdf');
+        const paint = pdf._pdf_render.promise.then(() => 'finished', error => error.name);
+        void Promise.all([paint, pdf._render_promise]).then(([paint, completed]) => {
+          window[binding](JSON.stringify({ paint, completed }));
+        });
+      }, binding);
+    }, project);
+    await assert.waitFor(() => worker.terminated(closingWorker), 'closing terminates the worker with pending page operators');
+    const result = await assert.waitFor(releasedMedia, 'the active page render reports cancellation before the viewer closes');
+    assert.deepEqual(result, { paint: 'RenderingCancelledException', completed: false });
+  }, { tags: ['gui', 'presentation-pdf-worker-lifetime'], gui_overrides: ['presentation-assets', 'pdf-worker'], timeout_ms: 80000 });
+
+  tests.add('Presentation Viewer releases failed PDF and Plotly renders and accepts replacement assets', async function(assert, fixtures) {
+    const { base, files, invalidPdfFile } = fixtures['presentation-assets'];
+    const worker = fixtures['pdf-worker'];
+    const project = {
+      assets: { base, files: [...files, invalidPdfFile] },
+      slide: `<slide style="padding: 48px">
+        <button id="open-broken-pdf" style="font-size: 36px">Open damaged PDF</button>
+        <button id="update-chart" style="font-size: 36px">Load second chart</button>
+        <button id="recover-assets" style="font-size: 36px">Load replacement assets</button>
+        <img-pdf width="240"></img-pdf>
+        <plot-json src="res/first.json" width="500" height="300"></plot-json>
+      </slide>`,
+      script: `
+        const pdf = document.querySelector('img-pdf');
+        const chart = document.querySelector('plot-json');
+        document.querySelector('#open-broken-pdf').addEventListener('click', () => pdf.setAttribute('src', ${JSON.stringify(invalidPdfFile)}));
+        document.querySelector('#update-chart').addEventListener('click', () => chart.setAttribute('src', 'res/second.json'));
+        document.querySelector('#recover-assets').addEventListener('click', () => {
+          pdf.setAttribute('src', 'res/blue.pdf');
+          chart.setAttribute('src', 'res/first.json');
+        });`
+    };
+    await withPresentationViewer(assert, async viewer => {
+      await viewer.waitFor(() => document.querySelector('plot-json .js-plotly-plot')?.data?.[0]?.y?.[1] === 4,
+        'the initial chart is drawn');
+      const pdf = await worker.observe(viewer);
+      const gate = await fixtures['presentation-plot-gate'](viewer, true);
+      const errors = [];
+      const stopObserving = await viewer.observeConsole(({ type, args }) => {
+        if(type === 'error') errors.push(args.map(entry => entry.value ?? entry.description).join(' '));
+      });
+      try {
+        await viewer.click('#open-broken-pdf');
+        const invalidWorker = await assert.waitFor(pdf.latest, 'PDF.js starts a real worker to read the damaged file');
+        await viewer.waitFor(() => {
+          const pdf = document.querySelector('img-pdf');
+          return pdf._render_failed && !pdf._pdf_loading && !pdf.pdf;
+        }, 'the damaged file leaves no active PDF document');
+        await assert.waitFor(() => worker.terminated(invalidWorker), 'the failed PDF load terminates its worker');
+        await viewer.click('#update-chart');
+        await assert.waitFor(async () => (await gate.status()).pending, 'the replacement chart reaches Plotly');
+        await gate.release();
+        await viewer.waitFor(() => {
+          const chart = document.querySelector('plot-json');
+          return chart._render_failed && !chart._cont;
+        }, 'the failed result retires the chart container');
+        const retired = await gate.status();
+        assert.equal(retired.drewLate, true);
+        assert.equal(retired.clean, true);
+        await viewer.click('#recover-assets');
+        await viewer.waitFor(() => {
+          const pdf = document.querySelector('img-pdf');
+          const chart = document.querySelector('plot-json');
+          return pdf._finished_loading && !pdf._render_failed && pdf.pdf?.numPages === 1 &&
+            chart._cont?.data?.[0]?.y?.[1] === 4 && !chart._render_failed;
+        }, 'both replacement assets render');
+        assert.equal(errors.length, 2, JSON.stringify(errors));
+        assert.ok(errors.some(message => /^img-pdf: .*InvalidPDFException/.test(message)), JSON.stringify(errors));
+        assert.ok(errors.some(message => /^plot-json: .*GUI test rejected the completed Plotly draw/.test(message)), JSON.stringify(errors));
+      } finally {
+        stopObserving();
+        await gate.restore();
+      }
+    }, project);
+  }, { tags: ['gui', 'presentation-render-failures'], gui_overrides: ['presentation-assets', 'pdf-worker', 'presentation-plot-gate'], timeout_ms: 85000 });
+
+  tests.add('Closing the Presentation Viewer cancels pending scripts and global lookups', async function(assert, fixtures) {
+    const { base, heldScriptRequested, observeRelease, releasedMedia } = fixtures['presentation-assets'];
+    const paths = ['/held-viewer-module.js', '/held-viewer-primary.js', '/held-viewer-fallback.js'];
+    const project = {
+      slide: '<slide style="padding: 48px"><button id="load-pending-scripts" style="font-size: 36px">Load slide libraries</button></slide>',
+      script: `
+        document.querySelector('#load-pending-scripts').addEventListener('click', async event => {
+          const binding = event.currentTarget.dataset.reportBinding;
+          const [module, primary, fallback] = ${JSON.stringify(paths.map(path => base + path))};
+          const pendingGlobal = 'guiPendingViewerGlobal';
+          const result = await Promise.all([
+            presentation._loadScriptOnce('held-module', module),
+            presentation._loadScriptCandidatesOnce('held-library', [primary, fallback]),
+            presentation.waitForGlobal(pendingGlobal).then(() => Object.hasOwn(window, pendingGlobal))
+          ]);
+          const pending = [...document.scripts].filter(script => [module, primary, fallback].includes(script.src));
+          window[binding](JSON.stringify({ result, pending: pending.length }));
+        }, { once: true });`
+    };
+    await withPresentationViewer(assert, async viewer => {
+      const binding = await observeRelease(viewer);
+      await viewer.evaluate(binding => { document.querySelector('#load-pending-scripts').dataset.reportBinding = binding; }, binding);
+      await viewer.click('#load-pending-scripts');
+      await assert.waitFor(() => paths.slice(0, 2).every(heldScriptRequested), 'both pending scripts reach the fixture server');
+      assert.equal(heldScriptRequested(paths[2]), false);
+    }, project);
+    await assert.waitFor(releasedMedia, 'the closing viewer reports both canceled script loads and the missing global');
+    assert.deepEqual(releasedMedia(), { result: [false, false, false], pending: 0 });
+    assert.equal(heldScriptRequested(paths[2]), false);
+  }, { tags: ['gui', 'presentation-script-close'], gui_overrides: ['presentation-assets'], timeout_ms: 60000 });
+
+  tests.add('Presentation Viewer preloads waiting video without resetting an already decoded frame', async function(assert, fixtures) {
+    const { base, invalidMedia } = fixtures['presentation-assets'];
+    const project = {
+      slide: `<slide style="padding: 48px">
+        <button id="start-buffered-video" style="font-size: 36px">Play buffered video</button>
+        <button id="preload-video" style="font-size: 36px">Preload slide video</button>
+        <video id="buffered-video" muted playsinline preload="none" width="100" height="80"></video>
+        <video id="waiting-video" preload="none" width="100" height="80" src="${base}/invalid-video.webm"></video>
+        <output id="preload-video-state"></output>
+      </slide>`,
+      script: `
+        const buffered = document.querySelector('#buffered-video');
+        const waiting = document.querySelector('#waiting-video');
+        document.querySelector('#start-buffered-video').addEventListener('click', () => {
+          const canvas = document.createElement('canvas');
+          const context = canvas.getContext('2d');
+          const stream = canvas.captureStream(12);
+          buffered.srcObject = stream;
+          let frame = 0;
+          const timer = setInterval(() => {
+            context.fillStyle = ++frame % 2 ? '#377eb8' : '#4daf4a';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+          }, 50);
+          presentation._lifetime.signal.addEventListener('abort', () => {
+            clearInterval(timer);
+            stream.getTracks().forEach(track => track.stop());
+          }, { once: true });
+          void buffered.play();
+        }, { once: true });
+        document.querySelector('#preload-video').addEventListener('click', () => {
+          presentation._primeSlideAssets(buffered.closest('slide'));
+          document.querySelector('#preload-video-state').textContent = JSON.stringify({
+            buffered: buffered.readyState >= buffered.HAVE_CURRENT_DATA,
+            preload: [buffered.preload, waiting.preload]
+          });
+        }, { once: true });`
+    };
+    await withPresentationViewer(assert, async viewer => {
+      await viewer.click('#start-buffered-video');
+      await viewer.waitFor(() => {
+        const buffered = document.querySelector('#buffered-video');
+        return buffered.readyState >= buffered.HAVE_CURRENT_DATA;
+      }, 'the real media stream supplies a decoded frame');
+      assert.equal(invalidMedia.requested('video.webm'), false);
+      await viewer.click('#preload-video');
+      const result = await viewer.waitFor(() => {
+        const state = document.querySelector('#preload-video-state').textContent;
+        return state && JSON.parse(state);
+      }, 'preloading preserves the decoded frame and starts the waiting video');
+      assert.deepEqual(result, { buffered: true, preload: ['none', 'auto'] });
+      await assert.waitFor(() => invalidMedia.requested('video.webm'), 'Chromium requests the waiting video');
+    }, project);
+  }, { tags: ['gui', 'presentation-video-preload'], gui_overrides: ['presentation-assets'], timeout_ms: 60000 });
+
+  tests.add('Published Presentation Viewer runs a preloaded Three.js scene only on its active slide and disposes it on exit', async function(assert, fixtures) {
+    const assets = fixtures['presentation-assets'];
+    const project = {
+      hash: '#s1',
+      modules: ['scene-3d-json'],
+      second_slide: `<button id="detach-scene">Detach scene</button>
+      <button id="reattach-scene">Reattach scene</button>
+      <output id="scene-detach-state"></output>
+      <div id="scene-slot"><scene-3d-json id="animated-scene" src="res/scene.json" width="250" height="180">
+        <script type="x-scene-setup">
+          const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: '#2970c2' }));
+          this.scene.add(mesh);
+          this.camera.position.z = 3;
+          const renderer = this.renderer;
+          this.frames = 0;
+          renderer.setAnimationLoop(() => {
+            this.frames++;
+            mesh.rotation.y += .01;
+            renderer.render(this.scene, this.camera);
+          });
+          const properties = renderer.properties.get(mesh.material);
+          properties.guiRenderMarker = true;
+          this.hasRenderResources = () => renderer.properties.get(mesh.material).guiRenderMarker === true;
+          presentation._lifetime.signal.addEventListener('abort', () => {
+            if(this.renderer !== renderer) return;
+            queueMicrotask(() => {
+              navigator.sendBeacon(${JSON.stringify(assets.releaseUrl)}, JSON.stringify({
+                rendererReleased: !this.renderer && !this._scene_loop,
+                webglResourcesDisposed: !this.hasRenderResources()
+              }));
+            });
+          }, { once: true });
+        </script>
+      </scene-3d-json></div>
+      <script>
+        (() => {
+          const slot = document.querySelector('#scene-slot');
+          const scene = slot.querySelector('#animated-scene');
+          document.querySelector('#detach-scene').addEventListener('click', () => {
+            scene.remove();
+            document.querySelector('#scene-detach-state').textContent = JSON.stringify({
+              rendererReleased: !scene.renderer && !scene._scene_loop,
+              webglResourcesDisposed: !scene.hasRenderResources()
+            });
+          });
+          document.querySelector('#reattach-scene').addEventListener('click', () => slot.appendChild(scene));
+        })();
+      </script>
+      <p><a href="./closed.html" id="leave-scene-presentation">Leave presentation</a></p>`
+    };
+    await withPublishedPresentation(assert, assets, project, async viewer => {
+      await waitForPresentationSlide(viewer, 1);
+      const read = () => viewer.evaluate(() => {
+        const scene = document.querySelector('#animated-scene');
+        return { userFrames: scene.frames, triangles: scene.renderer?.info.render.triangles,
+          loaded: scene._finished_loading, hasResources: scene.hasRenderResources?.() };
+      });
+      const preloaded = await assert.waitFor(async () => {
+        const observation = await read();
+        return observation.loaded && observation.triangles > 0 && observation;
+      }, 'the inactive slide builds and renders its real Three.js mesh', 15000);
+      assert.equal(preloaded.userFrames, 0, 'preloading draws the scene once without running its animation');
+      assert.equal(preloaded.hasResources, true);
+      assert.equal(await viewer.eventListenerCount('#animated-scene canvas', 'webglcontextlost'), 1);
+      await viewer.click('#slides-cont slide.active');
+      await viewer.press('ArrowRight');
+      await waitForPresentationSlide(viewer, 2);
+      await assert.waitFor(async () => (await read()).userFrames > 0, 'the visible slide starts the animation');
+      await viewer.press('ArrowLeft');
+      await waitForPresentationSlide(viewer, 1);
+      const stopped = await read();
+      await viewer.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.deepEqual(await read(), stopped);
+      await viewer.press('ArrowRight');
+      await waitForPresentationSlide(viewer, 2);
+      await assert.waitFor(async () => (await read()).userFrames > stopped.userFrames, 'the animation resumes on its slide');
+      await viewer.click('#detach-scene');
+      const detached = await viewer.waitFor(() => document.querySelector('#scene-detach-state').textContent,
+        'detaching the scene reports the disposed renderer');
+      assert.deepEqual(JSON.parse(detached), { rendererReleased: true, webglResourcesDisposed: true });
+      await viewer.click('#reattach-scene');
+      await assert.waitFor(async () => {
+        const reattached = await read();
+        return reattached.loaded && reattached.hasResources && reattached.userFrames > 0;
+      }, 'reattaching the scene starts a new renderer');
+      assert.equal(await viewer.eventListenerCount('#animated-scene canvas', 'webglcontextlost'), 1);
+      await viewer.click('#leave-scene-presentation');
+      await viewer.waitFor(() => location.pathname.endsWith('/closed.html'), 'the published viewer navigates away');
+      await assert.waitFor(assets.releasedMedia, 'the closing viewer reports release of its renderer');
+      assert.deepEqual(assets.releasedMedia(), { rendererReleased: true, webglResourcesDisposed: true });
+    });
+  }, { tags: ['gui', 'presentation-three-lifetime'], gui_overrides: ['presentation-assets'], timeout_ms: 80000 });
+
+  tests.add('Published Presentation Viewer cancels pending 3D imports, rendering, and paint when closed', async function(assert, fixtures) {
+    const assets = fixtures['presentation-assets'];
+    const three = assets.holdPublishedModule('three');
+    const project = {
+      hash: '#s1',
+      modules: ['scene-3d-json'],
+      first_slide: `<button id="load-preview">Load 3D preview</button>
+        <button id="close-preview">Close 3D preview</button>
+        <a id="leave-preview" href="./closed.html">Leave presentation</a>
+        <output id="preview-state"></output>
+        <scene-3d-json id="pending-preview" width="250" height="180"></scene-3d-json>
+        <script>
+          (() => {
+            const load = document.querySelector('#load-preview');
+            const close = document.querySelector('#close-preview');
+            const state = document.querySelector('#preview-state');
+            const scene = document.querySelector('#pending-preview');
+            const controls = new URLSearchParams(location.search).has('controls');
+            let pending;
+            load.addEventListener('click', () => {
+              state.textContent = 'Loading';
+              if(controls) {
+                pending = Promise.all([presentation._ensureKnownGlobal('OrbitControls')]);
+                return;
+              }
+              scene.setAttribute('src', 'res/scene.json');
+              pending = Promise.all([presentation.ensureThree(), scene._render_promise]);
+            });
+            close.addEventListener('click', async () => {
+              const paint = presentation._waitForPaint(5000);
+              const closing = window.__JSLAB_RENDERER_CLOSE__();
+              const [loaded, painted] = await Promise.all([pending, paint, closing]);
+              state.textContent = JSON.stringify({ loaded, painted, rendererAllocated: Boolean(scene.renderer) });
+            });
+          })();
+        </script>`
+    };
+    async function closeWhileLoading(viewer, gate, loaded, globalName) {
+      await waitForPresentationSlide(viewer, 1);
+      await viewer.click('#load-preview');
+      await viewer.waitFor(() => document.querySelector('#preview-state').textContent === 'Loading', 'the preview button starts loading');
+      await assert.waitFor(gate.requested, 'the viewer requests ' + globalName);
+      assert.equal(await viewer.evaluate(name => typeof window[name], globalName), 'undefined');
+      if(globalName === 'THREE') {
+        await viewer.waitFor(() => document.querySelector('#pending-preview').data?.object.type === 'Scene',
+          'the real scene has loaded its data and is waiting for Three.js');
+      }
+      await viewer.click('#close-preview');
+      const closed = await viewer.waitFor(() => {
+        const result = document.querySelector('#preview-state').textContent;
+        return result.startsWith('{') && JSON.parse(result);
+      }, 'the close hook settles the pending import and paint before the resource responds');
+      assert.deepEqual(closed, { loaded, painted: false, rendererAllocated: false });
+      await gate.release();
     }
-  };
-  const slide = c.slides[1];
-  slide.insertAdjacentHTML('beforeend', '<plot-json src="fixture.json"></plot-json>');
-  const element = slide.querySelector('plot-json');
-  const first = element._render();
-  await f.waitFor(() => draws.length === 1, 'first draw started');
-  const retired = draws[0].target;
-  element.remove();
-  assert.equal(await first, false);
-  assert.equal(purged[0], retired);
-  slide.appendChild(element);
-  const second = element._render();
-  await f.waitFor(() => draws.length === 2, 'replacement draw started');
-  const current = draws[1].target;
-  assert.ok(current !== retired);
-  retired.data = [];
-  draws[0].resolve();
-  draws[1].resolve();
-  assert.equal(await second, true);
-  assert.deepEqual(purged, [retired, retired]);
-  assert.ok(current.isConnected);
-  w.__JSLAB_RENDERER_CLOSE__();
-  assert.equal(purged.at(-1), current);
-});
 
-guiTest(tests, 'presentation', 'removing the source of a rendered plot releases it and permits a new draw', [], async function(assert, f) {
-  const c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const w = f.window;
-  w._standalone = true;
-  w.file_buffers['first.json'] = '{"data":[]}';
-  w.file_buffers['second.json'] = '{"data":[{"y":[2]}]}';
-  c.ensurePlotly = async () => true;
-  const purged = [];
-  w.Plotly = {
-    newPlot(target, plot) { target.data = plot.data; },
-    purge(target) { purged.push(target); }
-  };
-  const slide = c.slides[1];
-  slide.insertAdjacentHTML('beforeend', '<plot-json src="first.json"></plot-json>');
-  const element = slide.querySelector('plot-json');
-  assert.equal(await element._render(), true);
-  const retired = element._cont;
+    await withPublishedPresentation(assert, assets, project, async viewer => {
+      await closeWhileLoading(viewer, three, [false, false], 'THREE');
+      assert.deepEqual(await viewer.evaluate(async () => {
+        const module = await window.__importPresentationModule('./res/three.js-r162/build/three.module.js');
+        const scene = document.querySelector('#pending-preview');
+        return [typeof module.WebGLRenderer, typeof window.THREE, Boolean(scene.renderer)];
+      }), ['function', 'undefined', false]);
+    });
+    const orbit = assets.holdPublishedModule('orbit');
+    await assets.openPublishedViewer('?controls#s1', async viewer => {
+      await closeWhileLoading(viewer, orbit, [false], 'OrbitControls');
+      assert.deepEqual(await viewer.evaluate(async () => {
+        const modulePath = './res/three.js-r162/examples/jsm/controls/OrbitControls.js';
+        await window.__loadPresentationScript(window.__getPresentationStandaloneModulePath(modulePath));
+        return [typeof window.__standalone_modules[modulePath]?.OrbitControls, typeof window.OrbitControls];
+      }), ['function', 'undefined']);
+      await viewer.click('#leave-preview');
+      await viewer.waitFor(() => location.pathname.endsWith('/closed.html'), 'the retired viewer can be left');
+    });
+  }, { tags: ['gui', 'presentation-three-import-close'], gui_overrides: ['presentation-assets'], timeout_ms: 80000 });
 
-  element.removeAttribute('src');
-  assert.deepEqual(purged, [retired]);
-  assert.equal(retired.isConnected, false);
+  tests.add('Published Presentation Viewer releases an outstanding compositor frame when its paint deadline expires', async function(assert, fixtures) {
+    const assets = fixtures['presentation-assets'];
+    const project = {
+      hash: '#s1',
+      first_slide: `<button id="preview-paint">Paint preview</button><output id="paint-state"></output>
+        <script>
+          document.querySelector('#preview-paint').addEventListener('click', () => requestAnimationFrame(async () => {
+            performance.mark('viewer-paint-start');
+            const painted = await presentation._waitForPaint(0);
+            performance.mark('viewer-paint-finished');
+            document.querySelector('#paint-state').textContent = String(painted);
+          }));
+        </script>`
+    };
+    await withPublishedPresentation(assert, assets, project, async viewer => {
+      await waitForPresentationSlide(viewer, 1);
+      const events = await viewer.trace(['devtools.timeline', 'blink.user_timing'], async () => {
+        await viewer.click('#preview-paint');
+        const painted = await viewer.waitFor(() => document.querySelector('#paint-state').textContent,
+          'the viewer settles its paint deadline');
+        assert.equal(painted, 'false');
+        await viewer.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      });
+      const start = events.find(event => event.name === 'viewer-paint-start');
+      const finish = events.find(event => event.name === 'viewer-paint-finished');
+      assert.ok(start && finish, 'Chromium recorded the paint wait');
+      const duringWait = event => event.pid === start.pid && event.tid === start.tid &&
+        event.ts >= start.ts && event.ts <= finish.ts;
+      const canceled = events.find(event => duringWait(event) && event.name === 'CancelAnimationFrame');
+      assert.ok(canceled, 'Chromium canceled a native animation frame during the paint wait');
+      const frame = canceled.args.data;
+      const sameFrame = event => event.pid === canceled.pid && event.args?.data?.id === frame.id &&
+        event.args.data.frame === frame.frame;
+      assert.ok(events.some(event => duringWait(event) && event.name === 'RequestAnimationFrame' && sameFrame(event)),
+        JSON.stringify(events.filter(event => duringWait(event) && /AnimationFrame/.test(event.name))));
+      assert.equal(events.some(event => event.name === 'FireAnimationFrame' && sameFrame(event)), false);
+    });
+  }, { tags: ['gui', 'presentation-paint-deadline'], gui_overrides: ['presentation-assets'], timeout_ms: 65000 });
 
-  element.setAttribute('src', 'second.json');
-  assert.equal(await element._render(), true);
-  assert.ok(element._cont !== retired);
-  assert.equal(element._cont.data[0].y[0], 2);
-});
+  tests.add('Published Presentation Viewer cancels the superseded and closing slide preloads', async function(assert, fixtures) {
+    const assets = fixtures['presentation-assets'];
+    const project = {
+      hash: '#s1',
+      first_slide: `<button id="preview-last-slide">Preview two slides and close</button>
+        <script>
+          document.querySelector('#preview-last-slide').addEventListener('click', async () => {
+            presentation.setSlide(1);
+            const superseded = presentation._next_slide_preload_job;
+            presentation.setSlide(2);
+            const closing = presentation._next_slide_preload_job;
+            await window.__JSLAB_RENDERER_CLOSE__();
+            document.querySelector('#preload-close-state').textContent = JSON.stringify({ superseded, closing,
+              current: presentation._next_slide_preload_job ?? null });
+          });
+        </script>`,
+      last_slide: '<output id="preload-close-state"></output>'
+    };
+    await withPublishedPresentation(assert, assets, project, async viewer => {
+      await waitForPresentationSlide(viewer, 1);
+      let jobs;
+      const events = await viewer.trace(['devtools.timeline'], async () => {
+        await viewer.click('#preview-last-slide');
+        await waitForPresentationSlide(viewer, 3);
+        jobs = await viewer.waitFor(() => {
+          const state = document.querySelector('#preload-close-state').textContent;
+          return state && JSON.parse(state);
+        }, 'the closed viewer reports both preload jobs');
+        assert.ok(Number.isInteger(jobs.superseded) && Number.isInteger(jobs.closing));
+        assert.ok(jobs.superseded !== jobs.closing);
+        assert.equal(jobs.current, null);
+        await viewer.advanceVirtualTime(300);
+      });
+      for(const id of [jobs.superseded, jobs.closing]) {
+        const request = events.find(event => event.name === 'RequestIdleCallback' && event.args?.data?.id === id);
+        assert.ok(request, `Chromium queued idle callback ${id}`);
+        const forJob = event => event.pid === request.pid && event.args?.data?.id === id &&
+          event.args.data.frame === request.args.data.frame;
+        assert.ok(events.some(event => event.name === 'CancelIdleCallback' && forJob(event)),
+          `Chromium canceled idle callback ${id}`);
+        assert.equal(events.some(event => event.name === 'FireIdleCallback' && forJob(event)), false);
+      }
+    });
+  }, { tags: ['gui', 'presentation-preload-scheduler'], gui_overrides: ['presentation-assets'], timeout_ms: 65000 });
+}
 
-guiTest(tests, 'presentation', 'cancelling a buffered resource removes the pending script', [], async function(assert, f) {
-  PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const w = f.window;
-  const head = f.document.head;
-  const append = head.appendChild;
-  let script;
-  head.appendChild = function(node) {
-    script = node;
-    node.type = 'application/json';
-    return append.call(this, node);
-  };
-  try {
-    const controller = new w.AbortController();
-    const waiting = w.loadFileBuf('delayed.pdf', controller.signal);
-    assert.ok(script.isConnected);
-    controller.abort();
-    await assert.rejects(waiting, error => error.name === 'AbortError');
-    assert.equal(script.isConnected, false);
-    assert.equal(script.onload, null);
-    assert.equal(script.onerror, null);
-  } finally {
-    head.appendChild = append;
-  }
-});
-
-guiTest(tests, 'presentation', 'failed PDF and Plotly renders release partially created resources', [], async function(assert, f) {
-  const c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const w = f.window;
-  const released = [], messages = [];
-  w._standalone = true;
-  w.file_buffers['failed.pdf'] = 'fixture';
-  w.file_buffers['failed.json'] = '{"data":[]}';
-  c.ensurePdfJs = async () => true;
-  c.ensurePlotly = async () => true;
-  w.pdfjsLib = { getDocument: () => ({
-    promise: Promise.reject(Error('invalid PDF')),
-    async destroy() { released.push('PDF'); }
-  }) };
-  w.Plotly = {
-    async newPlot(target) {
-      target.data = [];
-      throw Error('invalid plot');
-    },
-    purge() { released.push('Plotly'); }
-  };
-  c.slides[1].insertAdjacentHTML('beforeend', '<img-pdf src="failed.pdf"></img-pdf>' +
-    '<plot-json src="failed.json"></plot-json>');
-  const image = c.slides[1].querySelector('img-pdf');
-  const plot = c.slides[1].querySelector('plot-json');
-  const klass = Object.getPrototypeOf(image.constructor);
-  const report = klass.reportRenderError;
-  klass.reportRenderError = (label, error) => messages.push(label + ' ' + error.message);
-  try {
-    await Promise.all([image._render(), plot._render()]);
-  } finally {
-    klass.reportRenderError = report;
-  }
-  assert.equal(image._render_failed, true);
-  assert.equal(plot._render_failed, true);
-  assert.deepEqual(messages.sort(), ['img-pdf: invalid PDF', 'plot-json: invalid plot']);
-  assert.deepEqual(released.sort(), ['PDF', 'Plotly']);
-  w.__JSLAB_RENDERER_CLOSE__();
-  assert.equal(released.length, 2);
-});
-
-guiTest(tests, 'presentation', 'viewer renders and releases real PDF.js pages and Plotly graphs', [], async function(assert, f) {
-  const c = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup(f);
-  const w = f.window;
-  const pdfDirectory = path.join(root, 'node_modules/pdfjs-dist/build');
-  const pdfModule = pathToFileURL(path.join(pdfDirectory, 'pdf.mjs')).href;
-  const worker = pathToFileURL(path.join(pdfDirectory, 'pdf.worker.mjs')).href;
-  const resourceUrl = c._resourceUrl.bind(c);
-  c._resourceUrl = resource => resource === './res/pdf.worker.min.js' ? worker : resourceUrl(resource);
-  const pdfScript = f.document.createElement('script');
-  pdfScript.type = 'module';
-  pdfScript.textContent = 'import * as pdf from ' + JSON.stringify(pdfModule) +
-    '; pdf.GlobalWorkerOptions.workerSrc = ' + JSON.stringify(worker) + '; window.pdfjsLib = pdf;';
-  f.document.head.appendChild(pdfScript);
-  const plotScript = f.document.createElement('script');
-  plotScript.src = pathToFileURL(path.join(root, 'lib/plotly-3.3.0/plotly-3.3.0.min.js')).href;
-  f.document.head.appendChild(plotScript);
-  await f.waitFor(() => !!w.pdfjsLib && !!w.Plotly, 'bundled PDF.js and Plotly');
-
-  const doc = new PDFDocument({ size: [32, 32], margin: 0 });
-  const pdfBytes = await new Promise((resolve, reject) => {
-    const chunks = [];
-    doc.on('data', bytes => chunks.push(bytes));
-    doc.on('error', reject);
-    doc.on('end', () => resolve(Buffer.concat(chunks)));
-    doc.rect(0, 0, 32, 32).fill('red');
-    doc.end();
-  });
-  w._standalone = true;
-  w.registerFile('fixture.pdf', pdfBytes.toString('base64'));
-  w.file_buffers['fixture.json'] = JSON.stringify({ data: [{ x: [1, 2], y: [1, 2] }] });
-  c.slides[1].insertAdjacentHTML('beforeend', '<img-pdf src="fixture.pdf"></img-pdf>' +
-    '<plot-json src="fixture.json" width="240" height="140"></plot-json>');
-  const image = c.slides[1].querySelector('img-pdf');
-  const plot = c.slides[1].querySelector('plot-json');
-  const messages = [];
-  const klass = Object.getPrototypeOf(image.constructor);
-  const report = klass.reportRenderError;
-  klass.reportRenderError = (label, error) => messages.push(label + ' ' + error);
-  try {
-    await Promise.all([image._render(), plot._render()]);
-  } finally {
-    klass.reportRenderError = report;
-  }
-  assert.equal(image._render_failed, false, messages.join('\n'));
-  assert.equal(plot._render_failed, false, messages.join('\n'));
-  assert.deepEqual(Array.from(image._context.getImageData(1, 1, 1, 1).data), [255, 0, 0, 255]);
-  const task = image._pdf_loading;
-  const graph = plot._cont;
-  assert.equal(graph.data[0].x[1], 2);
-
-  let shutdown;
-  const destroy = task.destroy.bind(task);
-  task.destroy = () => (shutdown = destroy());
-  w.__JSLAB_RENDERER_CLOSE__();
-  assert.ok(shutdown);
-  await shutdown;
-  assert.equal(task.destroyed, true);
-  assert.equal(graph.isConnected, false);
-  assert.equal(graph._fullLayout, undefined);
-});
-
+exports.withPresentationViewer = withPresentationViewer;
 exports.MODULE_TESTS = tests;
-exports.setup = PRDC_JSLAB_WINDOWS_TESTS_GUI_PRESENTATION_VIEWER_TEST_HELPER.setup;

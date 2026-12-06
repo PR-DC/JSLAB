@@ -8,11 +8,13 @@
 const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
 
 const { PRDC_JSLAB_WEB_PRESENTATION_TRANSPORT } = require('../backend-web/presentation-transport');
+const { PRDC_JSLAB_WEB_DATABASE_ADAPTER } = require('../backend-web/database');
 
 const { getWebSubmoduleConstructor, getWebUnavailableSubmodule } = require('../backend-web/sandbox-modules');
 const { instrumentWebDebug } = require('../backend-web/debug-instrument');
 
 const { PRDC_JSLAB_WEB_BROWSER } = require('../backend-web/browser');
+const { PRDC_JSLAB_WEB_FILES } = require('../backend-web/files');
 const { PRDC_JSLAB_WEB_NODE_PATH } = require('../backend-web/node-compatibility');
 
 const { PRDC_JSLAB_SIMULATE_ASSETS } = require('../backend-web/simulate-assets');
@@ -22,14 +24,13 @@ var babel_parser = require('@babel/parser');
 var math = require('../../lib/math-11.8.2/math-11.8.2.min.js');
 var fmin = require('fmin/index.js');
 var seedrandom = require('seedrandom');
-var { PolynomialRegression } = require('ml-regression-polynomial');
 var egm96 = require('egm96-universal');
 var { PRDC_JSLAB_WEB_SERIAL_PORT } = require('../backend-web/serial-port');
 var { createLazyNativeModule } = require('./jslab-wasm-native');
 var { createLazyAlphaShape3DClass } = require('./jslab-wasm-alpha-shape');
 var { getWasmModule, prepareWasmForCode } = require('./jslab-wasm-loader');
 const { PRDC_JSLAB_SYMBOLIC_MATH } = require('./sym-math');
-const { folder: giac_folder } = require('../../config/giac.json');
+const { PRDC_APP_CONFIG } = require('../../config/config');
 
 const { TraceMap, originalPositionFor } = require('@jridgewell/trace-mapping');
 
@@ -115,6 +116,15 @@ class PRDC_JSLAB_ENV {
       getUserMedia: constraints => media.getUserMedia(constraints)
     } } : globalThis.navigator;
     if(media) {
+      this.requestBluetooth = async (identifier, options, _timeout, signal) => {
+        signal?.throwIfAborted();
+        if(identifier === undefined) return JSON.parse(await media.listBluetooth());
+        const device = await media.selectBluetooth(identifier, options);
+        signal?.throwIfAborted();
+        return device;
+      };
+      this.bluetoothServices = async server => JSON.parse(await media.bluetoothServices(server));
+      this.bluetoothBytes = value => Uint8Array.from(JSON.parse(media.bluetoothBytes(value)));
       this._getGamepad = id => JSON.parse(this.bridge.getGamepad(id));
       this.onGamepadEvent = (type, callback) => this._bindUIEvent(globalThis.window, type, callback);
       this.onGamepadConnection = callback => this.onGamepadEvent('gamepadconnected', callback);
@@ -142,7 +152,6 @@ class PRDC_JSLAB_ENV {
     this.Cesium = this.context.Cesium || {};
     this.egm96 = egm96;
     this.seedRandom = seedrandom;
-    this.PolynomialRegression = PolynomialRegression;
     this.SerialPort = PRDC_JSLAB_WEB_SERIAL_PORT;
     this.capabilities = {
       dialogs: false,
@@ -203,7 +212,7 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
-   * Opens Assistant when the browser host provides a secure server integration.
+   * Opens the managed Assistant window through the browser host.
    * @returns {*}
    */
   assistant() {
@@ -418,11 +427,342 @@ class PRDC_JSLAB_ENV {
   }
 
   /**
+   * Opens a TIFF from the current browser workspace.
+   * @param {string} file_path Raster path.
+   * @returns {Promise<Object>} GeoTIFF file.
+   */
+  async openGeoTIFF(file_path) {
+    const path = this.pathResolve(file_path);
+    const asset = new URL('lib/geotiff/geotiff.js', this._getAppLocation()).href;
+    await PRDC_JSLAB_WEB_FILES.loadScript(asset, () => typeof globalThis.GeoTIFF?.fromArrayBuffer === 'function');
+    const codec = globalThis.GeoTIFF;
+    if(this._isWorkspacePath(path) && typeof this.bridge?.readWorkspaceFileRange === 'function') {
+      const signal = this.jsl.inter.execution?.signal();
+      return codec.GeoTIFF.fromSource({
+        fetch: slices => Promise.all(slices.map(async ({ offset, length }) => {
+          signal?.throwIfAborted();
+          const { bytes } = await this.bridge.readWorkspaceFileRange(path, offset, length);
+          signal?.throwIfAborted();
+          return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        }))
+      }, undefined, signal);
+    }
+    const bytes = this.readFileSync(path);
+    if(!bytes) throw new Error(/* lang-fixed */ 'Failed to read GeoTIFF: ' + path);
+    return codec.fromArrayBuffer(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+  }
+
+  /**
+   * Loads the shared MAT-file codec in a browser sandbox or numerical worker.
+   * @returns {Promise<Object>} Initialized Emscripten module.
+   */
+  async getMatFileWasm() {
+    if(!this._mat_file_wasm) {
+      const asset = new URL('wasm/native/mat_file.js', this._getAppLocation()).href;
+      await PRDC_JSLAB_WEB_FILES.loadScript(asset, () => typeof globalThis.PRDC_JSLAB_MAT_FILE_FACTORY === 'function');
+      this._mat_file_wasm ??= globalThis.PRDC_JSLAB_MAT_FILE_FACTORY();
+    }
+    return this._mat_file_wasm;
+  }
+
+  /**
+   * Loads the HDF5 codec in the browser sandbox or numerical worker.
+   * @returns {Promise<Object>} Initialized h5wasm module.
+   */
+  async getHdf5Wasm() {
+    const asset = new URL('lib/h5wasm/h5wasm.js', this._getAppLocation()).href;
+    await PRDC_JSLAB_WEB_FILES.loadScript(asset, () => typeof globalThis.h5wasm?.File === 'function');
+    await globalThis.h5wasm.ready;
+    return globalThis.h5wasm;
+  }
+
+  /**
+   * Mounts a sliceable browser file for h5wasm's synchronous worker filesystem.
+   * @param {string} file_path Sandbox file path.
+   * @param {Blob} [blob] Already opened file.
+   * @returns {Promise<Object|undefined>} Mount and codec, when running in a worker.
+   */
+  async openHdf5Range(file_path, blob) {
+    if(typeof globalThis.FileReaderSync !== 'function') return;
+    const [codec, source] = await Promise.all([this.getHdf5Wasm(), blob ?? this.openScientificFileBlob(file_path)]);
+    const { FS } = codec;
+    const directory = '/jslab-hdf5-source-' + (this._hdf5_mount_sequence = (this._hdf5_mount_sequence ?? 0) + 1);
+    const name = 'data.h5';
+    FS.mkdir(directory);
+    try {
+      FS.mount(FS.filesystems.WORKERFS, { blobs: [{ name, data: source }] }, directory);
+    } catch(error) {
+      FS.rmdir(directory);
+      throw error;
+    }
+    return { codec, filename: directory + '/' + name, close: () => {
+      FS.unmount(directory);
+      FS.rmdir(directory);
+    } };
+  }
+
+  /**
+   * Buffers HDF5 writes against a browser file and publishes only the changed ranges.
+   * @param {string} path Workspace file path.
+   * @param {Function} update Synchronous codec operation.
+   * @param {AbortSignal} [signal] Operation lifetime.
+   * @returns {Promise<boolean>} Whether the range backend handled the update.
+   */
+  async updateHdf5Range(path, update, signal) {
+    if(typeof globalThis.FileReaderSync !== 'function' || !this._isWorkspacePath(path) ||
+        typeof this.bridge?.patchWorkspaceFile !== 'function') return false;
+    const blob = await this.openScientificFileBlob(path);
+    if(!(blob instanceof File)) return false;
+    const mount = await this.openHdf5Range(path, blob);
+    const patches = [];
+    const reads = [];
+    const reader = new FileReaderSync();
+    let size = blob.size;
+    const node = mount.codec.FS.lookupPath(mount.filename).node;
+    node.stream_ops = { ...node.stream_ops,
+      read(stream, buffer, offset, length, position) {
+        const count = Math.max(0, Math.min(length, size - position));
+        if(!count) return 0;
+        const destination = buffer.subarray(offset, offset + count);
+        destination.fill(0);
+        if(position < blob.size) {
+          const original = new Uint8Array(reader.readAsArrayBuffer(blob.slice(position, position + count)));
+          destination.set(original);
+          reads.push({ position, data: original });
+        }
+        for(const { position: start, data } of patches) {
+          const lower = Math.max(position, start);
+          const upper = Math.min(position + count, start + data.length);
+          if(lower < upper) destination.set(data.subarray(lower - start, upper - start), lower - position);
+        }
+        return count;
+      },
+      write(stream, buffer, offset, length, position) {
+        patches.push({ position, data: buffer.slice(offset, offset + length) });
+        size = Math.max(size, position + length);
+        node.size = size;
+        return length;
+      }
+    };
+    node.node_ops = { ...node.node_ops,
+      setattr: (entry, attributes) => {
+        const resize = attributes.size;
+        if(resize !== undefined) {
+          if(resize < size) throw new Error(/* lang-fixed */ 'HDF5 indexed updates cannot truncate the source');
+          size = resize;
+          entry.size = size;
+        }
+      }
+    };
+    try {
+      signal?.throwIfAborted();
+      update(mount.codec, mount.filename, new Uint8Array(reader.readAsArrayBuffer(blob.slice(0, 128))));
+    } finally {
+      mount.close();
+    }
+    signal?.throwIfAborted();
+    if(patches.length || size !== blob.size) {
+      await this.bridge.patchWorkspaceFile(path, { size, patches, reads, expectedSize: blob.size, modified: blob.lastModified });
+    }
+    return true;
+  }
+
+  /**
+   * Loads the shared Parquet codec and Arrow table bindings in a browser or worker.
+   * @returns {Promise<Object>} Parquet and Arrow libraries.
+   */
+  getParquetCodecs() {
+    this._parquet_codecs ??= (async () => {
+      const base = new URL('lib/parquet/', this._getAppLocation());
+      const [wasm] = await Promise.all([
+        import(new URL('parquet_wasm.js', base).href),
+        PRDC_JSLAB_WEB_FILES.loadScript(new URL('Arrow.es2015.min.js', base).href,
+          () => typeof globalThis.Arrow?.tableFromIPC === 'function')
+      ]);
+      await wasm.default();
+      return { wasm, arrow: globalThis.Arrow };
+    })();
+    return this._parquet_codecs;
+  }
+
+  /**
+   * Lazily loads the JavaScript FITS parser into the current browser sandbox.
+   * @returns {Promise<Object>} FITS codec for the frame or worker.
+   */
+  async getFITSCodec() {
+    const asset = new URL('lib/jsfitsio/jsfitsio.min.js', this._getAppLocation()).href;
+    await PRDC_JSLAB_WEB_FILES.loadScript(asset, () => typeof globalThis.jsfitsio?.FITSWriter === 'function');
+    return globalThis.jsfitsio;
+  }
+
+  /**
+   * Lazily initializes the shared CFITSIO WebAssembly codec in the browser.
+   * @returns {Promise<Object>} Shared CFITSIO image codec.
+   */
+  async getFitsFileWasm() {
+    if(!this._fits_file_wasm) {
+      const asset = new URL('wasm/native/fits_file.js', this._getAppLocation()).href;
+      await PRDC_JSLAB_WEB_FILES.loadScript(asset, () => typeof globalThis.PRDC_JSLAB_FITS_FILE_FACTORY === 'function');
+      this._fits_file_wasm ??= globalThis.PRDC_JSLAB_FITS_FILE_FACTORY();
+    }
+    return this._fits_file_wasm;
+  }
+
+  /**
+   * Loads the NetCDF-C WASM codec in the browser frame or worker.
+   * @returns {Promise<Object>} NetCDF bindings and virtual filesystem.
+   */
+  getNetCDFWasm() {
+    this._netcdf_wasm ??= (async () => {
+      const base = new URL('lib/netcdf4-wasm/', this._getAppLocation());
+      const [{ default: factory }, { WasmModuleLoader }] = await Promise.all([
+        import(new URL('netcdf4-wasm.js', base).href), import(new URL('wasm-module.js', base).href)
+      ]);
+      const module = await factory();
+      return Object.assign(module, WasmModuleLoader.wrapModule(module));
+    })();
+    return this._netcdf_wasm;
+  }
+
+  /**
+   * Reads the current scientific workspace file before preparing an update.
+   * @param {string} path Workspace path.
+   * @returns {Promise<Uint8Array|undefined>} Current bytes if present.
+   */
+  async readScientificFileSnapshot(path) {
+    if(this._isWorkspacePath(path) && this.bridge?.readWorkspaceFileSnapshot) {
+      return this.bridge.readWorkspaceFileSnapshot(path);
+    }
+    return this.checkFile(path) ? this.readFileSync(path) : undefined;
+  }
+
+  /**
+   * Opens a sliceable file for scientific codecs that accept a Blob.
+   * @param {string} path Absolute sandbox path.
+   * @returns {Promise<Blob>} File contents with random access.
+   */
+  async openScientificFileBlob(path) {
+    if(this._isWorkspacePath(path) && this.bridge?.openWorkspaceFileBlob) {
+      return this.bridge.openWorkspaceFileBlob(path);
+    }
+    const bytes = this.readFileSync(path);
+    if(!bytes) throw new Error(/* lang-fixed */ 'File not found: ' + path);
+    return new Blob([bytes]);
+  }
+
+  /**
+   * Opens synchronous binary operations on a cached browser workspace file.
+   * @param {string} file_path Workspace path.
+   * @param {string} mode Read, write or append permissions.
+   * @returns {Object} Binary range adapter.
+   */
+  openBinaryFile(file_path, mode) {
+    const path = this.pathResolve(file_path);
+    const bridge = this.bridge;
+    if(!this._isWorkspacePath(path) || typeof bridge?.prepareWorkspaceBinaryFileSync !== 'function') {
+      throw new Error(/* lang-fixed */ 'Binary file access requires a supported browser workspace');
+    }
+    const size = () => {
+      const entry = this._lstatPath(path);
+      if(!entry || entry.isdir) throw new Error(/* lang-fixed */ 'Binary file is no longer available');
+      return entry.size;
+    };
+    bridge.prepareWorkspaceBinaryFileSync(path, mode);
+    return {
+      size,
+      read: (buffer, offset) => {
+        const bytes = JSON.parse(bridge.readWorkspaceBinaryRangeSync(path, offset, buffer.length));
+        buffer.set(bytes);
+        return bytes.length;
+      },
+      write: (buffer, offset) => {
+        bridge.writeWorkspaceBinaryRangeSync(path, buffer, mode.startsWith('a') ? -1 : offset);
+        return buffer.length;
+      },
+      close: () => {}
+    };
+  }
+
+  /**
+   * Opens a read-only range reader for a workspace file in the browser.
+   * @param {string} path Workspace path.
+   * @param {number} offset Starting byte offset.
+   * @param {number} limit Maximum byte length.
+   * @param {boolean} writable Whether write access was requested.
+   * @returns {Promise<Object>} Browser range adapter.
+   */
+  async openMappedFile(path, offset, limit, writable) {
+    if(writable) throw new Error(/* lang-fixed */ 'Browser file views are read-only');
+    if(!this._isWorkspacePath(path) || !this.bridge?.readWorkspaceFileRange) {
+      throw new Error(/* lang-fixed */ 'Browser file views require a workspace path');
+    }
+    const { size } = await this.bridge.readWorkspaceFileRange(path, offset, 0);
+    if(size < offset) throw new RangeError(/* lang-fixed */ 'File mapping starts outside the file');
+    return { native: false, length: Math.min(size - offset, limit),
+      read: async (position, count) => {
+        const { bytes } = await this.bridge.readWorkspaceFileRange(path, offset + position, count);
+        if(bytes.length !== count) throw new Error(/* lang-fixed */ 'The workspace file was truncated');
+        return bytes;
+      },
+      close: () => {} };
+  }
+
+  /**
+   * Publishes a complete scientific data file through the browser workspace service.
+   * @param {string} path Destination.
+   * @param {Uint8Array} bytes New snapshot.
+   * @param {Uint8Array|undefined} previous Snapshot used when updating.
+   * @param {string} mode Create or update.
+   * @returns {Promise<boolean>} Whether the snapshot was written.
+   */
+  async writeScientificFile(path, bytes, previous, mode) {
+    if(!this._isWorkspacePath(path) || !this.bridge?.replaceWorkspaceFileSnapshot) {
+      return this.writeFileSync(path, bytes);
+    }
+    const expected = mode === 'create' ? await this.readScientificFileSnapshot(path) : previous;
+    await this.bridge.replaceWorkspaceFileSnapshot(path, bytes, expected);
+    return true;
+  }
+
+  /**
+   * Opens a browser SQLite connection in a dedicated worker.
+   * @param {string} file_path Database path.
+   * @param {string} mode Connection mode.
+   * @returns {Promise<Object>} SQLite adapter.
+   */
+  openSQLite(file_path, mode) {
+    const base = this._getAppLocation();
+    if(file_path === ':memory:') return PRDC_JSLAB_WEB_DATABASE_ADAPTER.open(base, file_path, mode);
+    const path = this.pathNormalize(file_path);
+    if(!this._isWorkspacePath(path) || !this.bridge?.readWorkspaceFileSnapshot) {
+      throw new Error(/* lang-fixed */ 'Select a SQLite database in the browser workspace.');
+    }
+    return PRDC_JSLAB_WEB_DATABASE_ADAPTER.open(base, path, mode, {
+      read: () => this.bridge.readWorkspaceFileSnapshot(path),
+      replace: (bytes, expected) => this.bridge.replaceWorkspaceFileSnapshot(path, bytes, expected)
+    });
+  }
+
+  /**
+   * Loads the bundled Cesium ephemeris on demand in the browser sandbox.
+   * @returns {Promise<Object>} Cesium API.
+   */
+  async getAstronomyCesium() {
+    const asset = new URL('lib/Cesium-1.124/Cesium.js', this._getAppLocation());
+    if(!this.Cesium?.Simon1994PlanetaryPositions) {
+      await PRDC_JSLAB_WEB_FILES.loadScript(asset.href, () => Boolean(globalThis.Cesium?.Simon1994PlanetaryPositions));
+      this.Cesium = globalThis.Cesium;
+    }
+    this.Cesium?.buildModuleUrl?.setBaseUrl(new URL('./', asset).href);
+    return this.Cesium;
+  }
+
+  /**
    * Initializes Giac from the web distribution on first use.
    * @returns {Promise<*>}
    */
   async _loadGiac() {
-    const folder = new URL('lib/' + giac_folder + '/', this._getAppLocation());
+    const folder = new URL('lib/' + PRDC_APP_CONFIG.GIAC_BUNDLE + '/', this._getAppLocation());
     const factory = await PRDC_JSLAB_SYMBOLIC_MATH._loadSymbolicFactory(new URL('giac.js', folder), 'createJslabGiac');
     return factory({ locateFile: file => new URL(file, folder).href });
   }
@@ -972,9 +1312,16 @@ class PRDC_JSLAB_ENV {
    * @param {string} file Workspace source path.
    * @returns {Promise<Object|boolean>} Build result.
    */
-  compileLatex(file) {
-    if(typeof file !== 'string' || !file.trim()) return Promise.resolve(false);
-    return this.bridge?.compileLatex?.(this.pathResolve(file)) ?? this.reportUnavailable('compileLatex');
+  async compileLatex(file) {
+    if(typeof file !== 'string' || !file.trim()) return false;
+    if(!this.bridge?.compileLatex) return this.reportUnavailable('compileLatex');
+    const controller = new AbortController();
+    const unregister = this.jsl.addForCleanup(controller, () => controller.abort());
+    try {
+      return await this.bridge.compileLatex(this.pathResolve(file), controller.signal);
+    } finally {
+      unregister();
+    }
   }
 
   /**
@@ -1105,12 +1452,27 @@ class PRDC_JSLAB_ENV {
         if(encoding == 'utf8' || encoding == 'utf-8') {
           return this.bridge.readWorkspaceTextSync(file_path);
         }
-        return this._toBinaryBlob(this.bridge.readWorkspaceBytesSync(file_path));
+        const bytes = this.bridge.readWorkspaceBytesSync(file_path);
+        return bytes ? this._toBinaryBlob(bytes) : false;
       } catch(err) {
         this.jsl._console.log(err);
       }
     }
     return false;
+  }
+
+  /**
+   * Fetches a bundled asset for a standalone figure export.
+   * @param {string} filename Figure template or font path.
+   * @param {string} [encoding] Text encoding for a template.
+   * @param {AbortSignal} [signal] Lifetime of the export that needs the asset.
+   * @returns {Promise<string|Uint8Array|false>} Asset data or false if unavailable.
+   */
+  async _readFigureAsset(filename, encoding, signal) {
+    const relative = filename.replace(/^\/+/, '');
+    const response = await fetch(new URL(relative, this._getAppLocation()), { signal });
+    if(!response.ok) return false;
+    return encoding === 'utf8' ? response.text() : new Uint8Array(await response.arrayBuffer());
   }
 
   /**
@@ -1151,6 +1513,10 @@ class PRDC_JSLAB_ENV {
     var file_path = this.pathNormalize(this.pathResolve(arguments[0]));
     var data = arguments[1];
     if(this._isWorkspacePath(file_path) && this.bridge) {
+      if(this.checkDirectory(file_path)) {
+        if(arguments[2]) this.error(/* lang-fixed */ '@writeFileSync: EISDIR: ' + file_path);
+        return false;
+      }
       try {
         if(typeof data == 'string') {
           this.bridge.writeWorkspaceTextSync(file_path, data);
@@ -1243,6 +1609,17 @@ class PRDC_JSLAB_ENV {
    */
   listFolderContents() {
     return Array.from(this.readDir(this.jsl.current_path) || []);
+  }
+
+  /**
+   * Resolves workspace file patterns relative to the sandbox working directory.
+   * @param {string} pattern File wildcard.
+   * @returns {string[]} Matching workspace files.
+   */
+  globFiles(pattern) {
+    const path = this.pathResolve(pattern.replaceAll('\\', '/'));
+    if(!this._isWorkspacePath(path) || typeof this.bridge?.globWorkspaceFilesSync !== 'function') return [];
+    return JSON.parse(this.bridge.globWorkspaceFilesSync(path));
   }
 
   /**
@@ -1709,9 +2086,8 @@ class PRDC_JSLAB_ENV {
    * @returns {*}
    */
   getWindowSize(wid) {
-    return this.bridge && typeof this.bridge.getWindowSize == 'function'
-      ? this.bridge.getWindowSize(wid)
-      : false;
+    const size = this.bridge?.getWindowSize?.(wid);
+    return size ? Array.from(size) : false;
   }
 
   /**
@@ -1720,9 +2096,8 @@ class PRDC_JSLAB_ENV {
    * @returns {*}
    */
   getWindowPos(wid) {
-    return this.bridge && typeof this.bridge.getWindowPos == 'function'
-      ? this.bridge.getWindowPos(wid)
-      : false;
+    const position = this.bridge?.getWindowPos?.(wid);
+    return position ? Array.from(position) : false;
   }
 
   /**
@@ -1911,7 +2286,9 @@ class PRDC_JSLAB_ENV {
   _preserveContextGlobal(name) {
     return name.startsWith('__JSLAB_') || name.startsWith('__jsl_') ||
       PRDC_JSLAB_SYMBOLIC_MATH._isTemporaryFactoryExport(name) ||
+      (name === 'Cesium' && this.context.Cesium === this.Cesium && !!this.Cesium?.Simon1994PlanetaryPositions) ||
       name === 'PRDC_JSLAB_NATIVE_MODULE_FACTORY' || name === 'PRDC_JSLAB_ALPHA_SHAPE_3D_FACTORY' ||
+      name === 'PRDC_JSLAB_MAT_FILE_FACTORY' || name === 'PRDC_JSLAB_FITS_FILE_FACTORY' ||
       (this.is_worker && (name === 'onmessage' || name === 'onmessageerror'));
   }
 

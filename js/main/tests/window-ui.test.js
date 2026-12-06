@@ -1,63 +1,28 @@
 /**
- * @file JSLAB main GUI tests
+ * @file Main window fullscreen scenario
  * @author Milos Petrasinovic <mpetrasinovic@pr-dc.com>
  * PR-DC, Republic of Serbia
  * info@pr-dc.com
  */
-
-const { PRDC_JSLAB_MAIN_WINDOW_UI } = require('../window-ui');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-var tests = new PRDC_JSLAB_TESTS();
-
-
-tests.add('setStatsIcon switches icon class by state and async counters', function(assert) {
-  var gui = Object.create(PRDC_JSLAB_MAIN_WINDOW_UI.prototype);
-  gui.sandbox_stats_icon = { className: 'prev' };
-
-  gui.state = 'ready';
-  gui.stats_num = 0;
-  gui.setStatsIcon();
-  assert.equal(gui.sandbox_stats_icon.className, 'ready');
-
-  gui.state = 'ready';
-  gui.stats_num = 3;
-  gui.setStatsIcon();
-  assert.equal(gui.sandbox_stats_icon.className, 'async-busy');
-
-  gui.state = 'busy';
-  gui.stats_num = 0;
-  gui.setStatsIcon();
-  assert.equal(gui.sandbox_stats_icon.className, 'busy');
-}, { tags: ['unit', 'main', 'gui'] });
-
-tests.add('toggleFullscreen and changeLangauge dispatch ipc messages', function(assert) {
-  var sent = [];
-  global.ipcRenderer = {
-    send: function(channel, action, data) {
-      sent.push({ channel, action, data });
-    }
-  };
-  var lang_set = null;
-  global.language = {
-    set: function(id) {
-      lang_set = id;
-    }
-  };
-
-  var gui = Object.create(PRDC_JSLAB_MAIN_WINDOW_UI.prototype);
-  gui.win = { platform: { host: global.ipcRenderer } };
-  gui.fullscreen = false;
-
-  gui.toggleFullscreen(true);
-  assert.equal(gui.fullscreen, true);
-  assert.equal(sent[0].channel, 'MainProcess');
-  assert.equal(sent[0].action, 'set-fullscreen');
-  assert.equal(sent[0].data, true);
-
-  gui.changeLangauge(2);
-  assert.equal(lang_set, 2);
-  assert.equal(sent[1].channel, 'EditorWindow');
-  assert.equal(sent[2].channel, 'SandboxWindow');
-}, { tags: ['unit', 'main', 'gui'] });
-
+const tests = new PRDC_JSLAB_TESTS();
 exports.MODULE_TESTS = tests;
+
+if(!globalThis.gui_test_app) return;
+
+const scenario = { tags: ['gui', 'integration', 'main-controls-migration'], timeout_ms: 45000 };
+
+tests.add('GUI F11 sends fullscreen requests to the native window', async function(assert) {
+  const { main, fullscreenRequests } = gui_test_app;
+  const before = await fullscreenRequests();
+  try {
+    await main.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'F11' })));
+    assert.equal(await main.evaluate(() => win_main.gui.fullscreen), true);
+  } finally {
+    await main.evaluate(() => win_main.gui.toggleFullscreen(false));
+    await fullscreenRequests();
+    await main.evaluate(() => win_main.platform.host.send('MainProcess', 'restore-win'));
+    await main.waitFor(() => !win_main.platform.host.sendSync('sync-message', 'is-maximized-win'), 'restore window after fullscreen', 3000);
+  }
+  assert.deepEqual((await fullscreenRequests()).slice(before.length), [true, false]);
+}, { ...scenario, gui_requires: ['native-fullscreen-ipc'] });

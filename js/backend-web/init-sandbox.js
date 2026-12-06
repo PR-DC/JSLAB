@@ -77,6 +77,7 @@ class PRDC_JSLAB_WEB_INIT_SANDBOX {
 
     globalThis.language = lang;
 
+    await PRDC_JSLAB_WEB_SANDBOX_STARTUP.loadLuxon(globalThis.parent.location.href);
     var jsl = new PRDC_JSLAB_LIB('', false, PRDC_JSLAB_ENV);
     jsl.current_path = '/workspace/';
     jsl.includes_path = '/includes/';
@@ -131,13 +132,19 @@ class PRDC_JSLAB_WEB_INIT_SANDBOX {
       return snapshot;
     }
 
+    async function evaluateResult(code, { show_output = true, path = 'jslcmdwindow', run_last = false } = {}) {
+      const result = run_last ? await jsl.inter.eval.runLast() :
+        await jsl.inter.eval.evalCodeFromMain(String(code || ''), show_output, path);
+      return { ...result, preview: PRDC_JSLAB_WEB_SANDBOX_STARTUP.previewValue(result.value),
+        workspace: latest_workspace.map(row => row.slice()) };
+    }
+
     async function evaluate(code) {
-      const result = await jsl.inter.eval.evalCodeFromMain(String(code || ''), true, 'jslcmdwindow');
+      const result = await evaluateResult(code);
       if(!result.success) {
         throw Object.assign(new Error(result.error), { error_details: result.error_details });
       }
-      return { ok: true, value: result.value, preview: PRDC_JSLAB_WEB_SANDBOX_STARTUP.previewValue(result.value),
-        workspace: latest_workspace.map(row => row.slice()) };
+      return { ...result, ok: true };
     }
 
     function setLanguage(next_lang) {
@@ -301,6 +308,7 @@ class PRDC_JSLAB_WEB_INIT_SANDBOX {
         };
       },
       evaluate: evaluate,
+      evaluateResult,
       workerUI,
       buildPresentationDocument: (root_path, signal) => jsl.inter.presentation._host._buildPresentationDocument(root_path, signal),
       resolveSimulateValue: (expression, request_id) => jsl.inter.env._resolveSimulateValue(expression, request_id),
@@ -310,7 +318,7 @@ class PRDC_JSLAB_WEB_INIT_SANDBOX {
       stopAnimations,
       setLanguage: setLanguage,
       clearWorkspace: clearWorkspace,
-      getHelp: (name, type) => String(jsl.inter.docs.helpToJSON(name, type)).slice(0, 64000),
+      getHelp: (name, type) => jsl.inter.docs._formatHelp(name, type),
       getCompletions: getCompletions,
       getConsoleProperties: getConsoleProperties,
       clearConsoleObjects: () => jsl.inter.format._clearConsoleObjects(),

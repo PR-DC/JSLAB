@@ -18,7 +18,7 @@ class PRDC_JSLAB_DEV_CLEAR_APP_DATA_HELPER {
   static main() {
     var path = os.homedir() + '\\AppData\\Roaming\\' + data.name;
     console.log('Clearing app data from ' + path);
-    rimraf.sync(path);
+    fs.rmSync(path, { recursive: true, force: true, maxRetries: 3 });
 
     console.log('[clear-app-data.js] Execution done in ' + ((performance.now() - t) / 1000).toFixed(3) + ' s');
     process.exit();
@@ -29,7 +29,6 @@ class PRDC_JSLAB_DEV_CLEAR_APP_DATA_HELPER {
 // Import modules
 const fs = require('fs');
 const os = require('os');
-const rimraf = require('rimraf');
 const readline = require('readline').createInterface({
   input: process.stdin,
   output: process.stdout

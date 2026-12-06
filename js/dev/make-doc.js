@@ -176,13 +176,13 @@ class PRDC_JSLAB_DEV_MAKE_DOC_HELPER {
 const jsdoc = require('jsdoc-api');
 const fs = require('fs');
 const cp = require("child_process");
-const rimraf = require('rimraf');
 const { getMarkdownSection, renderHtml, renderLatex,
   renderMarkdownReference } = require('./documentation');
 
 require('../other-shared/init-config.js');
 
 console.log('[make-doc.js] Started');
+process.env.JSDOC_PATH ||= require.resolve('./documentation');
 var t = performance.now();
 
 var package_data = JSON.parse(fs.readFileSync('package.json'));
@@ -273,13 +273,14 @@ var jslab_doc = {
 
   if(!process.argv.includes('--skip-pdf')) {
     console.log(' Making documentation.pdf');
-    var dir = __dirname + '/../../dev/latex/';
-    var file = dir + 'documentation.tex';
-    fs.mkdirSync(dir, { recursive: true });
-    fs.copyFileSync('docs/documentation.tex', file);
-    fs.cpSync('docs/resources/', dir + 'resources/', { recursive: true });
-    compilePdf(dir, 'documentation', config.DOC_LATEX_RERUNS_NUMBER);
-    rimraf.sync(dir);
+    const dir = fs.mkdtempSync(path.join(__dirname, '../../dev/latex-'));
+    try {
+      fs.copyFileSync('docs/documentation.tex', path.join(dir, 'documentation.tex'));
+      fs.cpSync('docs/resources/', path.join(dir, 'resources'), { recursive: true });
+      compilePdf(dir, 'documentation', config.DOC_LATEX_RERUNS_NUMBER);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    }
   }
 
   console.log('[make-doc.js] ' + ((performance.now() - t) / 1000).toFixed(3) + ' s');

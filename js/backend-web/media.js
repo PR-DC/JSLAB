@@ -20,6 +20,7 @@ class PRDC_JSLAB_WEB_MEDIA {
     this.saveLocalFile = saveLocalFile;
     this.streams = new Set();
     this.contexts = new Set();
+    this.bluetooth_devices = new Map();
     this.samples = new WeakMap();
     this.readers = new Map();
     this.next_reader = 0;
@@ -34,6 +35,70 @@ class PRDC_JSLAB_WEB_MEDIA {
    */
   async enumerateDevices() {
     return JSON.stringify(await navigator.mediaDevices.enumerateDevices());
+  }
+
+  /**
+   * Lists granted Bluetooth devices without requiring a chooser.
+   * @returns {Promise<string>} Serializable device names and IDs.
+   */
+  async listBluetooth() {
+    if(typeof navigator.bluetooth?.getDevices !== 'function') {
+      throw new Error(/* lang-fixed */ 'This browser does not expose its granted Bluetooth devices.');
+    }
+    const devices = await navigator.bluetooth.getDevices();
+    return JSON.stringify(devices.map(device => ({ Id: device.id, Name: device.name ?? '' })));
+  }
+
+  /**
+   * Resolves a granted device or opens the browser's native Bluetooth chooser.
+   * @param {string|null} identifier Device ID or name, or null for the chooser.
+   * @param {Object} options Web Bluetooth filters and permissions.
+   * @returns {Promise<BluetoothDevice>} Browser device reference.
+   */
+  async selectBluetooth(identifier, options) {
+    const bluetooth = navigator.bluetooth;
+    if(!bluetooth) throw new Error(/* lang-fixed */ 'Web Bluetooth is unavailable in this browser.');
+    let device;
+    if(identifier !== null) {
+      const grants = typeof bluetooth.getDevices === 'function' ? await bluetooth.getDevices() : [];
+      device = grants.find(entry => entry.id === identifier);
+      if(!device) {
+        const matching_names = grants.filter(entry => entry.name === identifier);
+        if(matching_names.length > 1) throw new Error(/* lang-fixed */ 'More than one Bluetooth device has that name. Use its Id.');
+        device = matching_names[0] ?? await bluetooth.requestDevice({ ...options, acceptAllDevices: false,
+          filters: [{ name: identifier }] });
+      }
+    } else {
+      device = await bluetooth.requestDevice(options);
+    }
+    if(this.closed) throw new Error(/* lang-fixed */ 'The workspace closed before Bluetooth selection finished.');
+    if(!this.bluetooth_devices.has(device)) {
+      const release = () => {
+        device.removeEventListener('gattserverdisconnected', release);
+        this.bluetooth_devices.delete(device);
+      };
+      this.bluetooth_devices.set(device, release);
+      device.addEventListener('gattserverdisconnected', release, { once: true });
+    }
+    return device;
+  }
+
+  /**
+   * Reads authorized service IDs from a remote GATT server.
+   * @param {BluetoothRemoteGATTServer} server Browser GATT server.
+   * @returns {Promise<string>} Serializable service metadata.
+   */
+  async bluetoothServices(server) {
+    return JSON.stringify((await server.getPrimaryServices()).map(service => ({ UUID: service.uuid })));
+  }
+
+  /**
+   * Copies GATT bytes for transfer to the workspace.
+   * @param {DataView} value GATT characteristic value.
+   * @returns {string} Serializable bytes.
+   */
+  bluetoothBytes(value) {
+    return JSON.stringify(Array.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)));
   }
 
   /**
@@ -315,6 +380,11 @@ class PRDC_JSLAB_WEB_MEDIA {
       }
     }
     this.streams.clear();
+    for(const [device, remove] of this.bluetooth_devices) {
+      release(remove);
+      release(() => device.gatt?.disconnect());
+    }
+    this.bluetooth_devices.clear();
     for(const context of this.contexts) {
       release(() => {
         if(context.state !== 'closed') void context.close().catch(() => {});

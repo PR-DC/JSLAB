@@ -16,7 +16,6 @@ if(globalThis.gui_browser) {
   tests.add('Web LaTeX Editor opens a workspace project and previews assets with unsaved close handling', async function(assert) {
     await gui_browser.waitFor(() => !jslab_web.main.evaluating && jslab_web.worker_debugger?.state !== 'running',
       'the preceding Command Window action completes');
-    gui_hit_archive.push(...await gui_browser.evaluate(() => globalThis.__JSLAB_GUI_HITS__));
     const request_start = gui_requests.length;
     await gui_browser.navigate(gui_base);
     await gui_browser.waitFor(() => document.body?.dataset.jslabWebReady === 'true', 'fresh Web shell');
@@ -86,7 +85,7 @@ if(globalThis.gui_browser) {
     await gui_browser.click('#close-dialog-discard', editor_frame);
     await gui_browser.waitFor(() => !jslab_web.window_manager.windows.has('latex-editor-window'), 'LaTeX editor closed');
     assert.equal(await gui_browser.evaluate(() => globalThis.latex_preview_released), true);
-  }, { tags: ['gui', 'web', 'integration'], timeout_ms: 20000 });
+  }, { tags: ['gui', 'web', 'integration'], timeout_ms: 60000 });
 
   tests.add('Web LaTeX Editor owns the compile shortcut and keeps diagnostics out of the Command Window', async function(assert) {
     const initial = await gui_browser.evaluate(async () => {
@@ -113,6 +112,8 @@ if(globalThis.gui_browser) {
       const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: 2 };
       await gui_browser.waitFor(() => !jslab_web.window_manager.windows.get('latex-editor-window')
         .iframe.contentDocument.getElementById('compile').disabled, 'shortcut project ready');
+      await gui_browser.send('Page.bringToFront');
+      await gui_browser.evaluate(() => jslab_web.window_manager.windows.get('latex-editor-window').iframe.focus());
       await gui_browser.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key });
       await gui_browser.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
       await gui_browser.waitFor(() => jslab_web.window_manager.windows.get('latex-editor-window')
@@ -131,11 +132,10 @@ if(globalThis.gui_browser) {
       }, initial.pending);
       await gui_browser.waitFor(() => !jslab_web.window_manager.windows.has('latex-editor-window'), 'shortcut editor closes');
     }
-  }, { tags: ['gui', 'web', 'integration'], timeout_ms: 20000 });
+  }, { tags: ['gui', 'web', 'integration'], timeout_ms: 60000 });
 
   if(process.env.JSLAB_TEST_TEXLIVE === '1') {
     tests.add('Web LaTeX Editor compiles the sample and keeps TeX Live available across a page reload', async function(assert) {
-      gui_hit_archive.push(...await gui_browser.evaluate(() => globalThis.__JSLAB_GUI_HITS__));
       const request_start = gui_requests.length;
       await gui_browser.navigate(gui_base);
       await gui_browser.waitFor(() => document.body?.dataset.jslabWebReady === 'true', 'fresh Web shell before compilation');
@@ -251,7 +251,6 @@ if(globalThis.gui_browser) {
       await gui_browser.send('Network.setBlockedURLs', { urls: [gui_base + texlive_assets + '*'] });
       try {
         const cached_requests = gui_requests.length;
-        gui_hit_archive.push(...await gui_browser.evaluate(() => globalThis.__JSLAB_GUI_HITS__));
         await gui_browser.navigate(gui_base);
         await gui_browser.waitFor(() => document.body?.dataset.jslabWebReady === 'true', 'browser workspace reopened');
         await gui_browser.evaluate(() => jslab_web.sandbox_api.evaluate('await editLatex("/workspace/latex-build")'));

@@ -5,448 +5,347 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for inspector test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER {
+const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 
-  /**
-   * Creates inspector harness.
-   * @returns {Object}
-   */
-  static createInspectorHarness() {
-    var errors = [];
-    var warns = [];
-    var monospace = [];
-    var workspace_sets = 0;
+const { randomUUID } = require('node:crypto');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 
-    var jsl = {
-      context: {},
-      no_ans: false,
-      ignore_output: false,
-      _eval: function(expression) {
-        return Function('"use strict"; return (' + expression + ');')();
-      },
-      formatLang: function(_id, data) {
-        return JSON.stringify(data || {});
-      },
-      inter: {
-        lang: {
-          string: function(id) {
-            return 'LANG_' + id;
-          }
-        },
-        format: {
-          isTypedArray: function(value) {
-            return ArrayBuffer.isView(value) && !(value instanceof DataView);
-          }
-        },
-        env: {
-          error: function(message) {
-            errors.push(message);
-          },
-          warn: function(message) {
-            warns.push(message);
-          },
-          dispMonospaced: function(message) {
-            monospace.push(message);
-          },
-          setWorkspace: function() {
-            workspace_sets += 1;
-          },
-          showInspector: function() {}
-        },
-        table: {
-          table2csv: function() {
-            return 'a,b\n1,2';
-          }
-        }
-      }
-    };
 
-    var inspector = new PRDC_JSLAB_LIB_INSPECTOR(jsl);
+/** Drives real Inspector output and dialog actions in the shared GUI. */
+class InspectorGui {
+  /** Runs a Command Window command and waits for its completion. */
+  static run(code) {
+    return PRDC_JSLAB_GUI_TESTER.runCommand(gui_test_app.main, code, 'inspector-test-' + randomUUID());
+  }
 
-    return {
-      inspector,
-      jsl,
-      errors,
-      warns,
-      monospace,
-      workspace_sets_ref: function() {
-        return workspace_sets;
-      }
-    };
+  /** Runs a scenario with entries in the real workspace and removes them afterward. */
+  static async withValues(code, names, action) {
+    try {
+      await this.run(code);
+      await action();
+    } finally {
+      await this.run(names.map(name => 'delete globalThis[' + JSON.stringify(name) + '];').join('\n'));
+    }
+  }
+
+  /** Runs assertions against values in the active workspace. */
+  static check(assert, fun) {
+    return PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({ name: 'Inspector workspace state', fun }, assert);
+  }
+
+  /** Returns the latest rendered panel and a selector for its controls. */
+  static async show(name, options = {}, observe) {
+    const { main } = gui_test_app;
+    const count = await main.evaluate(() => document.querySelectorAll('.jslab-inspector').length);
+    if(observe) await observe();
+    else await this.run('inspectVariable(' + JSON.stringify(name) + ', ' + JSON.stringify(options) + ');');
+    const id = randomUUID();
+    const panel = await main.waitFor((count, name, id) => {
+      const root = [...document.querySelectorAll('.jslab-inspector')].slice(count).find(
+        node => node.querySelector('.jslab-inspector-title code')?.textContent === name);
+      if(!root) return false;
+      root.dataset.testInspector = id;
+      const toolbar = root.querySelector('.jslab-inspector-action');
+      return {
+        columns: [...root.querySelectorAll('thead th')].map(th => th.textContent.trim()),
+        rows: [...root.querySelectorAll('tbody tr')].map(row => [...row.cells].map(cell => ({
+          text: cell.textContent,
+          editable: cell.classList.contains('jslab-inspector-cell-editable'),
+          path: cell.dataset.path ? JSON.parse(cell.dataset.path) : null,
+          default_expr: cell.dataset.default
+        }))),
+        note: root.querySelector('.jslab-inspector-note')?.textContent || '',
+        view: toolbar?.dataset.view,
+        sort: toolbar?.dataset.stateSortBy
+      };
+    }, 'new Inspector panel for ' + name, 10000, count, name, id);
+    return { ...panel, selector: '.jslab-inspector[data-test-inspector="' + id + '"]' };
+  }
+
+  /** Renders an Inspector panel while collecting instrumentation in the real workspace. */
+  static showObserved(assert, name, options, workspace_fixture, fun, ...args) {
+    return this.show(name, options, () => PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+      name: 'Observe Inspector preview for ' + name, fun, workspace_fixture
+    }, assert, name, options, ...args));
+  }
+
+  /** Opens an Inspector dialog and submits the supplied values. */
+  static async submit(panel, control, values, double_click = false) {
+    const { main } = gui_test_app;
+    const selector = panel.selector + ' ' + control;
+    if(double_click) await main.doubleClick(selector);
+    else await main.click(selector);
+    await main.waitVisible('#inspector-input-container');
+    for(const [index, value] of values.entries()) {
+      await main.fill('#inspector-input-field-' + (index + 1), value);
+    }
+    await main.click('#inspector-input-submit');
+    await main.waitVisible('#inspector-input-container', false);
+    await main.waitFor(() => !win_main.evaluating, 'Inspector edit to finish');
   }
 }
-
-
-const { PRDC_JSLAB_LIB_INSPECTOR } = require('../inspector');
-const { PRDC_JSLAB_LIB_FORMAT } = require('../format');
-const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 
 var tests = new PRDC_JSLAB_TESTS();
 
 
-tests.add('inspector previews do not evict Command Window object handles', function(assert) {
-  const { inspector, jsl } = PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER.createInspectorHarness();
-  const format = jsl.inter.format = new PRDC_JSLAB_LIB_FORMAT(jsl);
-  format._console_object_limit = 2;
-  const logged = format._consoleValue({ still_available: 42 });
-  jsl.context.rows = { first: { reading: 1 }, second: { reading: 2 }, third: { reading: 3 } };
-  let model;
-  jsl.inter.env.showInspector = rendered => { model = rendered; };
-
-  assert.equal(inspector.inspectVariable('rows'), true);
-  assert.ok(model.content.rows[0].cells[2].preview_text.includes('reading: 1'));
-  assert.equal(format._console_objects.size, 1);
-  assert.equal(format._consoleProperties(logged.object_id).success, true);
-}, { tags: ['unit', 'inspector'] });
-
-tests.add('Inspector shows object accessors without invoking or offering to edit them', function(assert) {
-  const { inspector, jsl } = PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER.createInspectorHarness();
-  jsl.inter.format = new PRDC_JSLAB_LIB_FORMAT(jsl);
-  let reads = 0, model;
-  const get = () => { reads++; throw Error('Inspector invoked an accessor'); };
-  const sample = Object.defineProperties({ reading: 4 }, {
-    reading_error: { get, enumerable: true },
-    constructor: { get },
-    toArray: { get },
-    getInspectorColumns: { get }
+tests.add('inspector previews do not evict Command Window object handles', async function(assert) {
+  const setup = 'globalThis.guiInspectorRows = { first: { reading: 1 }, second: { reading: 2 }, third: { reading: 3 } };' +
+    'globalThis.guiInspectorLogged = { still_available: 42 }; disp(guiInspectorLogged);' +
+    'globalThis.guiInspectorHandleCount = jsl.inter.format._console_objects.size;';
+  await InspectorGui.withValues(setup, ['guiInspectorRows', 'guiInspectorLogged', 'guiInspectorHandleCount'], async () => {
+    const panel = await InspectorGui.show('guiInspectorRows');
+    assert.ok(panel.rows[0][2].text.includes('reading: 1'));
+    await InspectorGui.check(assert, function(assert) {
+      const format = jsl.inter.format;
+      assert.equal(format._console_objects.size, guiInspectorHandleCount);
+      const id = format._console_object_ids.get(guiInspectorLogged);
+      assert.equal(format._consoleProperties(id).success, true);
+    });
   });
-  jsl.context.sample = sample;
-  jsl.context.records = [sample, { reading: 8, reading_error: 'ok' }];
-  jsl.inter.env.showInspector = rendered => { model = rendered; };
+}, { tags: ['gui', 'inspector'], timeout_ms: 30000 });
 
-  assert.equal(inspector.inspectVariable('sample'), true);
-  const [value, accessor] = model.content.rows.map(row => row.cells[2]);
-  assert.equal(value.preview_text, '4');
-  assert.equal(value.editable, true);
-  assert.equal(accessor.preview_text, 'LANG_593');
-  assert.equal(accessor.editable, false);
-
-  assert.equal(inspector.inspectVariable('records'), true);
-  const [first, second] = model.content.rows.map(row => row.cells[2]);
-  assert.equal(first.preview_text, 'LANG_593');
-  assert.equal(first.editable, false);
-  assert.equal(second.default_expr, '"ok"');
-  assert.equal(second.editable, true);
-  assert.equal(reads, 0);
-}, { tags: ['unit', 'inspector'] });
-
-tests.add('Inspector previews show array accessors without running them', function(assert) {
-  const { inspector, jsl } = PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER.createInspectorHarness();
-  const vector = [1, 2];
-  const matrix = [[1, 2], [3, 4]];
-  const rows = [[1], [2]];
-  let reads = 0, model;
-  const define = (target, key, value) => Object.defineProperty(target, key, {
-    enumerable: true, get() { reads++; return value; }
+tests.add('Inspector shows object accessors without invoking or offering to edit them', async function(assert) {
+  const setup = 'globalThis.guiInspectorReads = 0;' +
+    'globalThis.guiInspectorSample = (() => { const get = () => { guiInspectorReads++; throw Error("Inspector invoked an accessor"); };' +
+    'return Object.defineProperties({ reading: 4 }, { reading_error: { get, enumerable: true },' +
+    'constructor: { get }, toArray: { get }, getInspectorColumns: { get } }); })();' +
+    'globalThis.guiInspectorRecords = [guiInspectorSample, { reading: 8, reading_error: "ok" }];';
+  await InspectorGui.withValues(setup, ['guiInspectorReads', 'guiInspectorSample', 'guiInspectorRecords'], async () => {
+    const object = await InspectorGui.show('guiInspectorSample');
+    const [value, accessor] = object.rows.map(row => row[2]);
+    assert.equal(value.text, '4');
+    assert.equal(value.editable, true);
+    assert.equal(accessor.text, '[accessor]');
+    assert.equal(accessor.editable, false);
+    const records = await InspectorGui.show('guiInspectorRecords');
+    const [first, second] = records.rows.map(row => row[2]);
+    assert.equal(first.text, '[accessor]');
+    assert.equal(first.editable, false);
+    assert.equal(second.default_expr, '"ok"');
+    assert.equal(second.editable, true);
+    await InspectorGui.check(assert, function(assert) { assert.equal(guiInspectorReads, 0); });
   });
-  define(vector, '1', 2);
-  define(matrix[1], '0', 3);
-  define(rows, '1', [2]);
-  Object.assign(jsl.context, { vector, matrix, rows });
-  jsl.inter.env.showInspector = rendered => { model = rendered; };
+}, { tags: ['gui', 'inspector'], timeout_ms: 30000 });
 
-  for(const name of ['vector', 'matrix', 'rows']) {
-    assert.equal(inspector.inspectVariable(name), true);
-    assert.equal(reads, 0);
-    assert.deepEqual(model.content.rows[1].cells[1], { preview_text: 'LANG_593', editable: false });
-  }
-  assert.equal(inspector.inspectVariable('matrix', { filter: '3' }), true);
-  assert.ok(reads > 0);
-  assert.equal(model.content.rows[0].cells[1].preview_text, '3');
-}, { tags: ['unit', 'inspector'] });
+tests.add('Inspector previews show array accessors without running them', async function(assert) {
+  const setup = 'globalThis.guiInspectorReads = 0; globalThis.guiInspectorVector = [1, 2];' +
+    'globalThis.guiInspectorMatrix = [[1, 2], [3, 4]]; globalThis.guiInspectorRows = [[1], [2]];' +
+    'Object.defineProperty(guiInspectorVector, "1", { enumerable: true, get() { guiInspectorReads++; return 2; } });' +
+    'Object.defineProperty(guiInspectorMatrix[1], "0", { enumerable: true, get() { guiInspectorReads++; return 3; } });' +
+    'Object.defineProperty(guiInspectorRows, "1", { enumerable: true, get() { guiInspectorReads++; return [2]; } });';
+  await InspectorGui.withValues(setup,
+    ['guiInspectorReads', 'guiInspectorVector', 'guiInspectorMatrix', 'guiInspectorRows'], async () => {
+      for(const name of ['guiInspectorVector', 'guiInspectorMatrix', 'guiInspectorRows']) {
+        const { rows } = await InspectorGui.show(name);
+        assert.equal(rows[1][1].text, '[accessor]');
+        assert.equal(rows[1][1].editable, false);
+      }
+      await InspectorGui.check(assert, function(assert) { assert.equal(guiInspectorReads, 0); });
+      const filtered = await InspectorGui.show('guiInspectorMatrix', { filter: '3' });
+      assert.equal(filtered.rows[0][1].text, '3');
+      await InspectorGui.check(assert, function(assert) { assert.ok(guiInspectorReads > 0); });
+    });
+}, { tags: ['gui', 'inspector'], timeout_ms: 30000 });
 
-tests.add('Inspector edit defaults avoid serializing large or active values during preview', function(assert) {
-  const { inspector, jsl } = PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER.createInspectorHarness();
-  jsl.inter.format = new PRDC_JSLAB_LIB_FORMAT(jsl);
-  let calls = 0, model;
-  const getter = { get value() { calls++; return 7; } };
-  const hook = { toJSON() { calls++; return { value: 7 }; } };
-  const large = 'reading'.repeat(10000);
-  jsl.context.samples = { normal: { reading: [1, 'ok'] }, getter, hook, large, nested: [large] };
-  jsl.inter.env.showInspector = rendered => { model = rendered; };
+tests.add('Inspector edit defaults avoid serializing large or active values during preview', async function(assert) {
+  const setup = 'globalThis.guiInspectorReads = 0;' +
+    'globalThis.guiInspectorSamples = (() => { const large = "reading".repeat(10000); return {' +
+    'normal: { reading: [1, "ok"] }, getter: { get value() { guiInspectorReads++; return 7; } },' +
+    'hook: { toJSON() { guiInspectorReads++; return { value: 7 }; } }, large, nested: [large] }; })();';
+  await InspectorGui.withValues(setup, ['guiInspectorReads', 'guiInspectorSamples'], async () => {
+    const { rows } = await InspectorGui.show('guiInspectorSamples');
+    const cells = rows.map(row => row[2]);
+    assert.equal(cells[0].default_expr, '{"reading":[1,"ok"]}');
+    assert.ok(cells.every(cell => cell.editable));
+    assert.deepEqual(cells.slice(1).map(cell => cell.default_expr), ['', '', '', '']);
+    await InspectorGui.check(assert, function(assert) { assert.equal(guiInspectorReads, 0); });
+  });
+}, { tags: ['gui', 'inspector'], timeout_ms: 30000 });
 
-  assert.equal(inspector.inspectVariable('samples'), true);
-  assert.equal(calls, 0);
-  const cells = model.content.rows.map(row => row.cells[2]);
-  assert.equal(cells[0].default_expr, '{"reading":[1,"ok"]}');
-  assert.ok(cells.every(cell => cell.editable));
-  assert.deepEqual(cells.slice(1).map(cell => cell.default_expr), ['', '', '', '']);
-}, { tags: ['unit', 'inspector'] });
+tests.add('read-only Inspector previews serialize only the visible prefix of large strings', async function(assert, fixtures) {
+  const sample = 'Reading "sample"\n';
+  const value = sample.repeat(10000);
+  const setup = 'globalThis.guiInspectorLongSamples = new Map([["sample", ' + JSON.stringify(sample) + '.repeat(10000)]]);';
+  await InspectorGui.withValues(setup, ['guiInspectorLongSamples'], async () => {
+    const panel = await InspectorGui.showObserved(assert, 'guiInspectorLongSamples', { max_chars: 32 },
+      fixtures['workspace-observation'], function(assert, observe, name, options) {
+        const lengths = [];
+        observe(JSON, 'stringify', (serialize, item) => {
+          if(typeof item === 'string' && item.startsWith('Reading ')) lengths.push(item.length);
+          return serialize();
+        });
+        inspectVariable(name, options);
+        assert.ok(lengths.length > 0, 'The real Inspector serializes the sample prefix');
+        assert.ok(lengths.every(length => length <= options.max_chars), 'Serialized string lengths: ' + lengths.join(', '));
+      });
+    assert.equal(panel.rows[0][2].text, JSON.stringify(value).slice(0, 29) + '...');
+    assert.equal(panel.rows[0][2].editable, false);
+  });
+}, { tags: ['gui', 'inspector', 'runtime-inspector-observed'], timeout_ms: 30000, gui_overrides: ['workspace-observation'] });
 
-tests.add('read-only Inspector previews serialize only the visible prefix of large strings', function(assert) {
-  const { inspector, jsl } = PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER.createInspectorHarness();
-  jsl.inter.format = new PRDC_JSLAB_LIB_FORMAT(jsl);
-  const value = 'Reading "sample"\n'.repeat(10000);
-  jsl.context.samples = new Map([['sample', value]]);
-  const stringify = JSON.stringify;
-  const lengths = [];
-  let model;
-  jsl.inter.env.showInspector = current => { model = current; };
-  JSON.stringify = function(item, ...args) {
-    if(typeof item === 'string') lengths.push(item.length);
-    return stringify(item, ...args);
-  };
-  try {
-    inspector.inspectVariable('samples', { max_chars: 32 });
-  } finally {
-    JSON.stringify = stringify;
-  }
-
-  assert.ok(lengths.every(length => length <= 32), 'Serialized string lengths: ' + lengths.join(', '));
-  assert.equal(model.content.rows[0].cells[2].preview_text, stringify(value).slice(0, 29) + '...');
-}, { tags: ['unit', 'inspector'] });
-
-tests.add('matrix previews read only visible cells, except where a filter or sort needs more', function(assert) {
-  const { inspector, jsl } = PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER.createInspectorHarness();
-  const matrix = [new Float64Array([1, 2, 3]), [4, 5, 6], [7, 8, 9]];
-  let hidden_reads = 0, model;
-  Object.defineProperty(matrix[0], 'length', { get() { assert.fail('Inspector read a custom matrix row length'); } });
-  Object.defineProperty(matrix[2], '2', { get() { hidden_reads++; return 99; } });
-  jsl.context.matrix = matrix;
-  jsl.inter.env.showInspector = rendered => { model = rendered; };
-
-  inspector.inspectVariable('matrix', { max_rows: 2, max_cols: 2 });
-  assert.equal(hidden_reads, 0);
-  assert.equal(model.content.rows.length, 2);
-  assert.equal(model.content.columns.length, 2);
-  assert.deepEqual(model.note_parts, ['{"shown":2,"total":3}', '{"shown":2,"total":4}']);
-
-  inspector.inspectVariable('matrix', { max_rows: 2.5, max_cols: 2.5 });
-  assert.equal(model.content.rows.length, 2);
-  assert.equal(model.content.columns.length, 2);
-  assert.equal(hidden_reads, 0);
-
-  inspector.inspectVariable('matrix', { max_rows: 1, max_cols: 2, filter: '99' });
-  assert.equal(model.content.rows[0].cells[0].preview_text, '2');
-  let unrelated_reads = 0;
-  Object.defineProperty(matrix[1], '1', { get() { unrelated_reads++; return 5; } });
-  inspector.inspectVariable('matrix', { max_rows: 1, max_cols: 2, sort_by: 'c2', sort_dir: 'desc' });
-  assert.equal(model.content.rows[0].cells[0].preview_text, '2');
-  assert.deepEqual(model.content.rows[0].cells[1].path, [2, 0]);
-  assert.equal(model.content.state_sort_by, 'c2');
-  assert.equal(unrelated_reads, 0);
-  assert.deepEqual(model.note_parts, ['{"shown":1,"total":3}', '{"shown":2,"total":4}']);
-
-  inspector.inspectVariable('matrix', { max_rows: 2, max_cols: 2, sort_by: '__row', sort_dir: 'desc' });
-  assert.deepEqual(model.content.rows.map(row => row.cells[0].preview_text), ['2', '1']);
-  assert.equal(unrelated_reads, 0);
-}, { tags: ['unit', 'inspector'] });
-
-tests.add('inspector limits vector and object previews while retaining full filter access', function(assert) {
-  const { inspector, jsl } = PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER.createInspectorHarness();
-  const vector = [1, 2, 3];
-  const object = { first: 1, second: 2 };
-  const records = [{ shown: 1 }, { shown: 2 }, { shown: 3 }];
-  let hidden_reads = 0, model;
-  for(const [target, key] of [[vector, '2'], [object, 'last'], [records[2], 'shown']]) {
-    Object.defineProperty(target, key, { enumerable: true, get() { hidden_reads++; return 9999; } });
-  }
-  Object.assign(jsl.context, { vector, object, records });
-  jsl.inter.env.showInspector = current => { model = current; };
-  for(const name of ['vector', 'object', 'records']) {
-    inspector.inspectVariable(name, { max_rows: 2 });
-    assert.equal(model.content.rows.length, 2);
-    assert.deepEqual(model.note_parts, ['{"shown":2,"total":3}']);
-  }
-  assert.equal(hidden_reads, 0);
-  for(const name of ['vector', 'object', 'records']) {
-    inspector.inspectVariable(name, { max_rows: 1, filter: '9999' });
-    assert.ok(model.content.rows[0].cells.some(cell => cell.preview_text === '9999'));
-  }
-  assert.equal(hidden_reads, 3);
-}, { tags: ['unit', 'inspector'] });
-
-tests.add('inspector keeps missing matrix and record rows visible without cell editors', function(assert) {
-  const { inspector, jsl } = PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER.createInspectorHarness();
-  jsl.context.matrix = Array(2);
-  jsl.context.matrix[1] = [7];
-  jsl.context.records = Array(2);
-  jsl.context.records[1] = { value: 7 };
-  let model;
-  jsl.inter.env.showInspector = current => { model = current; };
-
-  for(const [name, view, key] of [['records', 'objectRows', 'value'], ['matrix', 'matrix', 0]]) {
-    inspector.inspectVariable(name, { max_rows: 2 });
-    assert.equal(model.content.view, view);
-    assert.deepEqual(model.content.rows[0].cells[1], { preview_text: 'undefined', editable: false });
-    assert.equal(model.content.rows[1].cells[1].preview_text, '7');
-    assert.deepEqual(model.content.rows[1].cells[1].path, [1, key]);
-  }
-}, { tags: ['unit', 'inspector'] });
-
-tests.add('inspector limits Map and Set iteration and reads typed arrays by cell index', function(assert) {
-  const { inspector, jsl } = PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER.createInspectorHarness();
-  const typed = new Float64Array([1, 2, 9999]);
-  const map = new Map([['a', 1], ['b', 2], ['last', 9999]]);
-  const set = new Set([1, 2, 9999]);
-  let seen = 0, model;
-  const collections = [[map, Map.prototype, 'entries', Map.prototype.entries],
-    [set, Set.prototype, 'values', Set.prototype.values]];
-  for(const [collection] of collections) {
-    Object.defineProperty(collection, 'size', { get() { assert.fail('Inspector called a custom size getter'); } });
-    collection[Symbol.iterator] = () => assert.fail('Inspector called a custom collection iterator');
-  }
-  typed[Symbol.iterator] = () => assert.fail('Inspector called a custom typed array iterator');
-  Object.defineProperty(typed, 'length', { get() { assert.fail('Inspector read a custom typed array length'); } });
-  jsl.inter.env.showInspector = current => { model = current; };
-  Object.assign(jsl.context, { typed, map, set });
-  try {
-    for(const [collection, prototype, key, iterator] of collections) {
-      prototype[key] = function*() {
-        for(const entry of iterator.call(this)) {
-          if(this === collection) seen++;
-          yield entry;
-        }
-      };
+tests.add('matrix previews read only visible cells, except where a filter or sort needs more', async function(assert) {
+  const setup = 'globalThis.guiInspectorHidden = 0; globalThis.guiInspectorUnrelated = 0;' +
+    'globalThis.guiInspectorMatrix = [new Float64Array([1, 2, 3]), [4, 5, 6], [7, 8, 9]];' +
+    'Object.defineProperty(guiInspectorMatrix[0], "length", { get() { throw Error("Custom row length was read"); } });' +
+    'Object.defineProperty(guiInspectorMatrix[2], "2", { get() { guiInspectorHidden++; return 99; } });';
+  await InspectorGui.withValues(setup, ['guiInspectorHidden', 'guiInspectorUnrelated', 'guiInspectorMatrix'], async () => {
+    for(const limit of [2, 2.5]) {
+      const panel = await InspectorGui.show('guiInspectorMatrix', { max_rows: limit, max_cols: limit });
+      assert.equal(panel.rows.length, 2);
+      assert.equal(panel.columns.length, 2);
+      assert.ok(panel.note.includes('showing 2 of 3 rows'));
+      assert.ok(panel.note.includes('showing 2 of 4 columns'));
     }
-    for(const name of ['typed', 'map', 'set']) {
-      inspector.inspectVariable(name, { max_rows: 2 });
-      assert.equal(model.content.rows.length, 2);
-      assert.deepEqual(model.note_parts, ['{"shown":2,"total":3}']);
+    await InspectorGui.check(assert, function(assert) { assert.equal(guiInspectorHidden, 0); });
+    const filtered = await InspectorGui.show('guiInspectorMatrix', { max_rows: 1, max_cols: 2, filter: '99' });
+    assert.equal(filtered.rows[0][0].text, '2');
+    await InspectorGui.run('Object.defineProperty(guiInspectorMatrix[1], "1", { get() { guiInspectorUnrelated++; return 5; } });');
+    const sorted = await InspectorGui.show('guiInspectorMatrix', { max_rows: 1, max_cols: 2, sort_by: 'c2', sort_dir: 'desc' });
+    assert.equal(sorted.rows[0][0].text, '2');
+    assert.deepEqual(sorted.rows[0][1].path, [2, 0]);
+    assert.equal(sorted.sort, 'c2');
+    assert.ok(sorted.note.includes('showing 1 of 3 rows'));
+    const descending = await InspectorGui.show('guiInspectorMatrix', { max_rows: 2, max_cols: 2, sort_by: '__row', sort_dir: 'desc' });
+    assert.deepEqual(descending.rows.map(row => row[0].text), ['2', '1']);
+    await InspectorGui.check(assert, function(assert) { assert.equal(guiInspectorUnrelated, 0); });
+  });
+}, { tags: ['gui', 'inspector'], timeout_ms: 30000 });
+
+tests.add('inspector limits vector and object previews while retaining full filter access', async function(assert) {
+  const setup = 'globalThis.guiInspectorHidden = 0;' +
+    'globalThis.guiInspectorVector = [1, 2, 3]; globalThis.guiInspectorObject = { first: 1, second: 2 };' +
+    'globalThis.guiInspectorRecords = [{ shown: 1 }, { shown: 2 }, { shown: 3 }];' +
+    'for(const [target, key] of [[guiInspectorVector, "2"], [guiInspectorObject, "last"], [guiInspectorRecords[2], "shown"]]) {' +
+    'Object.defineProperty(target, key, { enumerable: true, get() { guiInspectorHidden++; return 9999; } }); }';
+  const names = ['guiInspectorVector', 'guiInspectorObject', 'guiInspectorRecords'];
+  await InspectorGui.withValues(setup, ['guiInspectorHidden', ...names], async () => {
+    for(const name of names) {
+      const panel = await InspectorGui.show(name, { max_rows: 2 });
+      assert.equal(panel.rows.length, 2);
+      assert.ok(panel.note.includes('showing 2 of 3 rows'));
     }
-    assert.equal(seen, 4);
-    for(const name of ['typed', 'map', 'set']) {
-      inspector.inspectVariable(name, { max_rows: 1, sort_by: 'value', sort_dir: 'desc' });
-      assert.equal(model.content.rows[0].cells.at(-1).preview_text, '9999');
+    await InspectorGui.check(assert, function(assert) { assert.equal(guiInspectorHidden, 0); });
+    for(const name of names) {
+      const panel = await InspectorGui.show(name, { max_rows: 1, filter: '9999' });
+      assert.ok(panel.rows[0].some(cell => cell.text === '9999'));
     }
-    assert.equal(seen, 10);
-  } finally {
-    for(const [, prototype, key, iterator] of collections) prototype[key] = iterator;
-  }
-}, { tags: ['unit', 'inspector'] });
+    await InspectorGui.check(assert, function(assert) { assert.equal(guiInspectorHidden, 3); });
+  });
+}, { tags: ['gui', 'inspector'], timeout_ms: 30000 });
 
-tests.add('inspectSetVariable updates root and nested values', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER.createInspectorHarness();
-  harness.jsl.context.value = 1;
-  harness.jsl.context.obj = { child: { x: 2 }, map: new Map([['k', 3]]) };
+tests.add('inspector keeps missing matrix and record rows visible without cell editors', async function(assert) {
+  const setup = 'globalThis.guiInspectorMatrix = Array(2); guiInspectorMatrix[1] = [7];' +
+    'globalThis.guiInspectorRecords = Array(2); guiInspectorRecords[1] = { value: 7 };';
+  await InspectorGui.withValues(setup, ['guiInspectorMatrix', 'guiInspectorRecords'], async () => {
+    for(const [name, view, key] of [['guiInspectorRecords', 'objectRows', 'value'], ['guiInspectorMatrix', 'matrix', 0]]) {
+      const panel = await InspectorGui.show(name, { max_rows: 2 });
+      assert.equal(panel.view, view);
+      assert.equal(panel.rows[0][1].text, 'undefined');
+      assert.equal(panel.rows[0][1].editable, false);
+      assert.equal(panel.rows[1][1].text, '7');
+      assert.deepEqual(panel.rows[1][1].path, [1, key]);
+    }
+  });
+}, { tags: ['gui', 'inspector'], timeout_ms: 30000 });
 
-  assert.equal(harness.inspector.inspectSetVariable('value', [], '2 + 3'), true);
-  assert.equal(harness.jsl.context.value, 5);
+tests.add('inspector limits Map and Set iteration and reads typed arrays by cell index', async function(assert, fixtures) {
+  const setup = `
+    globalThis.guiInspectorTyped = new Float64Array([1, 2, 9999]);
+    globalThis.guiInspectorMap = new Map([['a', 1], ['b', 2], ['last', 9999]]);
+    globalThis.guiInspectorSet = new Set([1, 2, 9999]);
+    globalThis.guiInspectorOverrides = 0;
+    for(const value of [guiInspectorTyped, guiInspectorSet, guiInspectorMap]) {
+      Object.defineProperty(value, ArrayBuffer.isView(value) ? 'length' : 'size', {
+        get() { guiInspectorOverrides++; throw Error('Inspector called a custom length or size getter'); }
+      });
+      value[Symbol.iterator] = () => { guiInspectorOverrides++; throw Error('Inspector called a custom iterator'); };
+    }
+  `;
+  const names = ['guiInspectorTyped', 'guiInspectorMap', 'guiInspectorSet'];
+  await InspectorGui.withValues(setup, [...names, 'guiInspectorOverrides'], async () => {
+    for(const sorted of [false, true]) {
+      const options = sorted ? { max_rows: 1, sort_by: 'value', sort_dir: 'desc' } : { max_rows: 2 };
+      for(const name of names) {
+        const panel = await InspectorGui.showObserved(assert, name, options, fixtures['workspace-observation'],
+          function(assert, observe, name, options) {
+            const collection = globalThis[name];
+            let seen = 0;
+            if(collection instanceof Map || collection instanceof Set) {
+              const prototype = collection instanceof Map ? Map.prototype : Set.prototype;
+              observe(prototype, collection instanceof Map ? 'entries' : 'values', function*(iterate) {
+                for(const entry of iterate()) {
+                  if(this === collection) seen++;
+                  yield entry;
+                }
+              });
+            }
+            inspectVariable(name, options);
+            assert.equal(seen, ArrayBuffer.isView(collection) ? 0 : options.sort_by ? 3 : 2);
+            assert.equal(guiInspectorOverrides, 0);
+          });
+        assert.equal(panel.rows.length, options.max_rows);
+        assert.ok(panel.note.includes('showing ' + options.max_rows + ' of 3 rows'));
+        assert.equal(panel.rows[0].at(-1).text, sorted ? '9999' : '1');
+      }
+    }
+  });
+}, { tags: ['gui', 'inspector', 'runtime-inspector-observed'], timeout_ms: 35000, gui_overrides: ['workspace-observation'] });
 
-  assert.equal(harness.inspector.inspectSetVariable('obj', ['child', 'x'], '11'), true);
-  assert.equal(harness.jsl.context.obj.child.x, 11);
-
-  assert.equal(harness.inspector.inspectSetVariable('obj', ['map', 'k'], '99'), true);
-  assert.equal(harness.jsl.context.obj.map.get('k'), 99);
-  assert.ok(harness.workspace_sets_ref() >= 3);
-}, { tags: ['unit', 'inspector'] });
+tests.add('inspectSetVariable updates root and nested values', async function(assert) {
+  const setup = 'globalThis.guiInspectorValue = 1;' +
+    'globalThis.guiInspectorObject = { child: { x: 2 }, map: new Map([["k", 3]]) };';
+  await InspectorGui.withValues(setup, ['guiInspectorValue', 'guiInspectorObject'], async () => {
+    const panel = await InspectorGui.show('guiInspectorValue');
+    await InspectorGui.submit(panel, '[data-action="edit"]', ['2 + 3']);
+    await InspectorGui.check(assert, function(assert) {
+      assert.equal(guiInspectorValue, 5);
+      assert.equal(inspectSetVariable('guiInspectorObject', ['child', 'x'], '11'), true);
+      assert.equal(inspectSetVariable('guiInspectorObject', ['map', 'k'], '99'), true);
+      assert.equal(guiInspectorObject.child.x, 11);
+      assert.equal(guiInspectorObject.map.get('k'), 99);
+    });
+    assert.ok(await gui_test_app.main.evaluate(() => !!document.querySelector('#workspace [variable="guiInspectorValue"]')));
+  });
+}, { tags: ['gui', 'inspector'], timeout_ms: 30000 });
 
 tests.add('inspector edit expressions cannot restore variables or mutate a table after clear', function(assert) {
-  const { inspector, jsl, workspace_sets_ref } =
-    PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER.createInspectorHarness();
-  const execution = jsl.inter.execution = { generation: 0 };
-  const edits = [];
-  jsl._eval = () => {
-    execution.generation++;
-    delete jsl.context.value;
-    delete jsl.context.table;
-    return 42;
-  };
-  jsl.context.value = 1;
-  const edited = inspector.inspectSetVariable('value', [], 'clear(), 42');
-  jsl.context.table = {
-    VariableNames: ['sample'], getVariable: () => [1], setVariable: (...args) => edits.push(args)
-  };
-  const added = inspector.inspectTableAction('table', 'addvar', { name: 'newColumn', expression: 'clear(), 42' });
-  assert.equal(edited, false);
-  assert.equal(added, false);
-  assert.deepEqual(jsl.context, {});
-  assert.deepEqual(edits, []);
-  assert.equal(workspace_sets_ref(), 0);
-}, { tags: ['unit', 'inspector'] });
+  const inspector = jsl.inter.inspector;
+  jsl.context.guiInspectorValue = 1;
+  try {
+    assert.equal(inspector.inspectSetVariable('guiInspectorValue', [], 'jsl.clear(), 42'), false);
+    assert.equal(Object.hasOwn(jsl.context, 'guiInspectorValue'), false);
+    const original = table({ sample: [1] });
+    jsl.context.guiInspectorTable = original;
+    assert.equal(inspector.inspectTableAction('guiInspectorTable', 'addvar',
+      { name: 'newColumn', expression: 'jsl.clear(), 42' }), false);
+    assert.equal(Object.hasOwn(jsl.context, 'guiInspectorTable'), false);
+    assert.deepEqual(original.VariableNames, ['sample']);
+    assert.deepEqual(original.getVariable('sample'), [1]);
+  } finally {
+    delete jsl.context.guiInspectorValue;
+    delete jsl.context.guiInspectorTable;
+  }
+}, { tags: ['command-window', 'inspector'], timeout_ms: 30000 });
 
-tests.add('inspectSetVariable supports custom setCell branch', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER.createInspectorHarness();
-  var calls = [];
-  harness.jsl.context.tbl = {
-    setCell: function(row, col, value) {
-      calls.push([row, col, value]);
-    }
-  };
-
-  var ok = harness.inspector.inspectSetVariable('tbl', [2, 'name'], '"abc"');
-  assert.equal(ok, true);
-  assert.deepEqual(calls, [[2, 'name', 'abc']]);
-}, { tags: ['unit', 'inspector'] });
-
-tests.add('inspectTableAction handles add/rename/remove/copy actions', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER.createInspectorHarness();
-  var added = null;
-  var renamed_table = { marker: 'renamed' };
-  var removed_table = { marker: 'removed' };
-
-  harness.jsl.context.T = {
-    VariableNames: ['a'],
-    getVariable: function() {
-      return [1, 2, 3];
-    },
-    height: function() {
-      return 3;
-    },
-    setVariable: function(name, values) {
-      added = [name, values];
-    },
-    renamevars: function() {
-      return renamed_table;
-    },
-    removevars: function() {
-      return removed_table;
-    }
-  };
-
-  assert.equal(harness.inspector.inspectTableAction('T', 'addvar', {
-    name: 'new_col',
-    expression: '5'
-  }), true);
-  assert.deepEqual(added, ['new_col', [5, 5, 5]]);
-
-  assert.equal(harness.inspector.inspectTableAction('T', 'renamevar', {
-    old_name: 'a',
-    new_name: 'b'
-  }), true);
-  assert.equal(harness.jsl.context.T, renamed_table);
-
-  harness.jsl.context.T = {
-    VariableNames: ['a'],
-    getVariable: function() {
-      return [1];
-    },
-    setVariable: function() {},
-    removevars: function() {
-      return removed_table;
-    }
-  };
-  assert.equal(harness.inspector.inspectTableAction('T', 'removevar', {
-    names: 'a'
-  }), true);
-  assert.equal(harness.jsl.context.T, removed_table);
-
-  harness.jsl.context.T = {
-    VariableNames: ['a'],
-    getVariable: function() {
-      return [1];
-    },
-    setVariable: function() {}
-  };
-  assert.equal(harness.inspector.inspectTableAction('T', 'copycsv'), true);
-  assert.deepEqual(harness.monospace, ['a,b\n1,2']);
-}, { tags: ['unit', 'inspector'] });
+tests.add('inspectSetVariable supports custom setCell branch', async function(assert) {
+  const setup = 'globalThis.guiInspectorTable = table({ name: ["one", "two", "three"] });';
+  await InspectorGui.withValues(setup, ['guiInspectorTable'], async () => {
+    const panel = await InspectorGui.show('guiInspectorTable');
+    await InspectorGui.submit(panel, 'tbody tr:nth-child(3) .jslab-inspector-cell-editable', ['"abc"'], true);
+    await InspectorGui.check(assert, function(assert) {
+      assert.deepEqual(guiInspectorTable.getVariable('name'), ['one', 'two', 'abc']);
+    });
+  });
+}, { tags: ['gui', 'inspector'], timeout_ms: 30000 });
 
 tests.add('inspectTableAction returns false on unsupported action', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_INSPECTOR_TEST_HELPER.createInspectorHarness();
-  harness.jsl.context.T = {
-    VariableNames: ['a'],
-    getVariable: function() {
-      return [1];
-    },
-    setVariable: function() {}
-  };
-
-  assert.equal(harness.inspector.inspectTableAction('T', 'unknown-action'), false);
-  assert.ok(harness.errors.length > 0);
-}, { tags: ['unit', 'inspector'] });
+  jsl.context.guiInspectorTable = table({ a: [1] });
+  try {
+    assert.throws(() => jsl.inter.inspector.inspectTableAction('guiInspectorTable', 'unknown-action'),
+      error => error.message.includes('@inspectTableAction:') && error.message.includes('unknown-action'));
+  } finally {
+    delete jsl.context.guiInspectorTable;
+  }
+}, { tags: ['command-window', 'inspector'], timeout_ms: 30000 });
 
 exports.MODULE_TESTS = tests;

@@ -41,12 +41,14 @@ class PRDC_JSLAB_DEV_WEB_SERVER {
    * @param {Object} [options] Listener options.
    * @param {number} [options.port=0] Local port, or zero to allocate one.
    * @param {Function} [options.onRequest] Records an incoming request.
+   * @param {Function} [options.respond] Handles selected requests before static file serving.
    * @returns {Promise<Object>} HTTP server and its base URL.
    */
-  static async listen(folder, { port = 0, onRequest } = {}) {
+  static async listen(folder, { port = 0, onRequest, respond } = {}) {
     const root = await fs.promises.realpath(folder);
     const server = http.createServer((request, response) => {
       onRequest?.(request.url);
+      if(respond?.(request, response)) return;
       void this.serve(root, request, response).catch(() => {
         if(!response.headersSent) response.writeHead(500).end();
         else response.destroy();

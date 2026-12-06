@@ -126,6 +126,7 @@ class PRDC_JSLAB_SIMULATE_DOCUMENT {
     if(parsed.success) {
       obj.loadComponentBindings(obj.editor.getValue());
       obj.model = parsed.model;
+      obj.parsed_model_source = source;
       obj.output.classList.remove('error');
       if(document.getElementById('simulate-parameters-dialog').hidden) {
         obj.parameter_draft = obj.model.parameters.map(obj._parameterDraft.bind(obj));

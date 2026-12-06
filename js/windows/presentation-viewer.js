@@ -290,8 +290,10 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
 
     var init_slide = () => {
       var m = window.location.hash.match(/^#s(\d+)$/);
+      const initial = is_embedded_web ? window.__JSLAB_PRESENTATION_INITIAL_SLIDE__ : undefined;
       var wanted = m ? parseInt(m[1], 10) - 1 :
-        this.current_slide > -1 ? this.current_slide : 0;
+        this.current_slide > -1 ? this.current_slide :
+          Number.isInteger(initial) && initial >= 0 && initial < this.total_slides ? initial : 0;
       this.setSlide(wanted);
     };
     if(document.readyState == 'loading') {
@@ -382,10 +384,10 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
 
   /**
    * Cancels presentation work before its renderer is detached.
-   * @returns {void}
+   * @returns {Promise<void>} Completion of renderer resource cleanup.
    */
   _close() {
-    if(this._lifetime.signal.aborted) return;
+    if(this._lifetime.signal.aborted) return this._close_cleanup;
     this._lifetime.abort();
     this._slide_transition?.abort();
     this._next_slide_preload_token++;
@@ -393,13 +395,15 @@ class PRDC_JSLAB_PRESENTATION_VIEWER {
     clearInterval(this._keepalive);
     this.stopwatch?.stop();
     this.slides.forEach(slide => this._pauseVideos(slide));
-    document.querySelectorAll('img-pdf, plot-json, scene-3d-json').forEach(element => {
+    const releases = Array.from(document.querySelectorAll('img-pdf, plot-json, scene-3d-json'), element => {
       try {
-        element._releaseContent?.();
+        return element._releaseContent?.();
       } catch(error) {
         PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.logPresentationRenderError(element.localName + ':', error);
       }
     });
+    this._close_cleanup = Promise.all(releases).then(() => {});
+    return this._close_cleanup;
   }
 
   /**
@@ -2325,7 +2329,7 @@ class ImagePDF extends PRDC_JSLAB_PRESENTATION_ELEMENT {
 
   /**
    * Cancels canvas rendering and releases the PDF loading task and worker.
-   * @returns {void}
+   * @returns {Promise<void>|undefined} Completion of PDF.js worker cleanup, if needed.
    */
   _disposeContent() {
     const render = this._pdf_render;
@@ -2334,14 +2338,16 @@ class ImagePDF extends PRDC_JSLAB_PRESENTATION_ELEMENT {
     this._pdf_loading = undefined;
     this.pdf = undefined;
     this.src = undefined;
+    let cleanup;
     try {
       render?.cancel();
     } finally {
       if(loading) {
-        void loading.destroy().catch(error =>
+        cleanup = loading.destroy().catch(error =>
           PRDC_JSLAB_PRESENTATION_VIEWER_HELPER.logPresentationRenderError('img-pdf:', error));
       }
     }
+    return cleanup;
   }
 
   /**

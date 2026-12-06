@@ -1,0 +1,10 @@
+CFITSIO 4.7.0 by NASA's High Energy Astrophysics Science Archive Research Center
+Source: https://github.com/HEASARC/cfitsio/tree/cfitsio-4.7.0
+License: licenses/License.txt
+The H-compress, IRAF, and generated parser source files retain their own
+copyright and license notices.
+
+This subset contains the C sources and headers used by the JSLAB FITS WASM
+build in js/dev/build-native-wasm.js. The build uses Emscripten's zlib port and
+applies WASM byte-order settings to a temporary copy of fitsio2.h. The vendored
+source files match the upstream release byte for byte.

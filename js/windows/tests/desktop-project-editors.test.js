@@ -8,7 +8,9 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { PRDC_JSLAB_GUI_TEST_BROWSER } = require('../../dev/gui-test-browser');
+const { PRDC_JSLAB_GUI_TEST_BROWSER } = require('../../../tester/gui/gui-test-browser');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
+const { findLatexPdfText } = require('../../../tester/fixtures/latex-worker');
 const tests = new PRDC_JSLAB_TESTS();
 
 /**
@@ -58,41 +60,6 @@ class PRDC_JSLAB_DESKTOP_PROJECT_EDITORS_TEST_HELPER {
 if(globalThis.gui_desktop) {
   const tags = ['gui', 'electron', 'integration'];
 
-  tests.add('Command Window finds presentation commands and clears the argument hint after input is cleared', async function(assert) {
-    const main = gui_desktop.main;
-    await main.evaluate(() => {
-      const input = win_main.command_window.code_input;
-      input.setValue('presentation');
-      input.setCursor(0, 'presentation'.length);
-      input.focus();
-      CodeMirror.commands.autocomplete(input, null, { completeSingle: false });
-    });
-    await main.waitFor(() => [...document.querySelectorAll('.CodeMirror-hint')]
-      .some(hint => hint.textContent === 'makeOnlinePresentation'), 'autocomplete includes makeOnlinePresentation');
-    await main.evaluate(() => {
-      const input = win_main.command_window.code_input;
-      input.closeHint();
-      input.setValue('Math.unc');
-      input.setCursor(0, 'Math.unc'.length);
-      CodeMirror.commands.autocomplete(input, null, { completeSingle: false });
-    });
-    await main.waitFor(() => [...document.querySelectorAll('.CodeMirror-hint')]
-      .some(hint => hint.textContent === 'trunc'), 'property autocomplete finds Math.trunc');
-    await main.evaluate(() => {
-      const input = win_main.command_window.code_input;
-      input.closeHint();
-      input.setValue('makeOnlinePresentation(');
-      input.setCursor(0, 'makeOnlinePresentation('.length);
-      CodeMirror.commands.autocomplete(input, null, { completeSingle: false });
-    });
-    await main.waitFor(() => document.querySelector('.jslab-argument-hint')?.textContent.includes('makeOnlinePresentation'),
-      'argument signature displayed');
-    await main.evaluate(() => {
-      win_main.command_window.code_input.setValue('');
-    });
-    assert.equal(await main.evaluate(() => document.querySelector('.jslab-argument-hint') === null), true);
-  }, { tags, timeout_ms: 50000 });
-
   tests.add('Presentation Editor opens a new project and renders the slides with empty CSS and JavaScript', async function(assert) {
     const project = path.join(gui_desktop_profile, 'desktop-presentation-project');
     assert.equal(await gui_desktop.sandbox.evaluate(async root => Boolean(await createPresentation(root)), project), true);
@@ -134,15 +101,17 @@ if(globalThis.gui_desktop) {
       assert.ok(suggestions.items?.includes('querySelector'), JSON.stringify(suggestions));
       await editor.waitFor(() => [...document.querySelectorAll('.CodeMirror-hint')]
         .some(hint => hint.textContent === 'querySelector'), 'Presentation Editor finds DOM properties by substring');
+      await editor.waitFor(() => presentation_editor.hasUnsavedChanges(), 'the Presentation Editor has a script draft');
       await gui_desktop.main.evaluate(() => win_main.platform.host.send('MainProcess', 'focus-win'));
       await gui_desktop.main.waitFor(async () => (await win_main.platform.host.invoke('JSLAB_DESKTOP_GUI_TEST_FOREGROUND'))
         .endsWith('/main.html'), 'Command Window activation');
-      await gui_desktop.main.evaluate(() => win_main.close());
-      await editor.waitFor(() => presentation_editor.close_requested, 'Presentation Editor intercepts application close');
+      await gui_desktop.main.click('#win-close');
+      await editor.waitVisible('#close-dialog-cont');
       await gui_desktop.main.waitFor(async () => (await win_main.platform.host.invoke('JSLAB_DESKTOP_GUI_TEST_FOREGROUND'))
         .endsWith('/presentation-editor.html'), 'Presentation Editor requests foreground activation');
-      await editor.evaluate(() => document.getElementById('close-dialog-cancel').click());
-      await editor.waitFor(() => !presentation_editor.close_requested, 'Presentation Editor cancels application close');
+      await editor.click('#close-dialog-cancel');
+      await editor.waitVisible('#close-dialog-cont', false);
+      await gui_desktop.main.waitFor(() => !win_main._closing, 'the Main window accepts input after cancelled close');
       await editor.evaluate(() => presentation_editor.js_editor.code_editor.setValue(''));
     } finally {
       await editor.close();
@@ -229,12 +198,13 @@ if(globalThis.gui_desktop) {
       await gui_desktop.main.evaluate(() => win_main.platform.host.send('MainProcess', 'focus-win'));
       await gui_desktop.main.waitFor(async () => (await win_main.platform.host.invoke('JSLAB_DESKTOP_GUI_TEST_FOREGROUND'))
         .endsWith('/main.html'), 'Command Window activation');
-      await gui_desktop.main.evaluate(() => win_main.close());
+      await gui_desktop.main.click('#win-close');
       await editor.waitFor(() => !document.getElementById('close-dialog-cont').hidden, 'LaTeX Editor intercepts application close');
       await gui_desktop.main.waitFor(async () => (await win_main.platform.host.invoke('JSLAB_DESKTOP_GUI_TEST_FOREGROUND'))
         .endsWith('/latex-editor.html'), 'LaTeX Editor requests foreground activation');
-      await editor.evaluate(() => document.getElementById('close-dialog-cancel').click());
-      await editor.waitFor(() => document.getElementById('close-dialog-cont').hidden, 'close cancelled');
+      await editor.click('#close-dialog-cancel');
+      await editor.waitVisible('#close-dialog-cont', false);
+      await gui_desktop.main.waitFor(() => !win_main._closing, 'the Main window accepts input after cancelled close');
       await editor.evaluate(() => document.querySelector('#code .CodeMirror').CodeMirror.undo());
     } finally {
       await editor.close();
@@ -242,14 +212,22 @@ if(globalThis.gui_desktop) {
   }, { tags, timeout_ms: 45000 });
 
   tests.add('LaTeX Editor compiles through the installed toolchain and synchronizes the real source and PDF', async function(assert) {
-    const { root, editor } = await PRDC_JSLAB_DESKTOP_PROJECT_EDITORS_TEST_HELPER.openLatex('desktop-latex-build');
+    const { root, editor } = await PRDC_JSLAB_DESKTOP_PROJECT_EDITORS_TEST_HELPER.openLatex('desktop latex build');
     try {
       const tools = await editor.evaluate(() => latexHost.request('detect', 'pdflatex'));
       if(tools.missing.length) assert.skip('Install a desktop TeX toolchain for this test: ' + tools.missing.join(', '));
-      const script = await gui_desktop.sandbox.evaluate(async source => compileLatex(source), path.join(root, 'main.tex'));
-      assert.equal(script?.ok, true, script?.log);
-      assert.equal(script?.pdf, path.join(root, 'main.pdf'));
-      await editor.evaluate(() => document.getElementById('compile').click());
+      await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+        name: 'compile the LaTeX project from the visible Command Window',
+        timeout_ms: 60000,
+        fun: async function(assert, root) {
+          const result = await compileLatex(pathJoin(root, 'main.tex'));
+          assert.equal(result?.ok, true, result?.log);
+          assert.equal(result?.pdf, pathJoin(root, 'main.pdf'));
+        }
+      }, assert, root);
+      await editor.send('Page.bringToFront');
+      await editor.waitFor(() => document.hasFocus(), 'the native LaTeX Editor receives input after the workspace build');
+      await editor.click('#compile');
       await editor.waitFor(() => !document.getElementById('compile').disabled &&
         !!document.querySelector('#pdf-scroll .textLayer span'), 'TeX build and PDF.js text layer', 60000);
       const pdf = await fs.readFile(path.join(root, 'main.pdf'));
@@ -257,36 +235,26 @@ if(globalThis.gui_desktop) {
       assert.ok((await fs.readFile(path.join(root, 'main.log'), 'utf8')).includes('Output written'));
 
       for(const [words, file, line] of [['Open any file', 'figures.tex', 3], ['This project demonstrates', 'main.tex', 9]]) {
-        await editor.evaluate(words => {
-          const text = [...document.querySelectorAll('#pdf-scroll .textLayer span')].find(span => span.textContent.includes(words));
-          const bounds = text.getBoundingClientRect();
-          text.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true,
-            clientX: bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2 }));
-          document.getElementById('reverse').click();
-        }, words);
+        await editor.click(await findLatexPdfText(editor, words));
+        await editor.click('#reverse');
         await editor.waitFor((file, line) => document.getElementById('source-title').textContent === file &&
           document.querySelector('#code .CodeMirror').CodeMirror.getCursor().line === line,
         'SyncTeX landed on ' + file, 12000, file, line);
       }
       await editor.waitFor(() => !!document.querySelector('.latex-source-hit'), 'SyncTeX source line is highlighted');
-      await editor.evaluate(() => {
-        const source = document.querySelector('#code .CodeMirror').CodeMirror;
-        source.setCursor(source.getCursor().line + 1, 0);
-      });
+      await editor.press('Home');
+      await editor.press('ArrowLeft');
       await editor.waitFor(() => !document.querySelector('.latex-source-hit'), 'source highlight clears when the cursor changes lines');
-      await editor.evaluate(() => {
-        const source = document.querySelector('#code .CodeMirror').CodeMirror;
-        source.setCursor(source.getCursor().line - 1, 0);
-        document.getElementById('forward').click();
-      });
+      await editor.press('ArrowRight');
+      await editor.click('#forward');
       await editor.waitFor(() => !!document.querySelector('#pdf-scroll .latex-pdf-hit'), 'source position highlighted in PDF');
-      await editor.evaluate(() => {
-        document.querySelector('#code .CodeMirror').CodeMirror.replaceRange('\\UnknownDesktopTexCommand\n', { line: 0, ch: 0 });
-        document.querySelector('#project-tree button[data-file="main.log"]').click();
-      });
+      await editor.click('#code .CodeMirror-lines');
+      await editor.press('Home', 2);
+      await editor.type('\\UnknownDesktopTexCommand\n');
+      await editor.click('#project-tree button[data-file="main.log"]');
       await editor.waitFor(() => document.getElementById('asset-text').textContent.includes('Output written'),
         'successful build log shown as text');
-      await editor.evaluate(() => document.getElementById('compile').click());
+      await editor.click('#compile');
       await editor.waitFor(() => !document.getElementById('compile').disabled &&
         !document.getElementById('compiler-messages').hidden &&
         document.getElementById('latex-errors').textContent.includes('Undefined control sequence'),
@@ -294,7 +262,7 @@ if(globalThis.gui_desktop) {
       assert.deepEqual(await fs.readFile(path.join(root, 'main.pdf')), pdf);
       assert.ok((await fs.readFile(path.join(root, 'main.log'), 'utf8')).includes('Undefined control sequence'));
       assert.ok(await editor.evaluate(() => document.getElementById('asset-text').textContent.includes('Undefined control sequence')));
-      await editor.evaluate(() => document.querySelector('#latex-errors li button').click());
+      await editor.click('#latex-errors li button');
       await editor.waitFor(() => document.getElementById('source-title').textContent === 'main.tex' &&
         document.querySelector('#code .CodeMirror').CodeMirror.getCursor().line === 0, 'compiler error links to source');
     } finally {

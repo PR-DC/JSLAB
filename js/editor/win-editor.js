@@ -49,6 +49,7 @@ class PRDC_JSLAB_WIN_EDITOR {
     this.editor = new PRDC_JSLAB_EDITOR(this);
     this.script_manager = new PRDC_JSLAB_EDITOR_SCRIPT_MANAGER(this);
     const debugger_host = {
+      platform: platform.kind,
       closeMenu: () => this.editor_more_popup?.close(),
       currentString: id => language.currentString(id),
       open: () => this.debugger_pane.toggle(), error: message => this.editor.errorInternal(message),
@@ -85,11 +86,9 @@ class PRDC_JSLAB_WIN_EDITOR {
 
     // Events
     // --------------------
-    // Toggle DevTools
+    // Interrupt execution when Ctrl+C has no selected text to copy.
     document.addEventListener("keydown", function(e) {
-      if(e.key == "F12") {
-        host.send("MainProcess", "toggle-dev-tools");
-      } else if(e.ctrlKey && e.key.toLowerCase() == 'c') {
+      if(e.ctrlKey && e.key.toLowerCase() == 'c') {
         if(obj.getSelectionText() == "") {
           // No selected text
           obj.editor.dispInternal(language.string(89));

@@ -4,280 +4,301 @@
  * PR-DC, Republic of Serbia
  * info@pr-dc.com
  */
-const path = require('path');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const { guiTest } = require('../../dev/component-test-utils');
-const { root } = require('../../dev/gui-test-fixture');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 var tests = new PRDC_JSLAB_TESTS();
-if(!globalThis.__JSLAB_GUI_COMPONENT__) {
-  exports.MODULE_TESTS = tests;
-  return;
-}
-
-guiTest(tests, 'blank', 'Reusable animation controls follow time, seek, change speed, loop and dispose', [], function(assert, fixture) {
-  var { PRDC_JSLAB_UI } = fixture.load(path.join(root, 'js/windows/ui.js'));
-  var ui = new PRDC_JSLAB_UI(fixture.document);
-  var now = 0, running = false, tick, frames = [];
-  var timer = { start: () => { running = true; return true; }, stop: () => { running = false; }, isRunning: () => running };
-  var controls = ui.animation({ time: [5, 5.1, 5.4, 6], clock: { now: () => now },
-    createTimer: callback => { tick = callback; return timer; },
-    onFrame: (index, time) => frames.push([index, time]), language: { currentString: id => String(id) } });
-  assert.equal(controls.index, 0);
-  controls.play();
-  now = 520;
-  tick();
-  assert.equal(controls.index, 2);
-  controls.setSpeed(2);
-  now = 820;
-  tick();
-  assert.equal(controls.index, 3);
-  assert.equal(controls.playing, false);
-  controls.setLoop(true).play();
-  assert.equal(controls.index, 0);
-  now = 2070;
-  tick();
-  assert.equal(controls.index, 2);
-  controls.pause().seek(1).setSpeed(3);
-  assert.equal(controls.index, 1);
-  assert.equal(controls.speed, 3);
-  assert.equal(controls.playing, false);
-  var slider = fixture.query('.ui-animation-slider');
-  slider.value = '2';
-  slider.dispatchEvent(new fixture.window.Event('input'));
-  assert.equal(controls.index, 2);
-  var speed = fixture.query('.ui-animation-speed');
-  speed.value = '0.5';
-  speed.dispatchEvent(new fixture.window.Event('change'));
-  assert.equal(controls.speed, .5);
-  fixture.query('.ui-animation-play').click();
-  assert.equal(controls.playing, true);
-  fixture.query('.ui-animation-play').click();
-  assert.equal(controls.playing, false);
-  assert.ok(frames.length >= 5);
-  controls.dispose();
-  assert.equal(fixture.document.querySelector('.ui-animation'), null);
-  controls.play();
-  assert.equal(controls.playing, false);
-});
-
-guiTest(tests, 'blank', 'Window animation timers ignore ticks from a paused or restarted run', [], function(assert, fixture) {
-  const { PRDC_JSLAB_UI } = fixture.load(path.join(root, 'js/windows/ui.js'));
-  const ui = new PRDC_JSLAB_UI(fixture.document);
-  const callbacks = [], cleared = [], frames = [];
-  const { window } = fixture;
-  const { setInterval, clearInterval } = window;
-  let now = 0, controls;
-  window.setInterval = callback => callbacks.push(callback) - 1;
-  window.clearInterval = id => cleared.push(id);
-  try {
-    controls = ui.animation({ time: [0, 1, 2, 3], clock: { now: () => now }, onFrame: index => frames.push(index) });
-    controls.play().pause();
-    now = 1100;
-    callbacks[0]();
-    assert.deepEqual(frames, [0]);
-    controls.play();
-    now = 2200;
-    callbacks[0]();
-    assert.equal(controls.playing, true);
-    assert.deepEqual(frames, [0]);
-    callbacks[1]();
-    assert.deepEqual(frames, [0, 1]);
-    controls.dispose();
-    assert.deepEqual(cleared, [0, 1]);
-  } finally {
-    controls?.dispose();
-    window.setInterval = setInterval;
-    window.clearInterval = clearInterval;
-  }
-});
-
-guiTest(tests, 'blank', 'Playback clamps overflowing intervals on both timer paths', [], function(assert, fixture) {
-  const { PRDC_JSLAB_UI } = fixture.load(path.join(root, 'js/windows/ui.js'));
-  const ui = new PRDC_JSLAB_UI(fixture.document);
-  const { window } = fixture;
-  const { setInterval, clearInterval } = window;
-  const delays = [];
-  const options = { time: [0, 1], interval_ms: 0x80000000, play: true };
-  window.setInterval = (_callback, delay) => { delays.push(delay); return 1; };
-  window.clearInterval = () => {};
-  try {
-    ui.animation(options).dispose();
-    ui.animation({ ...options, interval_ms: Infinity, createTimer: (_callback, delay) => {
-      delays.push(delay);
-      return { start: () => true, stop() {}, isRunning: () => false };
-    } }).dispose();
-  } finally {
-    window.setInterval = setInterval;
-    window.clearInterval = clearInterval;
-  }
-  assert.deepEqual(delays, [0x7fffffff, 0x7fffffff]);
-});
-
-guiTest(tests, 'blank', 'Animation callbacks serialize asynchronous frames and keep the latest seek', [], async function(assert, fixture) {
-  var { PRDC_JSLAB_UI } = fixture.load(path.join(root, 'js/windows/ui.js'));
-  var ui = new PRDC_JSLAB_UI(fixture.document);
-  var release, frames = [];
-  var controls = ui.animation({ time: [0, 1, 2, 3], onFrame: index => {
-    frames.push(index);
-    if(index === 0) {
-      return new Promise(resolve => { release = resolve; });
-    }
-  } });
-  controls.seek(1);
-  controls.seek(3);
-  assert.deepEqual(frames, [0]);
-  release();
-  await fixture.waitFor(() => frames.length == 2, 'latest queued frame');
-  assert.deepEqual(frames, [0, 3]);
-  controls.dispose();
-  assert.throws(() => ui.animation({ time: [1, 0] }));
-  assert.throws(() => ui.animation({ time: [0, 1], speed: 0 }));
-  assert.equal(fixture.document.querySelector('.ui-animation'), null);
-});
-
-guiTest(tests, 'blank', 'Reentrant seeks keep only the latest frame while the invoking frame is active', [], async function(assert, fixture) {
-  const { PRDC_JSLAB_UI } = fixture.load(path.join(root, 'js/windows/ui.js'));
-  const ui = new PRDC_JSLAB_UI(fixture.document);
-  const frames = [];
-  let finish;
-  const first = new Promise(resolve => { finish = resolve; });
-  const controls = ui.animation({ time: [0, 1, 2], onFrame(index, _time, owner) {
-    frames.push(index);
-    if(index === 0) {
-      owner.seek(1).seek(2);
-      return first;
-    }
-  } });
-  try {
-    assert.deepEqual(frames, [0]);
-    assert.equal(controls.index, 2);
-    finish();
-    await fixture.waitFor(() => frames.length === 2, 'latest reentrant frame');
-    assert.deepEqual(frames, [0, 2]);
-  } finally {
-    controls.dispose();
-  }
-});
-
-guiTest(tests, 'blank', 'An animation frame that disposes itself cannot report a late error', [], async function(assert, fixture) {
-  const { PRDC_JSLAB_UI } = fixture.load(path.join(root, 'js/windows/ui.js'));
-  const ui = new PRDC_JSLAB_UI(fixture.document);
-  const errors = [];
-  const controls = ui.animation({ time: [0, 1], onError: error => errors.push(error), onFrame(_index, _time, owner) {
-    owner.dispose();
-    return Promise.reject(Error('Frame completed after disposal'));
-  } });
-  await new Promise(resolve => fixture.window.setTimeout(resolve, 0));
-  assert.deepEqual(errors, []);
-  assert.equal(controls.playing, false);
-  assert.equal(fixture.document.querySelector('.ui-animation'), null);
-});
-
-guiTest(tests, 'blank', 'Disposing animation retires queued playback and late frame errors', [], async function(assert, fixture) {
-  const { PRDC_JSLAB_UI } = fixture.load(path.join(root, 'js/windows/ui.js'));
-  const ui = new PRDC_JSLAB_UI(fixture.document);
-  const frames = [], errors = [];
-  let rejectFrame, tick, now = 0;
-  const timer = { start() {}, stop() {}, isRunning: () => false };
-  const controls = ui.animation({
-    time: [0, 1, 2], clock: { now: () => now },
-    createTimer: callback => { tick = callback; return timer; },
-    onFrame: index => {
-      frames.push(index);
-      return new Promise((_resolve, reject) => { rejectFrame = reject; });
-    },
-    onError: error => errors.push(String(error))
-  });
-  controls.seek(1);
-  controls.dispose();
-  controls.setSpeed(2);
-  now = 2000;
-  tick();
-  rejectFrame(Error('renderer closed during frame'));
-  await new Promise(resolve => fixture.window.setTimeout(resolve, 0));
-  assert.deepEqual(frames, [0]);
-  assert.deepEqual(errors, []);
-  assert.equal(controls.index, 1);
-  assert.equal(controls.speed, 1);
-});
-
-guiTest(tests, 'blank', 'A failed animation time formatter pauses playback and reports the failure', [], function(assert, fixture) {
-  const { PRDC_JSLAB_UI } = fixture.load(path.join(root, 'js/windows/ui.js'));
-  const ui = new PRDC_JSLAB_UI(fixture.document);
-  const errors = [], frames = [];
-  const controls = ui.animation({ time: [0, 1], play: true,
-    formatTime(time) {
-      if(time === 1) throw Error('Time label failed');
-      return String(time);
-    },
-    onFrame: index => frames.push(index), onError: error => errors.push(error.message)
-  });
-  try {
-    controls.seek(1);
-    assert.equal(controls.playing, false);
-    assert.deepEqual(errors, ['Time label failed']);
-    assert.deepEqual(frames, [0]);
-    controls.seek(0);
-    assert.deepEqual(frames, [0, 0]);
-  } finally {
-    controls.dispose();
-  }
-});
-
-guiTest(tests, 'blank', 'An animation error handler rejection is observed without reporting it recursively', [], async function(assert, fixture) {
-  const { PRDC_JSLAB_UI } = fixture.load(path.join(root, 'js/windows/ui.js'));
-  const ui = new PRDC_JSLAB_UI(fixture.document);
-  const console = fixture.window.console;
-  const original_error = console.error;
-  const failures = [], reports = [];
-  const rejected = Promise.reject(Error('Error handler failed'));
-  rejected.catch(() => {});
-  let controls;
-  console.error = error => failures.push(error.message);
-  try {
-    controls = ui.animation({ time: [0, 1], play: true,
-      onFrame(index) { if(index) return Promise.reject(Error('Frame failed')); },
-      onError(error) { reports.push(error.message); return rejected; }
-    });
-    controls.seek(1);
-    await new Promise(resolve => fixture.window.setTimeout(resolve, 0));
-    assert.equal(controls.playing, false);
-    assert.deepEqual(reports, ['Frame failed']);
-    assert.deepEqual(failures, ['Error handler failed']);
-  } finally {
-    controls?.dispose();
-    console.error = original_error;
-  }
-});
-
-guiTest(tests, 'blank', 'An interrupted frame leaves playback available for the shutdown callback', [], function(assert, fixture) {
-  const { PRDC_JSLAB_UI } = fixture.load(path.join(root, 'js/windows/ui.js'));
-  const ui = new PRDC_JSLAB_UI(fixture.document);
-  const errors = [];
-  let cleanup, running = false;
-  const timer = {
-    start() { running = true; },
-    stop() { running = false; },
-    isRunning: () => running
-  };
-  const controls = ui.animation({
-    time: [0, 1], play: true, onError: error => errors.push(error),
-    createTimer(_tick, _delay, onCleanup) {
-      cleanup = onCleanup;
-      return timer;
-    },
-    onFrame(index) {
-      if(index === 1) throw Object.assign(Error('Execution interrupted.'), { name: 'JslabInterrupted' });
-    }
-  });
-  assert.throws(() => controls.seek(1), /Execution interrupted/);
-  assert.equal(controls.playing, true);
-  timer.stop();
-  cleanup();
-  assert.equal(controls.playing, false);
-  assert.equal(fixture.query('.ui-animation-play').textContent, '\u25b6');
-  assert.deepEqual(errors, []);
-  controls.dispose();
-});
-
 exports.MODULE_TESTS = tests;
+
+if(globalThis.gui_test_app) {
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const slider = '.ui-animation-slider';
+  const playback = '.ui-animation-play';
+  const options = { tags: ['gui', 'animation-control-migration'], timeout_ms: 45000 };
+
+  /** Sets up the real generated-window UI through the Command Window. */
+  async function withAnimationWindow(assert, action) {
+    const title = 'JSLAB animation controls test';
+    const wid = await command.runWorkspaceTest({
+      name: 'open a real window for animation controls',
+      return_value: true,
+      fun: async function(assert, title) {
+        const wid = openWindow('blank.html');
+        try {
+          const win = getWindow(wid);
+          await win.ready;
+          win.dom.title = title;
+          await win.setTitle(title);
+          win.addUI();
+          return wid;
+        } catch(error) {
+          await closeWindow(wid);
+          throw error;
+        }
+      }
+    }, assert, title);
+    try {
+      await command.withManagedWindow(wid, title, async surface => {
+        await surface.waitFor(() => typeof globalThis.ui?.animation === 'function', 'the real animation UI is installed');
+        await action(surface);
+      });
+    } finally {
+      await command.runWorkspaceTest({
+        name: 'close the animation window',
+        fun: async function(assert, wid) { await closeWindow(wid); }
+      }, assert, wid);
+    }
+  }
+
+  tests.add('Animation controls seek, pause, select speed and loop in a live window', async function(assert) {
+    await withAnimationWindow(assert, async surface => {
+      await surface.evaluate(() => {
+        const frames = [];
+        const controls = ui.animation({
+          time: [1, 1.5, 2.5, 4],
+          formatTime: time => 't=' + time,
+          onFrame: index => frames.push(index)
+        });
+        globalThis.gui_animation = { controls, frames };
+      });
+      await surface.click(slider);
+      await surface.press('Home');
+      await surface.press('ArrowRight');
+      assert.equal(await surface.evaluate(() => document.querySelector('.ui-animation-time').textContent), 't=1.5');
+      await surface.selectOption('.ui-animation-speed', '0.5');
+      await surface.click(playback);
+      await surface.waitFor(() => gui_animation.controls.playing, 'playback starts at the selected point');
+      await surface.click(playback);
+      const stopped = await surface.evaluate(async () => {
+        const { controls, frames } = gui_animation;
+        const before = frames.length;
+        await new Promise(resolve => setTimeout(resolve, 300));
+        return !controls.playing && controls.speed === 0.5 && frames.length === before;
+      });
+      assert.equal(stopped, true);
+      await surface.selectOption('.ui-animation-speed', '2');
+      await surface.click(playback);
+      await surface.waitFor(() => gui_animation.controls.index === 3 && !gui_animation.controls.playing,
+        'playback advances to its last sample and stops');
+      assert.equal(await surface.evaluate(() => document.querySelector('.ui-animation-time').textContent), 't=4');
+      await surface.evaluate(() => { gui_animation.controls.setLoop(true); });
+      await surface.click(playback);
+      await surface.waitFor(() => gui_animation.controls.index >= 2 && gui_animation.controls.playing,
+        'the repeating animation advances from the start');
+      await surface.waitFor(() => gui_animation.controls.index === 0 && gui_animation.controls.playing,
+        'the animation crosses the loop boundary without stopping');
+      await surface.click(playback);
+      await surface.evaluate(() => { gui_animation.controls.dispose(); });
+      await surface.waitVisible('.ui-animation', false);
+    });
+  }, options);
+
+  tests.add('Animation keeps the latest slider seek while rendering and ignores errors after disposal', async function(assert) {
+    await withAnimationWindow(assert, async surface => {
+      await surface.evaluate(() => {
+        const state = globalThis.gui_animation = { frames: [], errors: [] };
+        state.controls = ui.animation({
+          time: [0, 0.5, 1, 2],
+          onFrame(index, _time, owner) {
+            state.frames.push(index);
+            if(index === 0) {
+              owner.seek(1).seek(2);
+              return new Promise(resolve => { state.finish = resolve; });
+            }
+            if(index === 3) return new Promise((_resolve, reject) => { state.reject = reject; });
+          },
+          onError: error => state.errors.push(error.message)
+        });
+      });
+      assert.equal(await surface.evaluate(() => gui_animation.controls.index), 2);
+      await surface.click(slider);
+      await surface.press('Home');
+      await surface.press('ArrowRight');
+      await surface.press('End');
+      assert.deepEqual(await surface.evaluate(() => gui_animation.frames), [0]);
+      await surface.evaluate(() => gui_animation.finish());
+      await surface.waitFor(() => gui_animation.frames.at(-1) === 3, 'the latest seek renders after the slow frame');
+      assert.deepEqual(await surface.evaluate(() => gui_animation.frames), [0, 3]);
+      await surface.press('Home');
+      const result = await surface.evaluate(async () => {
+        const { controls, reject, frames, errors } = gui_animation;
+        controls.dispose();
+        reject(Error('Animation test frame settled after disposal'));
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        return { frames, errors, playing: controls.playing };
+      });
+      assert.deepEqual(result, { frames: [0, 3], errors: [], playing: false });
+      await surface.waitVisible('.ui-animation', false);
+    });
+  }, options);
+
+  tests.add('A live animation pauses on a formatter failure and recovers when the user seeks back', async function(assert) {
+    await withAnimationWindow(assert, async surface => {
+      const invalid = await surface.evaluate(() => {
+        const failures = [];
+        for(const options of [{ time: [1, 0] }, { time: [0, 1], speed: 0 }]) {
+          try { ui.animation(options); }
+          catch(error) { failures.push(error.name); }
+        }
+        return failures;
+      });
+      assert.deepEqual(invalid, ['TypeError', 'TypeError']);
+      await surface.evaluate(() => {
+        const state = globalThis.gui_animation = { frames: [], errors: [] };
+        state.controls = ui.animation({
+          time: [0, 5, 10],
+          play: true,
+          formatTime(time) {
+            if(time !== 0) throw Error('Animation label failed');
+            return String(time);
+          },
+          onFrame: index => state.frames.push(index),
+          onError: error => state.errors.push(error.message)
+        });
+      });
+      await surface.click(slider);
+      await surface.waitFor(() => gui_animation.errors.length === 1 && !gui_animation.controls.playing,
+        'the formatter failure pauses the real control');
+      assert.deepEqual(await surface.evaluate(() => gui_animation.frames), [0]);
+      await surface.press('Home');
+      assert.deepEqual(await surface.evaluate(() => gui_animation.frames), [0, 0]);
+      const disposed = await surface.evaluate(async () => {
+        gui_animation.controls.dispose();
+        const errors = [];
+        const controls = ui.animation({
+          time: [0, 1],
+          onFrame(_index, _time, owner) {
+            owner.dispose();
+            return Promise.reject(Error('Animation frame settled after disposing itself'));
+          },
+          onError: error => errors.push(error.message)
+        });
+        await new Promise(requestAnimationFrame);
+        return { errors, playing: controls.playing };
+      });
+      assert.deepEqual(disposed, { errors: [], playing: false });
+      await surface.waitVisible('.ui-animation', false);
+    });
+  }, options);
+
+  tests.add('An animation interval above the browser timer limit does not accelerate playback', async function(assert) {
+    await withAnimationWindow(assert, async surface => {
+      const result = await surface.evaluate(async () => {
+        const delays = [];
+        const createTimer = (tick, delay) => {
+          delays.push(delay);
+          let id;
+          return {
+            start() { id = setInterval(tick, delay); return true; },
+            stop() { clearInterval(id); id = undefined; },
+            isRunning() { return id !== undefined; }
+          };
+        };
+        const options = { time: [0, 0.01], interval_ms: 0x80000000 };
+        const native = ui.animation(options);
+        const supplied = ui.animation({ ...options, interval_ms: Infinity, createTimer });
+        try {
+          native.play();
+          supplied.play();
+          await new Promise(resolve => setTimeout(resolve, 120));
+          return { delays, frames: [native.index, supplied.index], playing: [native.playing, supplied.playing] };
+        } finally {
+          native.dispose();
+          supplied.dispose();
+        }
+      });
+      assert.deepEqual(result, { delays: [0x7fffffff], frames: [0, 0], playing: [true, true] });
+    });
+  }, options);
+
+  tests.add('Interrupting the workspace pauses figure playback and keeps the figure available', async function(assert) {
+    const { main } = gui_test_app;
+    const fid = 713;
+    try {
+      const figureWindow = await command.runWorkspaceTest({
+        name: 'open a real figure with workspace-backed playback',
+        return_value: true,
+        fun: async function(assert, fid) {
+          figure(fid);
+          await plot({ x: [0, 1], y: [1, 2] }).ready;
+          const controls = await jsl.inter.gui.animationControls(fid, { time: [0, 1, 30], formatTime: String });
+          const owner = jsl.inter.figures.getFigure(fid);
+          const range = owner.dom.querySelector('.ui-animation-slider');
+          const state = globalThis.gui_animation_interrupt = { controls, userInputs: 0, browserInputs: 0 };
+          onSliderInput(range, () => state.userInputs++);
+          if(jsl.inter.execution.remote_ui) range.addEventListener('input', () => state.browserInputs++);
+          return { wid: owner.wid, title: owner.dom.title };
+        }
+      }, assert, fid);
+      await command.withManagedWindow(figureWindow.wid, figureWindow.title, async surface => {
+        const waitForBrowserListeners = async (total, components) => {
+          if(globalThis.gui_desktop) return;
+          await surface.waitFor((slider, total, components) => {
+            const entries = [...parent.jslab_web.worker_debugger.remote.listeners].filter(entry => {
+              const target = entry.target.deref();
+              return target?.ownerDocument === document && target.matches(slider);
+            });
+            return entries.length === total && entries.filter(entry => entry.component).length === components;
+          }, 'the browser retains the expected animation slider listeners', 5000, slider, total, components);
+        };
+        await surface.evaluate(slider => {
+          const input = document.querySelector(slider);
+          input.addEventListener('input', () => input.dataset.nativeInput = String(Number(input.dataset.nativeInput || 0) + 1));
+        }, slider);
+        await surface.click(slider);
+        await surface.press('End');
+        await surface.press('Home');
+        const before = await command.runWorkspaceTest({
+          name: 'observe user and browser listeners before stopping playback',
+          return_value: true,
+          fun: async function(assert) {
+            const state = gui_animation_interrupt;
+            await assert.waitFor(() => state.userInputs > 0, 'the workspace slider listener receives input');
+            if(jsl.inter.execution.remote_ui) {
+              await assert.waitFor(() => state.browserInputs > 0, 'the browser bridge delivers the raw listener');
+            }
+            return [state.userInputs, state.browserInputs];
+          }
+        }, assert);
+        await waitForBrowserListeners(4, 3);
+        await surface.click(playback);
+        await surface.waitFor(playback => document.querySelector(playback).textContent === '\u275a\u275a',
+          'figure playback is running', 5000, playback);
+        const started = 'gui-animation-interrupt-running';
+        await command.submitCommand(main, 'disp(' + JSON.stringify(started) + '); while(true) {}');
+        await main.waitFor(started => win_main.evaluating && [...document.querySelectorAll('#command-window-messages .data-in')]
+          .some(row => row.textContent.includes(started)), 'the workspace command is active', 10000, started);
+        await main.evaluate(() => win_main.command_window.code_input.focus());
+        await main.press('c', 2);
+        await main.waitFor(() => !win_main.evaluating, 'the workspace stops after Ctrl+C');
+        await surface.waitFor(playback => document.querySelector(playback).textContent === '\u25b6',
+          'the workspace timer cleanup returns the button to Play', 5000, playback);
+        await waitForBrowserListeners(1, 1);
+        const nativeInputs = await surface.evaluate(slider => Number(document.querySelector(slider).dataset.nativeInput), slider);
+        await surface.click(slider);
+        await surface.press('End');
+        await surface.waitFor((slider, nativeInputs) => Number(document.querySelector(slider).dataset.nativeInput) > nativeInputs &&
+            document.querySelector('.ui-animation-time').textContent === '30',
+          'the native listener and component seek still work after interruption', 5000, slider, nativeInputs);
+        await command.runWorkspaceTest({
+          name: 'verify workspace listeners retired and dispose the remaining animation controls',
+          fun: function(assert, before) {
+            const { controls, userInputs, browserInputs } = gui_animation_interrupt;
+            assert.deepEqual([userInputs, browserInputs], before);
+            assert.equal(controls.index, 2);
+            controls.dispose();
+          }
+        }, assert, before);
+        await surface.waitVisible('.ui-animation', false);
+        await waitForBrowserListeners(0, 0);
+      });
+    } finally {
+      if(await main.evaluate(() => win_main.evaluating)) {
+        await main.evaluate(() => win_main.command_window.code_input.focus());
+        await main.press('c', 2);
+      }
+      await command.runCommand(main, 'delete globalThis.gui_animation_interrupt;\n' +
+        'if(jsl.inter.figures.getFigure(' + fid + ')) await jsl.inter.figures.closeFigure(' + fid + ');',
+        'gui-animation-interrupt-figure-closed');
+    }
+  }, { ...options, tags: [...options.tags, 'animation-interrupt-migration'] });
+}

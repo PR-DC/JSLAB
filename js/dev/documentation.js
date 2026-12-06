@@ -205,19 +205,14 @@ class PRDC_JSLAB_DEV_DOCUMENTATION_HELPER {
       console.log(' Run ' + (i + 1) + '/' + passes);
       try {
         cp.execFileSync('pdflatex', ['-interaction=nonstopmode', '-halt-on-error', name + '.tex'],
-          { cwd: dir, windowsHide: true, timeout: 120000 });
+          { cwd: dir, windowsHide: true, timeout: 900000, maxBuffer: 8 * 1024 * 1024 });
       } catch(error) {
-        if(!fs.existsSync(dir + name + '.pdf') || (error.output &&
-            error.output.toString().trim().split('\n').pop().toLowerCase().includes('fatal'))) {
-          console.log(' LaTeX compile failed! Add path to pdflatex to environment variables and try again with MiKTeX 24.1 or later. Output: ');
-          console.log(error.output ? error.output.toString() : error);
-          break;
-        }
+        const diagnostics = [error.stdout, error.stderr].filter(Boolean).join('\n').trim().split('\n');
+        throw new Error('LaTeX pass ' + (i + 1) + ' failed for ' + name + '.\n' + diagnostics.slice(-25).join('\n'),
+          { cause: error });
       }
     }
-    if(fs.existsSync(dir + name + '.pdf')) {
-      fs.copyFileSync(dir + name + '.pdf', 'docs/' + name + '.pdf');
-    }
+    fs.copyFileSync(path.join(dir, name + '.pdf'), path.join('docs', name + '.pdf'));
   }
 
   /**
@@ -277,3 +272,12 @@ exports.renderMarkdownReference = PRDC_JSLAB_DEV_DOCUMENTATION_HELPER.renderMark
 exports.compilePdf = PRDC_JSLAB_DEV_DOCUMENTATION_HELPER.compilePdf;
 
 exports.sourceFiles = PRDC_JSLAB_DEV_DOCUMENTATION_HELPER.sourceFiles;
+
+if(require.main === module) {
+  // JSDoc 4 serializes AST defaults and cannot stringify BigInt literals.
+  // Scope the conversion to the JSDoc subprocess and retain the literal's precision.
+  BigInt.prototype.toJSON = function() {
+    return this.toString() + 'n';
+  };
+  require('jsdoc/jsdoc.js');
+}

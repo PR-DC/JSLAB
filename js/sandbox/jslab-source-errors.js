@@ -18,6 +18,21 @@ class PRDC_JSLAB_SOURCE_ERRORS {
     this.evaluator = evaluator;
     this.objects = new WeakMap();
     this.primitives = new Map();
+    this.require_callers = new WeakMap();
+  }
+
+  /**
+   * Keeps the native require call site when the loader fills the original stack.
+   * @param {*} error Original require failure.
+   * @param {Function} requireFunction Require wrapper to omit from the captured stack.
+   * @returns {void}
+   */
+  captureRequireCaller(error, requireFunction) {
+    if(error?.code !== 'MODULE_NOT_FOUND' || this.require_callers.has(error)) return;
+    const caller = {};
+    Error.captureStackTrace(caller, requireFunction);
+    const stack = caller.stack;
+    if(typeof stack === 'string') this.require_callers.set(error, stack);
   }
 
   /**
@@ -170,22 +185,19 @@ class PRDC_JSLAB_SOURCE_ERRORS {
     const seen = new Set();
     const consumers = new Map();
     try {
-      for(const line of raw_stack.split(/\r?\n/).slice(0, 100)) {
-        const parsed = this.parseFrame(line);
-        if(!parsed) {
-          continue;
+      for(const stack of [raw_stack, this.require_callers.get(error)]) {
+        if(!stack || frames.length) continue;
+        for(const line of stack.split(/\r?\n/).slice(0, 100)) {
+          const parsed = this.parseFrame(line);
+          if(!parsed) continue;
+          const mapped = await this.mapFrame(parsed, consumers);
+          if(!mapped.mapped && (/^node:/.test(mapped.path) || /[\\/]js[\\/]sandbox[\\/]/.test(mapped.path) ||
+              /\/js\/(debug-worker|sandbox-frame)\.js$/.test(mapped.path))) continue;
+          const key = mapped.path + ':' + mapped.line + ':' + mapped.column + ':' + mapped.function_name;
+          if(seen.has(key)) continue;
+          seen.add(key);
+          frames.push(mapped);
         }
-        const mapped = await this.mapFrame(parsed, consumers);
-        if(!mapped.mapped && (/^node:/.test(mapped.path) || /[\\/]js[\\/]sandbox[\\/]/.test(mapped.path) ||
-            /\/js\/(debug-worker|sandbox-frame)\.js$/.test(mapped.path))) {
-          continue;
-        }
-        const key = mapped.path + ':' + mapped.line + ':' + mapped.column + ':' + mapped.function_name;
-        if(seen.has(key)) {
-          continue;
-        }
-        seen.add(key);
-        frames.push(mapped);
       }
     } finally {
       for(const consumer of consumers.values()) {

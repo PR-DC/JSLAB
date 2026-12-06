@@ -582,7 +582,7 @@ class PRDC_JSLAB_LIB_CONVERSION {
     const { env } = this.jsl.inter;
     let data = env.readFileSync(file_path_in);
     if(data === false && !env.pathIsAbsolute(file_path_in)) {
-      data = env.readFileSync(env.pathJoin(this.jsl.app_path, file_path_in));
+      data = env.readFileSync(env.pathJoin(this.jsl.app_path || '/', file_path_in));
     }
     if(data === false) return false;
     const url = URL.createObjectURL(new Blob([data]));

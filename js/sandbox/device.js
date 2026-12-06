@@ -44,6 +44,10 @@ class PRDC_JSLAB_LIB_DEVICE {
   constructor(jsl) {
     var obj = this;
     this.jsl = jsl;
+    this._ble_connections = new WeakMap();
+    this._ble_characteristics = new WeakMap();
+    this._ble_descriptors = new WeakSet();
+    this._ble_devices = new Map();
 
     this._camera_resolutions = [
       { "label": "4K (UHD)", "width": 3840, "height": 2160, "ratio": "16:9" },
@@ -54,6 +58,323 @@ class PRDC_JSLAB_LIB_DEVICE {
       { "label": "240p (QVGA)", "width": 320, "height": 240, "ratio": "4:3" },
       { "label": "144p (QCIF)", "width": 176, "height": 144, "ratio": "4:3" },
     ];
+  }
+
+  /**
+   * Lists nearby devices in Electron or devices already granted to the browser.
+   * @param {number|Object} [options] Scan duration in seconds or options with Timeout and Services.
+   * @returns {Promise<Object>} Device table with names, identifiers, RSSI, and desktop addresses and advertisements when available.
+   */
+  async blelist(options = {}) {
+    if(typeof options === 'number') options = { Timeout: options };
+    const { env, execution, table } = this.jsl.inter;
+    const bluetooth = env.requestBluetooth ? undefined : this._bluetooth();
+    const { request, timeout } = this._bluetoothOptions(options, true);
+    const signal = execution?.signal();
+    signal?.throwIfAborted();
+    if(!env.requestBluetooth && typeof bluetooth.getDevices !== 'function') {
+      throw new Error(/* lang-fixed */ 'This browser does not expose its granted Bluetooth devices.');
+    }
+    const devices = env.requestBluetooth ? await env.requestBluetooth(undefined, request, timeout, signal) :
+      (await bluetooth.getDevices()).map(device => ({ Name: device.name ?? '', Id: device.id }));
+    signal?.throwIfAborted();
+    const desktop = ['win32', 'darwin', 'linux'].includes(env.platform);
+    const rows = devices.map(device => {
+      const row = { Name: device.Name, Id: device.Id, RSSI: device.RSSI ?? NaN };
+      if(desktop) {
+        row.Address = device.Address ?? '';
+        row.Advertisement = device.Advertisement ?? null;
+      }
+      return row;
+    });
+    return table.struct2table(rows, { VariableNames: desktop ? ['Name', 'Id', 'RSSI', 'Address', 'Advertisement'] : ['Name', 'Id', 'RSSI'] });
+  }
+
+  /**
+   * Connects to a Bluetooth Low Energy device and discovers authorized services.
+   * @param {string} [identifier] Device ID, name or desktop address. Omit to open the browser chooser.
+   * @param {Object} [options] Timeout in seconds and Services to authorize.
+   * @returns {Promise<Object>} Connection with its name, ID, services and disconnect method.
+   */
+  async ble(identifier, options = {}) {
+    const { env, execution } = this.jsl.inter;
+    const bluetooth = env.requestBluetooth ? undefined : this._bluetooth();
+    if(identifier !== undefined && (typeof identifier !== 'string' || !identifier.length)) {
+      throw new TypeError(/* lang-fixed */ 'Specify the Bluetooth device ID or name.');
+    }
+    const { request, timeout } = this._bluetoothOptions(options);
+    const signal = execution?.signal();
+    signal?.throwIfAborted();
+    let device;
+    if(env.requestBluetooth) {
+      device = await env.requestBluetooth(identifier ?? null, request, timeout, signal);
+    } else if(identifier === undefined) {
+      device = await bluetooth.requestDevice(request);
+    } else {
+      const devices = typeof bluetooth.getDevices === 'function' ? await bluetooth.getDevices() : [];
+      device = devices.find(entry => entry.id === identifier);
+      if(!device) {
+        const matching_names = devices.filter(entry => entry.name === identifier);
+        if(matching_names.length > 1) throw new Error(/* lang-fixed */ 'More than one Bluetooth device has that name. Use its Id.');
+        device = matching_names[0] ?? await bluetooth.requestDevice({ ...request, acceptAllDevices: false,
+          filters: [{ name: identifier }] });
+      }
+    }
+    signal?.throwIfAborted();
+    if(!device?.gatt) throw new Error(/* lang-fixed */ 'The selected Bluetooth device has no GATT interface.');
+    const existing = this._ble_devices.get(device.id);
+    if(existing) {
+      if(existing.closed) throw new Error(/* lang-fixed */ 'The Bluetooth device is still disconnecting.');
+      return existing.ready;
+    }
+
+    const state = { server: device.gatt, channels: new Map(), closed: false, connecting: true };
+    const connection = {
+      Name: device.name ?? '',
+      Id: device.id,
+      Services: [],
+      get Connected() { return !state.closed && state.server.connected; },
+      disconnect: () => close()
+    };
+    const close = () => {
+      if(state.closed) return;
+      state.closed = true;
+      device.removeEventListener('gattserverdisconnected', close);
+      for(const channel of state.channels.values()) channel.release();
+      state.channels.clear();
+      if(!state.connecting) this._ble_devices.delete(device.id);
+      release();
+      if(state.server.connected || state.connecting) state.server.disconnect();
+    };
+    const release = this.jsl.addForCleanup(connection, close);
+    device.addEventListener('gattserverdisconnected', close);
+    this._ble_connections.set(connection, state);
+    this._ble_devices.set(device.id, state);
+    state.ready = (async () => {
+      try {
+        await state.server.connect();
+        if(state.closed) {
+          state.server.disconnect();
+          throw new Error(/* lang-fixed */ 'The Bluetooth connection was closed.');
+        }
+        signal?.throwIfAborted();
+        const services = env.bluetoothServices ? await env.bluetoothServices(state.server) :
+          (await state.server.getPrimaryServices()).map(service => ({ UUID: service.uuid }));
+        if(state.closed) throw new Error(/* lang-fixed */ 'The Bluetooth connection was closed.');
+        signal?.throwIfAborted();
+        connection.Services = services;
+        return connection;
+      } catch(error) {
+        close();
+        throw error;
+      } finally {
+        state.connecting = false;
+        if(state.closed) this._ble_devices.delete(device.id);
+      }
+    })();
+    return state.ready;
+  }
+
+  /**
+   * Resolves a service characteristic and its read, write and notification methods.
+   * @param {Object} connection Active connection returned by ble.
+   * @param {string|number} service_id Service UUID or assigned Bluetooth name.
+   * @param {string|number} characteristic_id Characteristic UUID or assigned Bluetooth name.
+   * @returns {Promise<Object>} Characteristic handle.
+   */
+  async characteristic(connection, service_id, characteristic_id) {
+    const state = this._ble_connections.get(connection);
+    const ensureConnected = () => {
+      if(!state || state.closed || !state.server.connected) throw new Error(/* lang-fixed */ 'The Bluetooth connection is closed.');
+    };
+    ensureConnected();
+    const service = await state.server.getPrimaryService(this._bluetoothUuid(service_id));
+    const native = await service.getCharacteristic(this._bluetoothUuid(characteristic_id));
+    ensureConnected();
+    const key = service.uuid + '/' + native.uuid;
+    if(state.channels.has(key)) return state.channels.get(key).handle;
+    const bytes = value => ArrayBuffer.isView(value) ?
+      new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice() :
+      this.jsl.inter.env.bluetoothBytes(value);
+    let callback, subscribed = false, queue = Promise.resolve();
+    const receive = event => {
+      const listener = callback;
+      const value = event.target.value;
+      if(!listener || !value || state.closed) return;
+      const packet = bytes(value);
+      Promise.resolve().then(() => {
+        if(callback === listener && !state.closed) return listener(packet);
+      }).catch(error => this.jsl._console?.error?.(error));
+    };
+    const release = () => {
+      callback = undefined;
+      native.removeEventListener('characteristicvaluechanged', receive);
+      subscribed = false;
+    };
+    const schedule = operation => {
+      const pending = queue.then(operation);
+      queue = pending.catch(() => {});
+      return pending;
+    };
+    const handle = {
+      UUID: native.uuid,
+      ServiceUUID: service.uuid,
+      read: async () => {
+        ensureConnected();
+        return bytes(await native.readValue());
+      },
+      write: async (value, mode) => {
+        ensureConnected();
+        const selected = mode ?? (native.properties.write ? 'withresponse' : 'withoutresponse');
+        if(!['withresponse', 'withoutresponse'].includes(selected)) {
+          throw new RangeError(/* lang-fixed */ 'Use withresponse or withoutresponse for Bluetooth writes.');
+        }
+        value = this._bluetoothWriteBytes(value);
+        if(selected === 'withresponse' && native.properties.write) return native.writeValueWithResponse(value);
+        if(!native.properties.writeWithoutResponse || selected === 'withresponse') {
+          throw new Error(/* lang-fixed */ 'The characteristic does not support the requested write mode.');
+        }
+        return native.writeValueWithoutResponse(value);
+      },
+      subscribe: listener => schedule(async () => {
+        ensureConnected();
+        if(typeof listener !== 'function') throw new TypeError(/* lang-fixed */ 'A Bluetooth notification callback is required.');
+        callback = this.jsl.inter.execution?.wrap(listener) ?? listener;
+        native.addEventListener('characteristicvaluechanged', receive);
+        if(subscribed) return;
+        try {
+          await native.startNotifications();
+          ensureConnected();
+          subscribed = true;
+        } catch(error) {
+          release();
+          throw error;
+        }
+      }),
+      unsubscribe: () => schedule(async () => {
+        callback = undefined;
+        native.removeEventListener('characteristicvaluechanged', receive);
+        if(subscribed && !state.closed && state.server.connected) await native.stopNotifications();
+        subscribed = false;
+      })
+    };
+    state.channels.set(key, { handle, release });
+    this._ble_characteristics.set(handle, { native, ensureConnected, bytes });
+    return handle;
+  }
+
+  /**
+   * Resolves a GATT descriptor on an existing Bluetooth characteristic.
+   * @param {Object} characteristic Characteristic handle.
+   * @param {string|number} descriptor_id Descriptor UUID or assigned name.
+   * @returns {Promise<Object>} Descriptor handle.
+   */
+  async descriptor(characteristic, descriptor_id) {
+    const source = this._ble_characteristics.get(characteristic);
+    if(!source) throw new TypeError(/* lang-fixed */ 'Specify a Bluetooth characteristic handle.');
+    const { native, ensureConnected, bytes } = source;
+    ensureConnected();
+    const descriptor = await native.getDescriptor(this._bluetoothUuid(descriptor_id));
+    ensureConnected();
+    const handle = Object.freeze({
+      UUID: descriptor.uuid,
+      CharacteristicUUID: characteristic.UUID,
+      ServiceUUID: characteristic.ServiceUUID,
+      read: async () => {
+        ensureConnected();
+        const value = await descriptor.readValue();
+        ensureConnected();
+        return bytes(value);
+      },
+      write: async value => {
+        ensureConnected();
+        await descriptor.writeValue(this._bluetoothWriteBytes(value));
+        ensureConnected();
+      }
+    });
+    this._ble_descriptors.add(handle);
+    return handle;
+  }
+
+  /**
+   * Reads the current value of a Bluetooth characteristic or descriptor.
+   * @param {Object} handle Connected characteristic or descriptor handle.
+   * @returns {Promise<Uint8Array>} Bytes returned by the Bluetooth device.
+   */
+  async read(handle) {
+    if(!this._ble_descriptors.has(handle) && !this._ble_characteristics.has(handle)) {
+      throw new TypeError(/* lang-fixed */ 'Specify a Bluetooth characteristic or descriptor handle.');
+    }
+    return handle.read();
+  }
+
+  /**
+   * Writes bytes to a Bluetooth characteristic or descriptor.
+   * @param {Object} handle Connected characteristic or descriptor handle.
+   * @param {ArrayBuffer|ArrayBufferView|number[]} data Bytes to send.
+   * @param {string} [mode] Selects the characteristic write mode.
+   * @returns {Promise<void>} Completion of the write.
+   */
+  async write(handle, data, mode) {
+    if(!this._ble_descriptors.has(handle) && !this._ble_characteristics.has(handle)) {
+      throw new TypeError(/* lang-fixed */ 'Specify a Bluetooth characteristic or descriptor handle.');
+    }
+    return handle.write(data, mode);
+  }
+
+  /**
+   * Copies Bluetooth write data into a validated byte buffer.
+   * @param {ArrayBuffer|ArrayBufferView|number[]} value Bytes supplied by the caller.
+   * @returns {Uint8Array} Independent copy of the bytes.
+   */
+  _bluetoothWriteBytes(value) {
+    if(Array.isArray(value) && Array.from(value).every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
+      return Uint8Array.from(value);
+    }
+    if(ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
+    if(Object.prototype.toString.call(value) === '[object ArrayBuffer]') return new Uint8Array(value).slice();
+    throw new TypeError(/* lang-fixed */ 'Bluetooth writes require byte data.');
+  }
+
+  /**
+   * Gets the workspace's supported Web Bluetooth interface.
+   * @returns {Bluetooth} Interface for the workspace document.
+   */
+  _bluetooth() {
+    const bluetooth = this.jsl.inter.env.navigator?.bluetooth;
+    if(!bluetooth) throw new Error(/* lang-fixed */ 'Web Bluetooth is unavailable in this workspace.');
+    return bluetooth;
+  }
+
+  /**
+   * Validates discovery and service options shared by desktop and browser.
+   * @param {Object} options Bluetooth options.
+   * @param {boolean} [filter=false] Scan only for devices advertising the requested services.
+   * @returns {Object} Request options and timeout in milliseconds.
+   */
+  _bluetoothOptions(options, filter = false) {
+    const { Timeout = 3, Services = [] } = options;
+    const timeout = Math.round(Timeout * 1000);
+    if(typeof Timeout !== 'number' || !Number.isSafeInteger(timeout) || timeout < 1 || timeout > 60000 ||
+        !Array.isArray(Services)) {
+      throw new RangeError(/* lang-fixed */ 'Bluetooth requires a timeout between 0.001 and 60 seconds and a Services array.');
+    }
+    const optionalServices = Services.map(value => this._bluetoothUuid(value));
+    const request = filter && optionalServices.length ? { filters: optionalServices.map(service => ({ services: [service] })), optionalServices } :
+      { acceptAllDevices: true, optionalServices };
+    return { request, timeout };
+  }
+
+  /**
+   * Normalizes short hexadecimal UUID strings for Web Bluetooth.
+   * @param {string|number} value UUID or assigned name.
+   * @returns {string|number} Web Bluetooth UUID input.
+   */
+  _bluetoothUuid(value) {
+    if(typeof value === 'string' && /^[a-f\d]{4}(?:[a-f\d]{4})?$/i.test(value)) return Number.parseInt(value, 16);
+    if(typeof value === 'string' && value.length) return value.toLowerCase();
+    if(Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff) return value;
+    throw new TypeError(/* lang-fixed */ 'Invalid Bluetooth UUID.');
   }
 
   /**
@@ -689,7 +1010,7 @@ ${this.jsl.inter.format.replaceEditorLinks(data.compiler_err)}`);
 
     const windows = this.jsl.inter.windows;
     const wid = windows.openWindow('d3.html');
-    var win = await windows._prepareCanvas(wid);
+    var win = await windows._prepareCanvas(wid, true);
     if(!win) {
       return false;
     }

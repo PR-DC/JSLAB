@@ -1469,6 +1469,7 @@ class PRDC_JSLAB_PRESENTATION_EDITOR_INLINE extends PRDC_JSLAB_PRESENTATION_EDIT
       '(function(){',
       '  window.__JSLAB_PRESENTATION_RESOURCE_MAP__ = ' + JSON.stringify(this.resource_urls) + ';',
       '  window.__JSLAB_PRESENTATION_EMBEDDED__ = true;',
+      '  window.__JSLAB_PRESENTATION_INITIAL_SLIDE__ = ' + JSON.stringify(target_slide_index) + ';',
       '  window.__JSLAB_PRESENTATION_BASE_URL__ = "";',
       '  var original_fetch = typeof window.fetch == "function" ? window.fetch.bind(window) : null;',
       '  function normalize(p){ return String(p || "").replace(/\\\\/g,"/").replace(/^\\.\\//,"").replace(/^\\//,""); }',

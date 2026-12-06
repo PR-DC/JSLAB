@@ -457,6 +457,10 @@ lang {
   background-color: rgba(255, 255, 255, 0.7);
 }
 
+#info-container .page-cont {
+  max-width: calc(100% - 24px);
+}
+
 #info-container .app-logo {
   width: 150px;
   text-align: center;
@@ -499,23 +503,37 @@ lang {
   font-weight: 100;
 }
 
-#info-container ul {
-  padding-top: 20px;
-  padding-left: 40px;
-  list-style: inside square;
+#info-container .info-library-group {
+  border-bottom: 1px solid #ddd;
 }
 
-#info-container li { 
-  padding: 10px 0;
+#info-container .info-library-group summary {
+  padding: 12px 8px;
+  color: #333;
+  cursor: pointer;
 }
 
-#info-container li a { 
+#info-container .info-components {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 8px 20px;
+  padding: 4px 24px 16px;
+  list-style: outside square;
+}
+
+#info-container .info-components li {
+  min-width: 0;
+  line-height: 1.4;
+}
+
+#info-container .info-components a {
   text-decoration: none;
   color: #444;
-  font-size: 22px;
+  font-size: 16px;
+  overflow-wrap: anywhere;
 }
 
-#info-container li a:hover { 
+#info-container .info-components a:hover {
   opacity: 0.4;
 }
 

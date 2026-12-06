@@ -8,6 +8,8 @@
 const { PRDC_JSLAB_TEXT } = require('../other-shared/text');
 const { PRDC_JSLAB_EXECUTION } = require('../sandbox/jslab-execution');
 const { PRDC_JSLAB_SVG_TO_PDF } = require('../other-shared/svg-to-pdf');
+const browser_path = require('./node-compatibility');
+const { Minimatch } = require('minimatch');
 
 var WORKSPACE_ROOT = '/workspace';
 
@@ -93,12 +95,8 @@ class PRDC_JSLAB_WEB_FS {
     if(!path.startsWith(WORKSPACE_ROOT + '/')) {
       path = WORKSPACE_ROOT + '/' + path.replace(/^\/+/, '');
     }
-    path = path.replace(/\/+/g, '/');
-    path = path.replace(/\/\.\//g, '/');
-    if(path.length > WORKSPACE_ROOT.length && path.endsWith('/')) {
-      path = path.slice(0, -1);
-    }
-    return path;
+    const relative = browser_path.normalize(path.slice(WORKSPACE_ROOT.length));
+    return relative === '/' ? WORKSPACE_ROOT : WORKSPACE_ROOT + relative;
   }
 
   /**
@@ -243,6 +241,144 @@ class PRDC_JSLAB_WEB_FS {
       await this._scheduleWrite(path, data);
       return;
     }
+  }
+
+  /**
+   * Reads a current file snapshot from the backing workspace, if present.
+   * @param {string} virtual_path Workspace path.
+   * @returns {Promise<Uint8Array|undefined>} File bytes or undefined for a missing file.
+   */
+  async readFileSnapshot(virtual_path) {
+    const path = this._resolveStoredFilePath(virtual_path) || this.normalizePath(virtual_path);
+    if(this.mode !== 'opfs') return this.existsFileSync(path) ? this.readBytesSync(path) : undefined;
+    await Promise.all(this._pendingStorageOperations([path]));
+    return this._readOpfsSnapshot(path);
+  }
+
+  /**
+   * Opens a Blob for slicing a scientific file without reading its entire OPFS contents.
+   * @param {string} virtual_path Workspace path.
+   * @returns {Promise<Blob>} File or cached in-memory bytes.
+   */
+  async openFileBlob(virtual_path) {
+    const path = this._resolveStoredFilePath(virtual_path) || this.normalizePath(virtual_path);
+    if(this.mode === 'opfs') {
+      await Promise.all(this._pendingStorageOperations([path]));
+      return (await this._getFileHandle(path, false)).getFile();
+    }
+    const entry = this.memory_files.get(path);
+    if(!entry) throw new Error(/* lang-fixed */ 'File not found: ' + path);
+    return new Blob([entry.data]);
+  }
+
+  /**
+   * Reads a bounded byte range without copying the rest of the file.
+   * @param {string} virtual_path Workspace path.
+   * @param {number} offset Starting byte offset.
+   * @param {number} count Maximum bytes to return.
+   * @returns {Promise<Object>} Current file size and selected bytes.
+   */
+  async readFileRange(virtual_path, offset, count) {
+    if(!Number.isSafeInteger(offset) || !Number.isSafeInteger(count) || offset < 0 || count < 0 ||
+        !Number.isSafeInteger(offset + count)) throw new RangeError('Invalid workspace file range');
+    const path = this._resolveStoredFilePath(virtual_path) || this.normalizePath(virtual_path);
+    if(this.mode === 'opfs') {
+      await Promise.all(this._pendingStorageOperations([path]));
+      const file = await (await this._getFileHandle(path, false)).getFile();
+      const bytes = count ? new Uint8Array(await file.slice(offset, offset + count).arrayBuffer()) : new Uint8Array(0);
+      return { size: file.size, bytes };
+    }
+    const stored = this.memory_files.get(path)?.data;
+    if(!stored) throw new Error('File not found: ' + path);
+    return { size: stored.length, bytes: stored.slice(offset, offset + count) };
+  }
+
+  /**
+   * Reads file bytes directly from OPFS.
+   * @param {string} path Workspace path.
+   * @returns {Promise<Uint8Array|undefined>} Stored bytes or undefined.
+   */
+  async _readOpfsSnapshot(path) {
+    try {
+      const file = await (await this._getFileHandle(path, false)).getFile();
+      return new Uint8Array(await file.arrayBuffer());
+    } catch(error) {
+      if(error.name !== 'NotFoundError') throw error;
+    }
+  }
+
+  /**
+   * Replaces a file snapshot and publishes the workspace cache after persistence succeeds.
+   * @param {string} virtual_path Workspace path.
+   * @param {Uint8Array} bytes New file contents.
+   * @param {Uint8Array|undefined} expected Previously opened or written snapshot.
+   * @returns {Promise<void>} Completion of the replacement.
+   */
+  async replaceFileSnapshot(virtual_path, bytes, expected) {
+    const path = this._resolveStoredFilePath(virtual_path) || this.normalizePath(virtual_path);
+    const replace = async () => {
+      const previous = this.mode === 'opfs' ? await this._readOpfsSnapshot(path) :
+        (this.existsFileSync(path) ? this.readBytesSync(path) : undefined);
+      if(previous?.length !== expected?.length || previous?.some((byte, index) => byte !== expected[index])) {
+        throw new Error('Workspace file changed after it was opened: ' + path);
+      }
+      if(this.mode === 'opfs') {
+        try {
+          await this._persistBytesToOpfs(path, bytes);
+        } catch(error) {
+          if(!previous) await this._deleteStoredPath(path).catch(() => {});
+          throw error;
+        }
+      }
+      this._cacheBytes(path, bytes);
+    };
+    if(this.mode === 'opfs') return this._scheduleStorageOperation([path], replace);
+    return replace();
+  }
+
+  /**
+   * Updates a file atomically through an OPFS writable stream with retained data.
+   * @param {string} virtual_path Workspace file path.
+   * @param {Object} change New length, patches, and file ranges seen by the codec.
+   * @returns {Promise<void>} Completion of the update.
+   */
+  async patchFileRanges(virtual_path, { size, patches, reads, expectedSize, modified }) {
+    const path = this._resolveStoredFilePath(virtual_path) || this.normalizePath(virtual_path);
+    if(this.mode !== 'opfs' || !Number.isSafeInteger(expectedSize) || expectedSize < 0 ||
+        !Number.isSafeInteger(size) || size < expectedSize ||
+        patches.some(({ position, data }) => !Number.isSafeInteger(position) || position < 0 || position + data.length > size) ||
+        reads.some(({ position, data }) => !Number.isSafeInteger(position) || position < 0 || position + data.length > expectedSize)) {
+      throw new Error(/* lang-fixed */ 'Invalid workspace file patch');
+    }
+    const cached = this.memory_files.get(path);
+    await this._scheduleStorageOperation([path], async () => {
+      const handle = await this._getFileHandle(path, false);
+      const output = await handle.createWritable({ keepExistingData: true, mode: 'exclusive' });
+      try {
+        const previous = await handle.getFile();
+        const conflict = () => new Error(/* lang-fixed */ 'Workspace file changed after it was opened: ' + path);
+        if(previous.size !== expectedSize || previous.lastModified !== modified) throw conflict();
+        let use_cache = cached?.data.length === expectedSize;
+        for(const { position, data } of reads) {
+          const current = new Uint8Array(await previous.slice(position, position + data.length).arrayBuffer());
+          if(current.length !== data.length || current.some((byte, index) => byte !== data[index])) throw conflict();
+          if(use_cache && data.some((byte, index) => byte !== cached.data[position + index])) use_cache = false;
+        }
+        const updated = new Uint8Array(size);
+        updated.set(use_cache ? cached.data : new Uint8Array(await previous.arrayBuffer()));
+        await output.truncate(size);
+        for(const { position, data } of patches) {
+          await output.write({ type: 'write', position, data });
+          updated.set(data, position);
+        }
+        await output.close();
+        // Synchronous workspace writes can publish a newer cache entry before their queued write runs.
+        if(this.memory_files.get(path) === cached) this._cacheBytes(path, updated, false);
+      } catch(error) {
+        await output.abort().catch(() => {});
+        throw error;
+      }
+    });
   }
 
   /**
@@ -432,6 +568,77 @@ class PRDC_JSLAB_WEB_FS {
   }
 
   /**
+   * Matches a workspace wildcard against cached file paths.
+   * @param {string} pattern Absolute workspace pattern.
+   * @returns {string[]} Matching files.
+   */
+  globFilesSync(pattern) {
+    const matcher = new Minimatch(pattern, { platform: 'linux', nocomment: true, nonegate: true });
+    return Array.from(this.memory_files.keys()).filter(path => matcher.match(path));
+  }
+
+  /**
+   * Validates access and prepares a binary file in the workspace cache.
+   * @param {string} virtual_path File path.
+   * @param {string} mode Access mode.
+   * @returns {boolean} Whether a file was created or truncated.
+   */
+  prepareBinaryFileSync(virtual_path, mode) {
+    const existing = this._resolveStoredFilePath(virtual_path);
+    const path = existing || this.normalizePath(virtual_path);
+    if(!['r', 'r+', 'w', 'w+', 'a', 'a+'].includes(mode) || this.existsDirectorySync(path) ||
+        (!existing && (mode.startsWith('r') || !this.existsDirectorySync(this.dirname(path))))) {
+      throw new Error(/* lang-fixed */ 'Cannot open binary file: ' + path);
+    }
+    if(existing && !mode.startsWith('w')) return false;
+    this.writeBytesSync(path, new Uint8Array());
+    return true;
+  }
+
+  /**
+   * Reads a bounded slice of cached bytes for the synchronous workspace bridge.
+   * @param {string} virtual_path File path.
+   * @param {number} offset Starting byte.
+   * @param {number} count Requested bytes.
+   * @returns {string} Slice serialized for the worker bridge.
+   */
+  readBinaryRangeSync(virtual_path, offset, count) {
+    const path = this._resolveStoredFilePath(virtual_path);
+    if(!path) throw new Error(/* lang-fixed */ 'Binary file is no longer available');
+    if(!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(count) || count < 0) {
+      throw new RangeError(/* lang-fixed */ 'Invalid binary file range');
+    }
+    const bytes = this.memory_files.get(path).data.subarray(offset, offset + Math.min(count, 8192));
+    return JSON.stringify(Array.from(bytes));
+  }
+
+  /**
+   * Writes bytes to a cached file and queues persistence through the normal file service.
+   * @param {string} virtual_path File path.
+   * @param {Uint8Array} bytes Bytes to write.
+   * @param {number} offset Starting byte, or -1 to append.
+   * @returns {number} Starting byte used for the write.
+   */
+  writeBinaryRangeSync(virtual_path, bytes, offset) {
+    const path = this._resolveStoredFilePath(virtual_path);
+    if(!path) throw new Error(/* lang-fixed */ 'Binary file is no longer available');
+    const previous = this.memory_files.get(path).data;
+    if(offset === -1) offset = previous.length;
+    if(!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(offset + bytes.length)) {
+      throw new RangeError(/* lang-fixed */ 'Invalid binary file range');
+    }
+    const length = Math.max(previous.length, offset + bytes.length);
+    // Pending snapshots can share capacity for appends, because their lengths stay fixed.
+    const reuse = offset >= previous.length && previous.byteOffset === 0 && previous.buffer.byteLength >= length;
+    const backing = reuse ? previous.buffer : new ArrayBuffer(offset >= previous.length ? Math.max(length, previous.length * 2) : length);
+    const data = new Uint8Array(backing, 0, length);
+    if(!reuse) data.set(previous);
+    data.set(bytes, offset);
+    this._writeBytesSync(path, data, false);
+    return offset;
+  }
+
+  /**
    * Reads a text file synchronously from the in-memory cache.
    * @param {string} virtual_path
    * @returns {string}
@@ -448,7 +655,18 @@ class PRDC_JSLAB_WEB_FS {
    * @returns {boolean} Whether the write created a file entry.
    */
   writeBytesSync(virtual_path, bytes) {
-    const { path, data, created } = this._cacheBytes(virtual_path, bytes);
+    return this._writeBytesSync(virtual_path, bytes, true);
+  }
+
+  /**
+   * Updates cached workspace bytes and queues persistence to the origin-private filesystem.
+   * @param {string} virtual_path Workspace file path.
+   * @param {Uint8Array} bytes File contents.
+   * @param {boolean} copy Whether to copy the supplied bytes before caching them.
+   * @returns {void} No result is returned.
+   */
+  _writeBytesSync(virtual_path, bytes, copy) {
+    const { path, data, created } = this._cacheBytes(virtual_path, bytes, copy);
     if(this.mode == 'opfs') {
       const previous = this.write_jobs.get(path);
       const pending = this._scheduleWrite(path, data, 'overwrite');
@@ -567,7 +785,7 @@ class PRDC_JSLAB_WEB_FS {
    */
   copyFileSync(source_path, destination_path) {
     var source = this._resolveStoredFilePath(source_path) || this.normalizePath(source_path);
-    if(!this.memory_files.has(source)) {
+    if(!this.memory_files.has(source) || this.existsDirectorySync(destination_path)) {
       return false;
     }
     this.writeBytesSync(destination_path, this.memory_files.get(source).data);
@@ -1877,6 +2095,8 @@ class PRDC_JSLAB_WEB_FILES {
     await wait(document.fonts?.ready);
     if(signal?.aborted) return false;
     const { pageSize = 'Letter', landscape = false, margins = {}, scale = 1, pageRanges, printBackground } = options;
+    const slides = options.presentation ? [...document.querySelectorAll('#slides-cont > slide')] : null;
+    if(slides && !slides.length) return false;
     const size = typeof pageSize === 'object' ? [pageSize.width * 72, pageSize.height * 72] : pageSize;
     const inset = Object.fromEntries(['top', 'right', 'bottom', 'left'].map(side => [side, (margins[side] ?? 0.4) * 72]));
     const doc = new globalThis.PDFDocument({ size, layout: landscape ? 'landscape' : 'portrait', margins: inset });
@@ -1887,21 +2107,35 @@ class PRDC_JSLAB_WEB_FILES {
       const height = doc.page.height - inset.top - inset.bottom;
       if(width <= 0 || height <= 0 || scale <= 0 || !Number.isFinite(scale)) throw Error('Invalid PDF page or scale.');
       const root = document.documentElement;
-      const source_width = Math.max(root.scrollWidth, 1);
+      const source_width = slides ? Math.round(doc.page.width * 96 / 72) : Math.max(root.scrollWidth, 1);
       const ratio = width / source_width * scale;
-      const source_height = Math.max(1, Math.floor(height / ratio));
+      const source_height = slides ? Math.round(doc.page.height * 96 / 72) : Math.max(1, Math.floor(height / ratio));
       const source_tile_width = Math.max(1, Math.min(source_width, Math.floor(width / ratio)));
       const ranges = pageRanges?.split(',').map(range => range.trim().split('-').map(Number));
-      const pages = Math.max(1, Math.ceil(root.scrollHeight / source_height));
+      const pages = slides ? slides.length : Math.max(1, Math.ceil(root.scrollHeight / source_height));
       let rendered = 0;
       for(let page = 1; page <= pages; page++) {
         if(ranges?.length && !ranges.some(([first, last = first]) => page >= first && page <= last)) continue;
         if(rendered++) doc.addPage();
-        const offset = (page - 1) * source_height;
-        const tile = await wait(globalThis.html2canvas(root, { y: offset, width: source_tile_width,
-          height: Math.min(source_height, Math.max(1, root.scrollHeight - offset)),
+        const offset = slides ? 0 : (page - 1) * source_height;
+        const tile = await wait(globalThis.html2canvas(slides ? slides[page - 1] : root, {
+          y: offset, width: source_tile_width,
+          height: slides ? source_height : Math.min(source_height, Math.max(1, root.scrollHeight - offset)),
           scale: Math.min(2, 2048 / source_tile_width), logging: false, useCORS: true,
-          backgroundColor: printBackground === false ? null : '#ffffff' }));
+          backgroundColor: printBackground === false ? null : '#ffffff',
+          ...(slides ? {
+            windowWidth: source_width,
+            windowHeight: source_height,
+            onclone: (document, slide) => {
+              document.documentElement.style.overflow = 'visible';
+              slide.parentElement.style.setProperty('transform', 'none', 'important');
+              slide.parentElement.style.setProperty('position', 'static', 'important');
+              slide.style.setProperty('display', 'block', 'important');
+              slide.style.setProperty('position', 'relative', 'important');
+              slide.style.setProperty('animation', 'none', 'important');
+            }
+          } : {})
+        }));
         if(signal?.aborted) return false;
         doc.image(tile.toDataURL('image/png'), inset.left, inset.top, {
           width: source_tile_width * ratio,
@@ -2037,6 +2271,15 @@ class PRDC_JSLAB_WEB_FILES {
     }
 
     var promise = new Promise(function(resolve, reject) {
+      if(typeof globalThis.importScripts === 'function') {
+        globalThis.importScripts(url);
+        if(typeof available === 'function' && !available()) {
+          reject(new Error('The web asset loaded without exposing its expected API: ' + url));
+          return;
+        }
+        resolve(url);
+        return;
+      }
       var script = globalThis.document.createElement('script');
       script.type = 'text/javascript';
       script.src = url;

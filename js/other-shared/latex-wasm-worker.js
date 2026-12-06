@@ -7,9 +7,9 @@
 
 // TeXlyre BusyTeX assets-v1.4.1 (AGPL-3.0-or-later).
 // https://github.com/TeXlyre/texlyre-busytex/releases/tag/assets-v1.4.1
-const library = self.location.protocol === 'file:' ? 'jslab-tex://assets/' :
-  new URL('../../lib/texlive-2026-1.4.1/', self.location.href).href;
-const assets = library + 'engine/';
+let library;
+let assets;
+let texlive_bundle;
 let hashes = {};
 
 const networkFetch = self.fetch.bind(self);
@@ -29,7 +29,7 @@ class PRDC_JSLAB_LATEX_WASM_WORKER {
    */
   static openCache() {
     return new Promise((resolve, reject) => {
-      const request = indexedDB.open('jslab-texlive-2026-1.4.1-local', 1);
+      const request = indexedDB.open('jslab-' + texlive_bundle + '-local', 1);
       request.onupgradeneeded = () => {
         request.result.createObjectStore('assets');
       };
@@ -197,6 +197,13 @@ self.fetch = async (input, options) => {
 self.addEventListener('unhandledrejection', event => PRDC_JSLAB_LATEX_WASM_WORKER.replyError(event.reason));
 self.onmessage = async ({ data }) => {
   try {
+    if(!/^texlive-[\w.-]+$/.test(data?.texlive_bundle) || (texlive_bundle && data.texlive_bundle !== texlive_bundle)) {
+      throw Error('Invalid TeX Live bundle');
+    }
+    texlive_bundle = data.texlive_bundle;
+    library = self.location.protocol === 'file:' ? 'jslab-tex://assets/' :
+      new URL('../../lib/' + texlive_bundle + '/', self.location.href).href;
+    assets = library + 'engine/';
     const { pdf, synctex, log, logs, exit_code } = await PRDC_JSLAB_LATEX_WASM_WORKER.compile(data);
     self.postMessage({
       ok: exit_code === 0 && Boolean(pdf?.length), data: pdf, synctex,

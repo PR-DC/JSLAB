@@ -40,7 +40,7 @@ class PRDC_JSLAB_SETTINGS {
     $("#settings-container .set-language").val(language.lang);
 
     this.refreshAssistantSettings();
-    if(win.platform.kind === 'electron' && $('#mcp-sharing').length) {
+    if(typeof win.platform.setMcpSharing === 'function' && $('#mcp-sharing').length) {
       this.mcp_shared = false;
       $('#mcp-sharing-toggle').on('click', () => this._updateMcpSharing(!this.mcp_shared));
       $('#mcp-sharing').prop('hidden', false);
@@ -76,7 +76,7 @@ class PRDC_JSLAB_SETTINGS {
     const button = $('#mcp-sharing-toggle').prop('disabled', true);
     const error_message = $('#mcp-sharing-error').prop('hidden', true);
     try {
-      this.mcp_shared = await this.win.platform.host.invoke('JSLAB_MCP_SHARING', enable);
+      this.mcp_shared = await this.win.platform.setMcpSharing(enable);
       if(enable !== undefined && this.mcp_shared !== enable) error_message.prop('hidden', false);
     } catch(error) {
       error_message.prop('hidden', false);

@@ -5,537 +5,530 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for jslab eval test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER {
-
-  /**
-   * Creates eval harness.
-   * @param {Object} [options] Options.
-   * @returns {Object}
-   */
-  static createEvalHarness(options = {}) {
-    var event_handlers = {};
-    var env_errors = [];
-    var internal_errors = [];
-    var logs = [];
-
-    var jsl = {
-      ready: options.ready !== false,
-      context: {
-        addEventListener: function(name, handler) {
-          event_handlers[name] = handler;
-        }
-      },
-      inter: {
-        config: {
-          DEBUG_PRE_TRANSFORMED_CODE: false,
-          DEBUG_TRANSFORMED_CODE: false
-        },
-        lang: {
-          string: function(id) {
-            return 'LANG_' + id;
-          }
-        },
-        env: {
-          recast: recast,
-          babel_parser: babel_parser,
-          error: function(message) {
-            env_errors.push(message);
-          },
-          errorInternal: function(message) {
-            internal_errors.push(message);
-          },
-          showAns: function() {},
-          pathBaseName: function(p) {
-            return p.split(/[\\/]/).pop();
-          },
-          readFileSync: function() {
-            return false;
-          },
-          SourceMapConsumer:
-
-/**
- * Class for anonymous fixture.
- */
-class {
-
-  /**
-   * Initializes the instance.
-   * @param {*} map Map.
-   */
-  constructor(map) {
-    this.map = map;
-  }
-
-  /**
-   * Maps a generated source location to the original source.
-   * @param {*} position Position.
-   * @returns {Object}
-   */
-  originalPositionFor(position) {
-    return {
-      line: position.line - 1,
-      column: position.column - 1,
-    };
-  }
-
-  /**
-   * Releases resources owned by the instance.
-   * @returns {void}
-   */
-  destroy() {}
-}
-        },
-        prettyPrint: function(value) {
-          return String(value);
-        }
-      },
-      _console: {
-        log: function() {
-          logs.push(Array.from(arguments));
-        }
-      },
-      onEvaluating: function() {},
-      onEvaluated: function() {},
-      onStatsChange: function() {},
-      savePreviousWorkspace: function() {},
-      loadPreviousWorkspace: function() {},
-      pathResolve: function(p) {
-        return p;
-      },
-      _eval: async function(code) {
-        return code;
-      },
-      current_script: 'script.jsl',
-      jsl_file_name: 'script.jsl'
-    };
-
-    if(options.runtime_identifier) {
-      jsl.internal_jsl_identifier = options.runtime_identifier;
-    }
-
-    var eval_module = new PRDC_JSLAB_EVAL(jsl);
-    return { eval_module, jsl, event_handlers, env_errors, internal_errors, logs };
-  }
-}
-
-
-const recast = require('recast');
-const babel_parser = require('@babel/parser');
-const { PRDC_JSLAB_EVAL } = require('../jslab-eval');
-const { PRDC_JSLAB_EXECUTION } = require('../jslab-execution');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 var tests = new PRDC_JSLAB_TESTS();
 
 
-tests.add('constructor registers sandbox error event handlers', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  assert.ok(typeof harness.event_handlers.unhandledrejection === 'function');
-  assert.ok(typeof harness.event_handlers.error === 'function');
-}, { tags: ['unit', 'eval'] });
+tests.add('the live evaluator reports both detached errors and rejections', async function(assert) {
+  const token = jsl.inter.execution.current;
+  setTimeout(() => { throw Error('GUI detached throw'); }, 0);
+  await assert.waitFor(() => jsl.last_error_details?.message === 'GUI detached throw', 'uncaught timer error reported');
+  void jsl._Promise.reject(Error('GUI detached rejection'));
+  await assert.waitFor(() => jsl.last_error_details?.message === 'GUI detached rejection', 'detached rejection reported');
+  assert.equal(jsl.inter.execution.current, token);
+}, { tags: ['command-window', 'runtime-evaluator'], expected_command_errors: [
+  /^Error: GUI detached throw(?:\n|$)/, /^Error: GUI detached rejection(?:\n|$)/
+] });
 
-tests.add('workspace expressions resolve before the first command without starting a command lifecycle', async function(assert) {
-  const harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  let started = 0;
-  let completed = 0;
-  harness.jsl.context.ans = 17;
-  harness.jsl.onEvaluating = () => {
-    started++;
-  };
-  harness.jsl.onEvaluated = () => {
-    completed++;
-  };
-  harness.jsl._eval = async function() {
-    return 7;
-  };
-  assert.equal(await harness.eval_module.evalString('(3 + 4)'), 7);
-  assert.equal(harness.jsl.context.ans, 17);
-  assert.equal(started, 0);
-  assert.equal(completed, 0);
-  assert.deepEqual(harness.eval_module.source_codes, ['(3 + 4)']);
-}, { tags: ['unit', 'eval'] });
-
-tests.add('detached rejection reporting includes falsy reasons without finishing another evaluation', async function(assert) {
-  const harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  let completions = 0;
-  harness.jsl.onEvaluated = () => {
-    completions++;
-  };
-  for(const reason of [undefined, null, 0, false, 'detached failure']) {
-    let prevented = false;
-    const details = await harness.event_handlers.unhandledrejection({ reason,
-      preventDefault() {
-        prevented = true;
-      } });
-    assert.equal(prevented, true);
-    assert.equal(details.message, String(reason));
-  }
-  assert.equal(completions, 0);
-}, { tags: ['unit', 'eval', 'errors'] });
-
-tests.add('detached errors stop reporting when their workspace changes during formatting', async function(assert) {
-  const { eval_module, jsl, env_errors } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  const reported = [];
-  const exceptions = [];
-  const execution = jsl.inter.execution = {
-    generation: 0,
-    onAsyncError: details => reported.push(details.stack),
-    debugger_runtime: { exception: error => exceptions.push(error.message) }
-  };
-  const current = jsl.last_error_details = { stack: 'Current workspace error' };
-  let finish, started;
-  const formatting = new Promise(resolve => { started = resolve; });
-  eval_module.source_errors.describe = () => new Promise(resolve => { finish = resolve; started(); });
-  const retired = eval_module.reportAsyncError(Error('Old callback failed'));
-  await formatting;
-  execution.generation++;
-  finish({ stack: 'Retired callback stack' });
-  assert.equal(await retired, undefined);
-  assert.equal(jsl.last_error_details, current);
-  assert.deepEqual(reported, []);
-  assert.deepEqual(env_errors, []);
-  assert.deepEqual(exceptions, ['Old callback failed']);
-
-  let finish_interruption;
-  jsl.inter.env._handleDetachedInterruption = () => new Promise(resolve => { finish_interruption = resolve; });
-  eval_module.source_errors.describe = () => assert.fail('Retired callback entered the formatter');
-  const interrupted = eval_module.reportAsyncError(Error('Callback retired before formatter'));
-  execution.generation++;
-  finish_interruption(false);
-  assert.equal(await interrupted, undefined);
-  assert.deepEqual(exceptions, ['Old callback failed']);
-
-  delete jsl.inter.env._handleDetachedInterruption;
-  let fail_format;
-  const started_format = new Promise(resolve => { started = resolve; });
-  eval_module.source_errors.describe = () => new Promise((_resolve, reject) => { fail_format = reject; started(); });
-  const failed_format = eval_module.reportAsyncError(Error('Callback with retired formatting'));
-  await started_format;
-  execution.generation++;
-  fail_format(Error('Retired formatter failed'));
-  assert.equal(await failed_format, undefined);
-
-  eval_module.source_errors.describe = async () => ({ stack: 'Current callback stack' });
-  assert.deepEqual(await eval_module.reportAsyncError(Error('Current callback failed')), { stack: 'Current callback stack' });
-  assert.deepEqual(reported, ['Current callback stack']);
-  assert.deepEqual(env_errors, ['Current callback stack']);
-}, { tags: ['unit', 'eval', 'errors'] });
-
-tests.add('a detached error reporter failure cannot create another unhandled rejection', async function(assert) {
-  const { eval_module, jsl, event_handlers } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  const diagnostics = [];
-  jsl._console.error = (...args) => diagnostics.push(args);
-  const formatting_error = Error('Source lookup failed');
-  const publishing_error = Error('Error display closed');
-  const rejection = Error('Timer callback failed');
-  const thrown = Error('Window callback failed');
-
-  eval_module.source_errors.describe = async () => { throw formatting_error; };
-  assert.equal(await event_handlers.unhandledrejection({ reason: rejection }), undefined);
-  eval_module.source_errors.describe = async () => ({ stack: 'Window callback stack' });
-  jsl.inter.env.error = () => { throw publishing_error; };
-  assert.equal(await event_handlers.error({ error: thrown }), undefined);
-
-  assert.deepEqual(diagnostics, [[rejection, formatting_error], [thrown, publishing_error]]);
-  assert.equal(jsl.inter.env._formatting_error, false);
-  assert.equal(jsl.inter.env._detached_error, false);
-}, { tags: ['unit', 'eval', 'errors'] });
-
-tests.add('checkForbiddenPattern rejects forbidden identifiers in nested patterns', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  var pattern = {
-    type: 'ObjectPattern',
-    properties: [
-      { type: 'Property', value: { type: 'Identifier', name: 'ok_name' } },
-      {
-        type: 'Property',
-        value: {
-          type: 'ArrayPattern',
-          elements: [
-            { type: 'Identifier', name: 'safe' },
-            { type: 'Identifier', name: '__runtime' }
-          ]
-        }
+if(globalThis.gui_test_app) tests.add('a detached timer thenable preserves its script line and reads the getter once', async function(assert) {
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const { main } = gui_test_app;
+  const filename = gui_test_app.scriptPath('gui-detached-thenable.jsl');
+  const file = JSON.stringify(filename);
+  const source = `var gui_detached_then_reads = 0;
+var gui_detached_timer_release;
+var gui_detached_timer_gate = new Promise(resolve => { gui_detached_timer_release = resolve; });
+setTimeout(async () => {
+  await gui_detached_timer_gate;
+  return { get then() {
+    if(++gui_detached_then_reads > 1) throw Error('GUI detached then getter read twice');
+    return (_resolve, reject) => reject(Error('GUI detached timer thenable'));
+  } };
+}, 0);`;
+  try {
+    await command.runCommand(main, `writeFile(${file}, ${JSON.stringify(source)}); await run(${file}, undefined, true, true);`,
+      'gui-detached-thenable-scheduled');
+    await command.runWorkspaceTest({
+      name: 'release the earlier timer while a new Command Window evaluation is active',
+      fun: async function(assert, filename) {
+        const execution = jsl.inter.execution.current;
+        gui_detached_timer_release();
+        const report = await assert.waitFor(() => {
+          const details = jsl.last_error_details;
+          return details?.message === 'GUI detached timer thenable' && details;
+        }, 'the thenable rejection reaches the Command Window');
+        assert.equal(report.location.path, filename);
+        assert.equal(report.location.line, 8);
+        assert.equal(gui_detached_then_reads, 1);
+        assert.equal(jsl.inter.execution.current, execution);
       }
-    ]
-  };
+    }, assert, filename);
+  } finally {
+    await command.runCommand(main, `globalThis.gui_detached_timer_release?.(); deleteFile(${file}); delete globalThis.gui_detached_timer_release;
+      delete globalThis.gui_detached_timer_gate; delete globalThis.gui_detached_then_reads;`, 'gui-detached-thenable-cleaned');
+  }
+}, { tags: ['gui', 'runtime-evaluator', 'detached-timer-thenable'],
+  expected_command_errors: [/^Error: GUI detached timer thenable(?:\n|$)/] });
 
-  assert.throws(function() {
-    harness.eval_module.checkForbiddenPattern(
-      pattern,
-      new Set(['__runtime']),
-      harness.jsl.inter.lang
-    );
-  }, function(err) {
-    return err && err.name === 'JslabError' && String(err.message).includes('__runtime');
-  });
-}, { tags: ['unit', 'eval'] });
 
-tests.add('transformPatternToContext maps identifiers to jsl.context members', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness({ runtime_identifier: '__runtime' });
-  var b = recast.types.builders;
-  var out = harness.eval_module.transformPatternToContext(
-    { type: 'Identifier', name: 'alpha' },
-    b,
-    '__runtime'
-  );
+tests.add('workspace expressions resolve while idle without starting a command lifecycle', async function(assert) {
+  const { eval: evaluator, execution } = jsl.inter;
+  const previous_ans = jsl.context.ans;
+  const sequence = execution.sequence;
+  assert.equal(execution.current, null);
+  assert.equal(await evaluator.evalString('(3 + 4)'), 7);
+  assert.equal(jsl.context.ans, previous_ans);
+  assert.equal(execution.current, null);
+  assert.equal(execution.sequence, sequence);
+  assert.equal(evaluator.source_codes.at(-1), '(3 + 4)');
+}, { tags: ['command-window', 'runtime-evaluator'], detached: true });
 
+tests.add('detached rejections report falsy reasons without finishing the Command Window evaluation', async function(assert) {
+  const token = jsl.inter.execution.current;
+  for(const reason of [undefined, null, 0, false, 'GUI detached falsy test']) {
+    void jsl._Promise.reject(reason);
+    await assert.waitFor(() => jsl.last_error_details?.message === String(reason), 'detached reason ' + String(reason));
+    assert.equal(jsl.inter.execution.current, token);
+  }
+}, { tags: ['command-window', 'runtime-evaluator'], expected_command_errors: [
+  /^ThrownValue: undefined(?:\n|$)/, /^ThrownValue: null(?:\n|$)/, /^ThrownValue: 0(?:\n|$)/,
+  /^ThrownValue: false(?:\n|$)/, /^ThrownValue: GUI detached falsy test(?:\n|$)/
+] });
+
+
+tests.add('detached errors stop reporting when the live workspace clears during formatting', async function(assert) {
+  const { execution, eval: evaluator } = jsl.inter;
+  const previous = jsl.last_error_details;
+  const generation = execution.generation;
+  const failure = Error('Retired callback failed during formatting');
+  let reads = 0;
+  Object.defineProperty(failure, 'stack', { get() {
+    if(++reads === 1) execution.clearWorkspaceResources();
+    return 'Error: Retired callback failed during formatting';
+  } });
+  assert.equal(await evaluator.reportAsyncError(failure), undefined);
+  assert.ok(reads > 0);
+  assert.ok(execution.generation > generation);
+  assert.equal(jsl.last_error_details, previous);
+
+  const details = await evaluator.reportAsyncError(Error('GUI reporting after workspace clear'));
+  assert.equal(details.message, 'GUI reporting after workspace clear');
+  assert.equal(jsl.last_error_details.message, details.message);
+}, { tags: ['command-window', 'runtime-evaluator-races'],
+  expected_command_errors: [/^Error: GUI reporting after workspace clear(?:\n|$)/] });
+
+
+tests.add('a detached error reporter failure cannot create another unhandled rejection', function(assert, fixtures) {
+  return PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+    name: 'a detached error reporter failure cannot create another unhandled rejection',
+    workspace_fixture: fixtures['workspace-observation'],
+    fun: async function(assert, observe) {
+      const { execution, env } = jsl.inter;
+      const token = execution.current;
+      const diagnostics = [];
+      const former_details = jsl.last_error_details;
+      const formatting_error = Error('GUI detached stack split failed');
+      const publish_error = Error('GUI detached delivery failed');
+      const raw = 'GUI stack processing fault';
+      const rejection = Error('GUI detached formatting probe');
+      Object.defineProperty(rejection, 'stack', { value: raw });
+      observe(String.prototype, 'split', function(proceed) {
+        if(String(this) === raw) throw formatting_error;
+        return proceed();
+      });
+      observe(jsl._console, 'error', (proceed, ...args) => {
+        diagnostics.push(args);
+        return proceed();
+      });
+
+      void jsl._Promise.reject(rejection);
+      await assert.waitFor(() => diagnostics.length === 1, 'the fallback diagnostic for stack formatting');
+      assert.equal(diagnostics[0][0], rejection);
+      assert.equal(diagnostics[0][1], formatting_error);
+      assert.equal(jsl.last_error_details, former_details);
+
+      const thrown = Error('GUI detached publishing probe');
+      if(typeof jsl.emitRuntimeMessage === 'function') {
+        observe(jsl, 'emitRuntimeMessage', (proceed, message, level) => {
+          if(level === 'error' && message.startsWith('Error: GUI detached publishing probe')) throw publish_error;
+          return proceed();
+        });
+      } else {
+        const { ipcRenderer } = require('electron');
+        observe(ipcRenderer, 'send', (proceed, channel, action, message) => {
+          if(channel === 'MainWindow' && action === 'error' && String(message).includes('GUI detached publishing probe')) {
+            throw publish_error;
+          }
+          return proceed();
+        });
+      }
+      setTimeout(() => { throw thrown; }, 0);
+      await assert.waitFor(() => diagnostics.length === 2, 'the fallback diagnostic for failed delivery');
+      assert.equal(diagnostics[1][0], thrown);
+      assert.equal(diagnostics[1][1], publish_error);
+      assert.equal(env._formatting_error, false);
+      assert.equal(env._detached_error, false);
+      assert.equal(execution.current, token);
+      const details = await jsl.inter.eval.reportAsyncError(Error('GUI detached reporter recovered'));
+      assert.equal(details.message, 'GUI detached reporter recovered');
+      assert.equal(diagnostics.length, 2);
+    }
+  }, assert);
+}, { tags: ['gui', 'runtime-evaluator'], gui_overrides: ['workspace-observation'],
+  expected_command_errors: [/^Error: GUI detached reporter recovered(?:\n|$)/] });
+
+tests.add('the evaluator rejects the runtime identifier in a nested declaration pattern', function(assert) {
+  const { eval: evaluator } = jsl.inter;
+  const identifier = jsl.internal_jsl_identifier || 'jsl';
+  const code = 'const { values: [safe_value, ' + identifier + '] } = { values: [1, 2] };';
+  assert.throws(() => evaluator.rewriteCode(code, false),
+    error => error.name === 'JslabError' && error.message.includes(identifier));
+  assert.equal(Object.hasOwn(jsl.context, 'safe_value'), false);
+}, { tags: ['command-window', 'runtime-evaluator'] });
+
+
+tests.add('transformPatternToContext maps identifiers to the live runtime context', function(assert) {
+  const { eval: evaluator, env } = jsl.inter;
+  const identifier = jsl.internal_jsl_identifier || 'jsl';
+  const builders = env.recast.types.builders;
+  const out = evaluator.transformPatternToContext(builders.identifier('alpha'), builders, identifier);
   assert.equal(out.type, 'MemberExpression');
   assert.equal(out.object.type, 'MemberExpression');
-  assert.equal(out.object.object.name, '__runtime');
+  assert.equal(out.object.object.name, identifier);
   assert.equal(out.object.property.name, 'context');
   assert.equal(out.property.name, 'alpha');
-}, { tags: ['unit', 'eval'] });
+}, { tags: ['command-window', 'runtime-evaluator'] });
 
-tests.add('rewriteMemberExpressionRoot rewrites only the root identifier', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  var ast = recast.parse('obj.deep.value = 1;');
-  var left = ast.program.body[0].expression.left;
 
-  harness.eval_module.rewriteMemberExpressionRoot(left, function(identifier) {
-    return { type: 'Identifier', name: 'ctx_' + identifier.name };
-  });
-
+tests.add('rewriteMemberExpressionRoot preserves nested property names', function(assert) {
+  const { eval: evaluator, env } = jsl.inter;
+  const ast = env.recast.parse('obj.deep.value = 1;');
+  const left = ast.program.body[0].expression.left;
+  const identifier = env.recast.types.builders.identifier;
+  evaluator.rewriteMemberExpressionRoot(left, node => identifier('ctx_' + node.name));
   assert.equal(left.object.object.name, 'ctx_obj');
+  assert.equal(left.object.property.name, 'deep');
   assert.equal(left.property.name, 'value');
-}, { tags: ['unit', 'eval'] });
+}, { tags: ['command-window', 'runtime-evaluator'] });
 
-tests.add('getFunctionBody extracts function body text', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
 
+tests.add('getFunctionBody extracts a function entered in the Command Window', function(assert) {
+  const { eval: evaluator } = jsl.inter;
   function sampleFunction() {
     const x = 4;
     return x + 2;
   }
 
-  var body = harness.eval_module.getFunctionBody(sampleFunction);
-  assert.ok(typeof body === 'string' && body.includes('return x + 2;'));
-  assert.equal(harness.eval_module.getFunctionBody(42), undefined);
-}, { tags: ['unit', 'eval'] });
+  const body = evaluator.getFunctionBody(sampleFunction);
+  assert.ok(typeof body === 'string' && /return\s+x\s*\+\s*2/.test(body));
+  assert.equal(evaluator.getFunctionBody(42), undefined);
+}, { tags: ['command-window', 'runtime-evaluator'] });
 
-tests.add('rewriteCode rewrites top-level declarations into runtime context', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  var out = harness.eval_module.rewriteCode('var alpha = 5; alpha;');
 
-  assert.ok(out && typeof out.code === 'string');
-  assert.ok(out.code.startsWith('(async () => {'));
-  assert.ok(/jsl\.context\.alpha\s*=\s*5/.test(out.code));
-  assert.ok(/return\s+alpha/.test(out.code));
-}, { tags: ['unit', 'eval'] });
+tests.add('top-level declarations assigned by the live evaluator persist in the workspace', async function(assert) {
+  const { eval: evaluator } = jsl.inter;
+  try {
+    const code = 'var gui_eval_alpha = 5; gui_eval_alpha;';
+    const compiled = evaluator.rewriteCode(code, false);
+    assert.ok(/\.context\.gui_eval_alpha\s*=\s*5/.test(compiled.code));
+    assert.ok(/return\s+gui_eval_alpha/.test(compiled.code));
+    assert.equal(await evaluator.evalString(code), 5);
+    assert.equal(jsl.context.gui_eval_alpha, 5);
+  } finally {
+    delete jsl.context.gui_eval_alpha;
+  }
+}, { tags: ['command-window', 'runtime-evaluator'] });
 
-tests.add('runtime source records keep mappings while the inline map keeps the source text', function(assert) {
-  const { eval_module } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  const code = 'var mapped_value = 17;\nmapped_value;';
-  const compiled = eval_module.rewriteCode(code);
+
+tests.add('live source records keep mappings and inline source text', function(assert) {
+  const { eval: evaluator } = jsl.inter;
+  const code = 'var gui_mapped_value = 17;\ngui_mapped_value;';
+  const compiled = evaluator.rewriteCode(code);
   const encoded = compiled.code.split('sourceMappingURL=data:application/json;base64,')[1];
-  const inline = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
-  assert.deepEqual(inline.sourcesContent.map(source => source.replace(/\r\n/g, '\n')), [code]);
+  const inline = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(encoded), char => char.charCodeAt(0))));
+  assert.deepEqual(inline.sourcesContent.map(text => text.replace(/\r\n/g, '\n')), [code]);
   const { map, url } = compiled.debug_source;
   assert.equal(map.sourcesContent, undefined);
   assert.equal(map.mappings, inline.mappings);
   assert.deepEqual(map.sources, inline.sources);
-  assert.equal(eval_module.debug_sources.get(url).map, map);
-}, { tags: ['unit', 'eval'] });
+  assert.equal(evaluator.debug_sources.get(url).map, map);
+}, { tags: ['command-window', 'runtime-evaluator'] });
+
 
 tests.add('live edit previews produce source maps without retaining drafts', function(assert) {
-  const { eval_module } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  const original = eval_module.rewriteCode('var value = 1;').debug_source;
+  const { eval: evaluator } = jsl.inter;
+  const code = 'var gui_source_draft = 1;';
+  const original = evaluator.rewriteCode(code).debug_source;
+  const records = [...evaluator.debug_sources.keys()];
+  const paths = evaluator.source_urls.size;
   for(let draft = 2; draft < 12; draft++) {
-    const preview = eval_module.rewriteCode('var value = ' + draft + ';', false);
+    const preview = evaluator.rewriteCode('var gui_source_draft = ' + draft + ';', false);
     assert.ok(preview.debug_source.map.mappings.length);
     assert.ok(preview.code.includes('//# sourceURL=' + preview.debug_source.url));
   }
-  assert.deepEqual([...eval_module.debug_sources.keys()], [original.url]);
-  assert.equal(eval_module.source_urls.size, 1);
-  assert.equal(eval_module.rewriteCode('var value = 1;').debug_source.url, original.url);
-}, { tags: ['unit', 'eval'] });
+  assert.deepEqual([...evaluator.debug_sources.keys()], records);
+  assert.equal(evaluator.source_urls.size, paths);
+  assert.equal(evaluator.rewriteCode(code).debug_source.url, original.url);
+}, { tags: ['command-window', 'runtime-evaluator'] });
 
-tests.add('rewriteCode keeps block-scoped let updates local', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  var out = harness.eval_module.rewriteCode(
-    'if(true){ let processed = 0, positives = 0; processed++; processed; }'
-  );
 
-  assert.ok(out && typeof out.code === 'string');
-  assert.ok(/let processed = 0, positives = 0;/.test(out.code));
-  assert.ok(!/jsl\.context\.processed\+\+/.test(out.code));
-  assert.ok(/processed\+\+/.test(out.code));
-}, { tags: ['unit', 'eval'] });
+tests.add('Workspace evaluation preserves synchronous calls, generators, classes and labeled control flow', function(assert) {
+  function twice(value) { return value * 2; }
+  function* values() { yield 2; yield 3; }
+  function branch(value) {
+    if(value) return 7;
+    else return 9;
+  }
 
-tests.add('rewriteCode rewrites top-level import into require assignments', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  var out = harness.eval_module.rewriteCode('import { join } from "path"; join("a", "b");');
+  class Counter {
+    static factor = 2;
+    #value = 1;
 
-  assert.ok(out && typeof out.code === 'string');
-  assert.ok(/jsl\.context\.join\s*=/.test(out.code));
-  assert.ok(/require\((['"])path\1\)\.join/.test(out.code));
-}, { tags: ['unit', 'eval'] });
+    increment(amount) { return this.#value += amount; }
+    get value() { return this.#value; }
+    static double(value) { return value * this.factor; }
+  }
 
-tests.add('rewriteCode rejects declarations of the runtime identifier', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness({ runtime_identifier: '__runtime' });
-  assert.throws(function() {
-    harness.eval_module.rewriteCode('let __runtime = 1;');
-  }, function(err) {
-    return err && err.name === 'JslabError' && String(err.message).includes('__runtime');
-  });
-}, { tags: ['unit', 'eval'] });
+  let total = 0;
+  outer: for(let row = 0; row < 4; row++) {
+    for(let column = 0; column < 4; column++) {
+      if(column === 2) continue outer;
+      total++;
+    }
+  }
+  assert.equal(total, 8);
+  assert.equal(twice.length, 1);
+  assert.equal(twice(4), 8);
+  assert.deepEqual([1, 2].map(twice), [2, 4]);
+  assert.deepEqual(Array.from(values()), [2, 3]);
+  assert.deepEqual([branch(true), branch(false)], [7, 9]);
+  const counter = new Counter();
+  assert.deepEqual([counter.increment(3), counter.value, Counter.double(4)], [4, 4, 8]);
+}, { tags: ['command-window', 'runtime-evaluator'] });
 
-tests.add('onEvalError formats JslabError messages before completion', async function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  await harness.eval_module.onEvalError({ name: 'JslabError', message: 'custom error text' });
-  assert.ok(harness.env_errors.some(function(message) {
-    return String(message).includes('custom error text');
-  }));
-}, { tags: ['unit', 'eval'] });
+tests.add('block-scoped updates stay local in the live evaluator', async function(assert) {
+  const { eval: evaluator } = jsl.inter;
+  const code = 'if(true){ let gui_eval_local = 0, positives = 0; gui_eval_local++; positives++; }';
+  const compiled = evaluator.rewriteCode(code, false);
+  assert.ok(/let gui_eval_local = 0, positives = 0/.test(compiled.code));
+  assert.ok(!/\.context\.gui_eval_local\+\+/.test(compiled.code));
+  assert.ok(/gui_eval_local\+\+/.test(compiled.code));
+  await evaluator.evalString(code);
+  assert.equal(Object.hasOwn(jsl.context, 'gui_eval_local'), false);
+}, { tags: ['command-window', 'runtime-evaluator'] });
 
-tests.add('getOriginalPosition uses source-map consumer without execution polling', async function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  var result = await harness.eval_module.getOriginalPosition({}, 12, 8);
 
-  assert.equal(result.line, 11);
-  assert.equal(result.column, 7);
-}, { tags: ['unit', 'eval'] });
+tests.add('the live evaluator rewrites top-level imports into workspace assignments', function(assert) {
+  const { eval: evaluator } = jsl.inter;
+  const compiled = evaluator.rewriteCode('import { join as gui_join } from "path"; gui_join("a", "b");', false);
+  assert.ok(/\.context\.gui_join\s*=/.test(compiled.code));
+  assert.ok(/require\((['"])path\1\)\.join/.test(compiled.code));
+}, { tags: ['command-window', 'runtime-evaluator'] });
 
-tests.add('runScript executes selected line and restores previous script context', async function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  harness.jsl.current_script = 'prev-script.jsl';
-  harness.jsl.jsl_file_name = 'prev-script.jsl';
-  harness.jsl.inter.env.readFileSync = function() {
-    return 'first line\nsecond line\nthird line';
-  };
-  var executed_code = '';
-  harness.eval_module.evalString = async function(code) {
-    executed_code = code;
-    return code;
-  };
 
-  var result = await harness.eval_module.runScript('C:/tmp/example.jsl', 2);
-  assert.equal(result, '\nsecond line');
-  assert.equal(executed_code, '\nsecond line');
-  assert.equal(harness.jsl.current_script, 'prev-script.jsl');
-  assert.equal(harness.jsl.jsl_file_name, 'prev-script.jsl');
-}, { tags: ['unit', 'eval'] });
+tests.add('the live evaluator rejects declarations of its runtime identifier', function(assert) {
+  const { eval: evaluator } = jsl.inter;
+  const identifier = jsl.internal_jsl_identifier || 'jsl';
+  assert.throws(() => evaluator.rewriteCode('let ' + identifier + ' = 1;', false),
+    error => error.name === 'JslabError' && error.message.includes(identifier));
+}, { tags: ['command-window', 'runtime-evaluator'] });
 
-tests.add('a late script cannot restore its file name over the next command', async function(assert) {
-  const { jsl, eval_module } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  const execution = jsl.inter.execution = new PRDC_JSLAB_EXECUTION(jsl);
-  execution.begin();
-  jsl.inter.env.readFileSync = () => '42';
-  let finish;
-  eval_module.evalString = () => new Promise(resolve => { finish = resolve; });
-  const old = eval_module.runScript('C:/tmp/retired.jsl');
-  execution.begin();
-  jsl.current_script = 'C:/tmp/current.jsl';
-  jsl.jsl_file_name = 'current.jsl';
-  finish(42);
-  await old;
-  assert.equal(jsl.current_script, 'C:/tmp/current.jsl');
-  assert.equal(jsl.jsl_file_name, 'current.jsl');
-}, { tags: ['unit', 'eval'] });
+
+tests.add('The Command Window reports an error and preserves the workspace for the next command', async function(assert) {
+  const command = PRDC_JSLAB_GUI_TESTER;
+  const { main } = gui_test_app;
+  const row = '#workspace .row[variable="gui_eval_saved_after_error"]';
+  try {
+    await command.runCommand(main, 'var gui_eval_saved_after_error = 42;', 'gui-evaluator-value-ready');
+    await main.waitVisible(row);
+    await main.evaluate(row => { document.querySelector(row).dataset.guiEvalSaved = 'true'; }, row);
+    await command.submitCommand(main,
+      'throw Object.assign(new Error("GUI evaluator custom error"), { name: "JslabError" });');
+    await main.waitFor(() => !win_main.evaluating && [...document.querySelectorAll('#command-window-messages .error')]
+      .some(node => node.textContent.includes('GUI evaluator custom error')), 'rendered evaluator error');
+    assert.equal(await main.evaluate(row => document.querySelector(row)?.dataset.guiEvalSaved, row), 'true');
+    await command.runWorkspaceTest({ name: 'read the saved value in the next command', fun: function(assert) {
+      assert.equal(gui_eval_saved_after_error, 42);
+    } }, assert);
+  } finally {
+    await command.runCommand(main, 'delete globalThis.gui_eval_saved_after_error;', 'gui-evaluator-value-cleaned');
+  }
+}, { tags: ['gui', 'runtime-evaluator'], expected_command_errors: [/^(?:JslabError: )?GUI evaluator custom error(?:\n|$)/] });
+
+
+tests.add('the live source-map consumer recovers the original line', async function(assert) {
+  const { eval: evaluator } = jsl.inter;
+  const compiled = evaluator.rewriteCode('let probe = 1;\nprobe += 41;', false);
+  const generated = compiled.code.split('\n');
+  const index = generated.findIndex(row => row.includes('probe += 41'));
+  assert.ok(index > 0);
+  const point = await evaluator.getOriginalPosition(compiled.debug_source.map, index + 1, generated[index].indexOf('41'));
+  assert.equal(point.line, 2);
+  assert.equal(point.column, 9);
+  assert.equal(point.source, compiled.debug_source.map.sources[0]);
+}, { tags: ['command-window', 'runtime-evaluator'] });
+
+
+tests.add('running a selected line restores the live script context', async function(assert, directory) {
+  const { eval: evaluator } = jsl.inter;
+  const file = pathJoin(directory, 'selected-line.jsl');
+  const previous = [jsl.current_script, jsl.jsl_file_name];
+  assert.ok(writeFile(file, [
+    'throw Error("First script line ran");',
+    'globalThis.gui_eval_script_name = jsl.jsl_file_name; 42;',
+    'throw Error("Last script line ran");'
+  ].join('\n')) !== false);
+  try {
+    assert.equal(await evaluator.runScript(file, 2), 42);
+    assert.equal(jsl.context.gui_eval_script_name, 'selected-line.jsl');
+    assert.deepEqual([jsl.current_script, jsl.jsl_file_name], previous);
+  } finally {
+    delete jsl.context.gui_eval_script_name;
+  }
+}, { tags: ['command-window', 'runtime-evaluator'], workspace_directory: {} });
+
+
+tests.add('a late script cannot restore its file name over the next Command Window evaluation', async function(assert) {
+  const { main, scriptPath } = gui_test_app;
+  const retired = scriptPath('gui-evaluator-retired.jsl');
+  const current = scriptPath('gui-evaluator-current.jsl');
+  const retired_source = 'await new jsl._Promise(resolve => { globalThis.gui_retired_script_release = resolve; });\n41;';
+  const current_source = [
+    'gui_retired_script_release();',
+    'const retired_value = await gui_retired_script_result;',
+    '[jslFileName(), retired_value];'
+  ].join('\n');
+  try {
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main,
+      'if(writeFile(' + JSON.stringify(retired) + ', ' + JSON.stringify(retired_source) + ') === false || ' +
+      'writeFile(' + JSON.stringify(current) + ', ' + JSON.stringify(current_source) + ') === false) ' +
+      'throw Error("Could not create evaluator scripts");', 'gui-evaluator-scripts-written');
+    await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({ name: 'start a real deferred script', fun: async function(assert, file) {
+      globalThis.gui_retired_script_result = jsl.inter.eval.runScript(file);
+      await assert.waitFor(() => typeof globalThis.gui_retired_script_release === 'function', 'retired script is awaiting release');
+      assert.equal(jslFileName(), 'gui-evaluator-retired.jsl');
+    } }, assert, retired);
+    await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({ name: 'complete retired script while evaluating a new file', fun: async function(assert, file) {
+      const previous = jsl.current_script;
+      assert.deepEqual(await jsl.inter.eval.runScript(file), ['gui-evaluator-current.jsl', 41]);
+      assert.equal(jsl.current_script, previous);
+    } }, assert, current);
+  } finally {
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main, [
+      'globalThis.gui_retired_script_release?.();',
+      'delete globalThis.gui_retired_script_release; delete globalThis.gui_retired_script_result;',
+      'for(const file of ' + JSON.stringify([retired, current]) + ') if(existFile(file)) deleteFile(file);'
+    ].join('\n'), 'gui-evaluator-scripts-removed');
+  }
+}, { tags: ['gui', 'runtime-evaluator-races'], timeout_ms: 30000 });
+
 
 tests.add('source preparation stops before rewriting a replaced command', async function(assert) {
-  const { jsl, eval_module } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  const execution = jsl.inter.execution = new PRDC_JSLAB_EXECUTION(jsl);
-  execution.begin();
-  let finish;
-  jsl.inter.env._prepareSource = () => new Promise(resolve => { finish = resolve; });
-  let rewrites = 0;
-  eval_module.rewriteCode = () => { rewrites++; return false; };
-  const old = assert.rejects(eval_module.evalString('42'), /Execution interrupted/);
-  execution.begin();
-  finish();
-  await old;
-  assert.equal(rewrites, 0);
-}, { tags: ['unit', 'eval'] });
+  const { execution, eval: evaluator } = jsl.inter;
+  const sequence = evaluator.debug_script_sequence;
+  const sources = evaluator.source_codes.length;
+  const old = evaluator.evalString('40 + 2');
+  const replacement = execution.begin();
+  try {
+    await assert.rejects(old, /Execution interrupted/);
+    assert.equal(evaluator.source_codes.length, sources);
+    assert.equal(evaluator.debug_script_sequence, sequence);
+    assert.equal(execution.current.id, replacement.id);
+  } finally {
+    execution.finish(replacement);
+  }
+}, { tags: ['command-window', 'runtime-evaluator'], detached: true, gui_requires: ['asynchronous-source-preparation'] });
 
-tests.add('runScript reports invalid line ranges and returns false', async function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  harness.jsl.inter.env.readFileSync = function() {
-    return 'line1\nline2';
-  };
+tests.add('invalid script selections report the range and preserve script context', async function(assert, directory) {
+  const { eval: evaluator } = jsl.inter;
+  const file = pathJoin(directory, 'invalid-range.jsl');
+  const previous = [jsl.current_script, jsl.jsl_file_name];
+  assert.ok(writeFile(file, 'throw Error("An invalid script selection executed");\n42;') !== false);
+  await assert.rejects(evaluator.runScript(file, [2, 5]), /@runScript:/);
+  assert.deepEqual([jsl.current_script, jsl.jsl_file_name], previous);
+  assert.equal(await evaluator.runScript(file, 5), false);
+  assert.deepEqual([jsl.current_script, jsl.jsl_file_name], previous);
+}, { tags: ['command-window', 'runtime-evaluator'], workspace_directory: {}, expected_command_errors: [/^Error: @runScript:/] });
 
-  var result = await harness.eval_module.runScript('C:/tmp/example.jsl', [2, 5]);
-  assert.equal(result, false);
-  assert.ok(harness.env_errors.length > 0);
-}, { tags: ['unit', 'eval'] });
 
 tests.add('evalCodeFromMain returns structured values and failures for automation', async function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  harness.eval_module.evalString = async function() {
-    return 42;
-  };
-  harness.jsl.no_ans = false;
-  var result = await harness.eval_module.evalCodeFromMain('42', false);
-  assert.equal(result.success, true);
-  assert.equal(result.value, 42);
-  assert.equal(harness.jsl.context.ans, 42);
-  harness.eval_module.evalString = async function() {
-    throw new Error('agent test failure');
-  };
-  result = await harness.eval_module.evalCodeFromMain('throw Error()', false);
+  const { eval: evaluator } = jsl.inter;
+  const value = await evaluator.evalCodeFromMain('6 * 7', false);
+  assert.deepEqual(value, { success: true, value: 42 });
+  assert.equal(jsl.context.ans, 42);
+
+  const result = await evaluator.evalCodeFromMain('throw Error("GUI evaluator structured failure");', false);
   assert.equal(result.success, false);
-  assert.ok(result.error.includes('agent test failure'));
-}, { tags: ['unit', 'eval', 'automation'] });
+  assert.ok(result.error.startsWith('Error: GUI evaluator structured failure'));
+  assert.equal(result.error_details.message, 'GUI evaluator structured failure');
+  assert.deepEqual(result.error_details.cleanup_errors, []);
+}, { tags: ['command-window', 'runtime-evaluator', 'automation'], detached: true,
+  expected_command_errors: [/^Error: GUI evaluator structured failure(?:\n|$)/] });
 
 tests.add('formatting a failed command cannot cancel a newer evaluation', async function(assert) {
-  const { jsl, eval_module, env_errors } = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  const execution = jsl.inter.execution = new PRDC_JSLAB_EXECUTION(jsl);
-  let cleanups = 0, completions = 0, start_format, finish_format;
-  const formatting = new Promise(resolve => { start_format = resolve; });
-  jsl.onEvaluating = () => execution.begin();
-  jsl.onEvaluated = () => { completions++; };
-  execution.cleanupResources = async () => { cleanups++; return []; };
-  eval_module.evalString = async () => { throw Error('Old command failed'); };
-  eval_module.source_errors.describe = () => new Promise(resolve => { finish_format = resolve; start_format(); });
+  const { execution, eval: evaluator } = jsl.inter;
+  const previous_error = jsl.last_error_details;
+  const startFailure = top_level => {
+    let format;
+    const formatting = new jsl._Promise(resolve => { format = resolve; });
+    const error = Error('GUI retired command failure');
+    Object.defineProperty(error, 'stack', { get() {
+      format();
+      return 'Error: GUI retired command failure\n    at fixture (evaluator-race.jsl:1:1)';
+    } });
+    globalThis.gui_retired_eval_error = error;
+    const code = 'throw gui_retired_eval_error;';
+    const result = top_level ? evaluator.evalCodeFromMain(code, false) : jsl._Promise.resolve().then(async () => {
+      const token = execution.begin();
+      try {
+        await evaluator.evalString(code);
+      } catch(error) {
+        return evaluator.onEvalError(error, token);
+      } finally {
+        execution.finish(token);
+      }
+    });
+    return { formatting, result };
+  };
 
-  const previous = eval_module.evalCodeFromMain('old command');
-  await formatting;
-  const replacement = execution.begin();
-  const last_details = jsl.last_error_details = { stack: 'replacement error' };
-  finish_format({ stack: 'old command stack' });
+  try {
+    const previous = startFailure(false);
+    await previous.formatting;
+    let complete_replacement;
+    globalThis.gui_replacement_eval_gate = new jsl._Promise(resolve => { complete_replacement = resolve; });
+    const replacement = evaluator.evalCodeFromMain('await gui_replacement_eval_gate;', false);
+    const replacement_id = execution.current.id;
+    try {
+      assert.equal(await previous.result, undefined);
+      assert.equal(execution.current.id, replacement_id);
+      assert.equal(execution.valid(execution.current), true);
+      assert.equal(jsl.last_error_details, previous_error);
+    } finally {
+      complete_replacement(42);
+      assert.deepEqual(await replacement, { success: true, value: 42 });
+    }
 
-  assert.equal((await previous).interrupted, true);
-  assert.equal(execution.current, replacement);
-  assert.equal(execution.valid(replacement), true);
-  assert.equal(jsl.last_error_details, last_details);
-  assert.equal(cleanups, 0);
-  assert.equal(completions, 0);
-  assert.deepEqual(env_errors, []);
+    const stopped = startFailure(true);
+    await stopped.formatting;
+    assert.equal((await execution.interrupt(execution.current.id)).success, true);
+    assert.equal((await stopped.result).interrupted, true);
+    assert.equal(jsl.last_error_details, previous_error);
 
-  execution.finish(replacement);
-  let fail_format;
-  const formatting_again = new Promise(resolve => { start_format = resolve; });
-  eval_module.source_errors.describe = () => new Promise((_resolve, reject) => { fail_format = reject; start_format(); });
-  const stopped = eval_module.evalCodeFromMain('stopped command');
-  await formatting_again;
-  execution.cancel(execution.current.id);
-  const stop_result = await Promise.race([stopped, new Promise(resolve => setImmediate(resolve))]);
-  assert.equal(stop_result?.interrupted, true);
-  fail_format(Error('Retired formatter failed'));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(completions, 0);
-  assert.deepEqual(env_errors, []);
-
-  jsl.onEvaluating = () => new Proxy(execution.begin(), {});
-  eval_module.source_errors.describe = async () => ({ stack: 'Current command stack' });
-  const current = await eval_module.evalCodeFromMain('current failed command');
-  assert.deepEqual(current, { success: false, error: 'Current command stack',
-    error_details: { stack: 'Current command stack', cleanup_errors: [] } });
-  assert.equal(cleanups, 1);
-  assert.equal(completions, 1);
-  assert.equal(execution.current, null);
-}, { tags: ['unit', 'eval', 'errors'] });
+    let cleanups = 0;
+    jsl.addForCleanup({}, () => { cleanups++; });
+    const current = await evaluator.evalCodeFromMain('throw Error("GUI current command failure");', false);
+    assert.equal(current.success, false);
+    assert.equal(current.error_details.message, 'GUI current command failure');
+    assert.deepEqual(current.error_details.cleanup_errors, []);
+    assert.equal(cleanups, 1);
+    assert.equal(execution.current, null);
+  } finally {
+    if(execution.current) await execution.interrupt(execution.current.id);
+    delete globalThis.gui_retired_eval_error;
+    delete globalThis.gui_replacement_eval_gate;
+  }
+}, { tags: ['command-window', 'runtime-evaluator-races'], detached: true,
+  expected_command_errors: [/^Error: GUI current command failure(?:\n|$)/] });
 
 tests.add('evalCodeFromMain reports syntax errors before returning a failed result', async function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_JSLAB_EVAL_TEST_HELPER.createEvalHarness();
-  var result = await harness.eval_module.evalCodeFromMain('var = ;', false, 'agent-test.jsl');
+  const { eval: evaluator } = jsl.inter;
+  const result = await evaluator.evalCodeFromMain('var = ;', false, 'gui-evaluator-syntax.jsl');
   assert.equal(result.success, false);
   assert.ok(result.error.includes('Unexpected token'));
-  assert.ok(harness.env_errors.some(function(message) {
-    return message.includes('agent-test.jsl');
-  }));
-}, { tags: ['unit', 'eval', 'automation'] });
+  assert.equal(result.error_details.kind, 'syntax');
+  assert.equal(result.error_details.location.path, 'gui-evaluator-syntax.jsl');
+}, { tags: ['command-window', 'runtime-evaluator', 'automation'], detached: true,
+  expected_command_errors: [/^SyntaxError:.*Unexpected token[^\n]*\n[\s\S]*gui-evaluator-syntax\.jsl/] });
 
 exports.MODULE_TESTS = tests;

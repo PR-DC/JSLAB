@@ -6,6 +6,7 @@
  */
 
 const { PRDC_JSLAB_LATEX_SYNCTEX } = require('./latex-synctex');
+const { PRDC_APP_CONFIG } = require('../../config/config');
 const wasm_project = '/home/web_user/project_dir/';
 
 /**
@@ -51,9 +52,10 @@ class PRDC_JSLAB_LATEX_WASM_COMPILER {
       const worker = this.worker ||= this.host.createWorker();
       const compile = new Promise((resolve, reject) => {
         worker.onmessage = ({ data }) => resolve(data);
-        worker.onerror = event => reject(new Error(event.message));
+        worker.onerror = event => reject(new Error(event.message || 'BusyTeX'));
         worker.onmessageerror = () => reject(new Error('BusyTeX'));
-        worker.postMessage({ project: snapshot.project, main: virtual_main, files: source_files, settings });
+        worker.postMessage({ project: snapshot.project, main: virtual_main, files: source_files, settings,
+          texlive_bundle: PRDC_APP_CONFIG.TEXLIVE_BUNDLE });
       });
       const result = await Promise.race([compile, cancelled]);
       if(job.cancelled) return { cancelled: true };

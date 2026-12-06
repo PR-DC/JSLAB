@@ -52,7 +52,11 @@ globalThis.__JSLAB_WEB_SIMULATE_READY__ = (async function() {
   globalThis.__JSLAB_WEB_FRAME_onLanguageChange = function() {
     ipcRenderer.emit('SimulateWindow', 'set-language', bridge.getLanguage().lang);
   };
-  window.addEventListener('beforeunload', () => ipcRenderer.dispose(), { once: true });
+  globalThis.__JSLAB_RENDERER_CLOSE__ = () => {
+    ipcRenderer.dispose();
+    win_simulate._dispose();
+  };
+  window.addEventListener('beforeunload', globalThis.__JSLAB_RENDERER_CLOSE__, { once: true });
   return { controller: win_simulate, host: ipcRenderer };
 
 })().catch(error => {

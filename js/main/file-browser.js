@@ -237,7 +237,7 @@ class PRDC_JSLAB_FILE_BROWSER {
    * @returns {void}
    */
   updateFileBrowser() {
-    this.win.folder_navigation.setPath(this.win.folder_navigation.current_path);
+    this.showFolderContent(this.win.folder_navigation.current_path, undefined, true);
   }
 
 }

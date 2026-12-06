@@ -5,6 +5,8 @@
  * info@pr-dc.com
  */
 
+const { PRDC_JSLAB_VALUE_SERIALIZER } = require('../other-shared/value-serializer');
+
 const table_runtime_properties = new Set(['jsl', '_jsl']);
 const builtin_runtime_properties = new Map([
   ['PRDC_JSLAB_TABLE', table_runtime_properties],
@@ -510,10 +512,7 @@ class PRDC_JSLAB_WORKSPACE_SERIALIZER {
     if(!value || typeof value !== 'object') {
       return '';
     }
-    if(value.constructor && typeof value.constructor.name === 'string') {
-      return value.constructor.name;
-    }
-    return '';
+    return PRDC_JSLAB_VALUE_SERIALIZER.className(value, '');
   }
 
   /**

@@ -808,7 +808,7 @@ npm run build-native-wasm
 
 The Control module uses Eigen for state-space conversion, discretization, simulation, and transfer-function fitting. The same WASM bundle includes the versioned SLICOT routines for series, parallel, and feedback interconnections.
 
-The numerical and geometry bundles and their manifest are generated under build/wasm/native. Desktop packaging includes these numerical and geometry bundles under build/wasm in the application. The web distribution serves them from wasm/. Giac uses a prebuilt bundle selected by config/giac.json. The maintainer rebuild writes the Giac loader and binary to build/wasm/giac for review before a bundle update. End users of packaged releases do not need Emscripten.
+The numerical and geometry bundles and their manifest are generated under build/wasm/native. Desktop packaging includes these numerical and geometry bundles under build/wasm in the application. The web distribution serves them from wasm/. The GIAC_BUNDLE setting in config/config.js selects the prebuilt Giac bundle. The maintainer rebuild writes the Giac loader and binary to build/wasm/giac for review before a bundle update. End users of packaged releases do not need Emscripten.
 
 ### Runtime organization
 
@@ -976,13 +976,13 @@ The web debugger inserts synchronous source checkpoints automatically, including
 
 For native work that must be cancellable while retaining parent variables, use `await runInterruptible(function, args, options)`. It runs a function in an owned desktop process or browser child Worker and copies arguments/results. The function can use that runtime's scientific commands but must not depend on caller closures. `options.timeout_ms` and `options.signal` provide a timeout and explicit AbortSignal; Ctrl+C also cancels owned jobs. For example, `await runInterruptible(values => new Float64Array(Array.from(values, x => x * 2)), [new Float64Array([1, 2, 3])])`. Hard cancellation discards only the isolated runtime. It cannot roll back files, device effects or other external work already performed. Desktop sessions allow up to four such jobs concurrently.
 
-The Editor debugger areas show bounded asynchronous scheduling ancestry, separately from inspectable live scopes. Desktop captures up to 128 history entries; browser scheduling history is also bounded. Historical locals are unavailable after their frames have disappeared. Desktop **Apply saved source** uses V8 live editing and reports engine restrictions instead of silently restarting execution. **Restart frame** is explicit because side effects can repeat. Browser **Apply saved functions** replaces ordinary function definitions for future calls without rerunning top-level initializers; executing frames retain their original code and locals. Browser frame restart and arbitrary active-code replacement are unavailable through ordinary page APIs.
+The Editor debugger areas show bounded asynchronous scheduling ancestry, separately from inspectable live scopes. Desktop captures up to 128 history entries; browser scheduling history is also bounded. Historical locals are unavailable after their frames have disappeared. Desktop **Apply saved source** uses live editing when the installed V8 engine supports it. When V8 rejects a live edit, JSLAB reports the restriction and preserves the paused frame and its code. **Restart frame** is explicit because side effects can repeat. Browser **Apply saved functions** replaces ordinary function definitions for future calls without rerunning top-level initializers; executing frames retain their original code and locals. Browser frame restart and arbitrary active-code replacement are unavailable through ordinary page APIs.
 
 JSLAB retains its shared source rewriter for persistent workspace properties, `clear`, script/module adaptation and expression results. DevTools' native REPL supports persistent lexical declarations and top-level await, but those declarations do not have JSLAB's deletable workspace-property semantics, and normal web pages cannot access the Chrome debugging protocol. Source maps translate generated locations back to original scripts, including selected-line offsets and functions retained from earlier evaluations.
 
 Failed agent executions include structured `error_details`: `name`, `message`, `kind`, original `location` (`path`, one-based `line` and `column`), `frames`, and `stack`. Nested `run` calls and CommonJS module failures preserve their originating file and caller frames. Syntax errors, awaited rejections and primitive thrown values use the same reporting path. Detached callback/rejection errors are reported independently and do not complete an unrelated evaluation.
 
-Run desktop debugger/error integration checks with `node js/dev/run-debugger-tests.js --sandbox-suite`; this starts an isolated JSLAB desktop session and tests its MCP interface. Run browser checks with `node js/dev/run-web-gui-tests.js`.
+Run both visible GUI suites with `npm test`. Use `npm test -- --backend=web` for browser checks or `npm test -- --suite=debugger` for the MCP debugger scenarios in the visible Electron suite.
 
 Results contain bounded textual previews rather than a lossless serialization of arbitrary objects. Output captures JSLAB display, warning and error methods, including the JSLAB console. Capture ends when the requested operation completes; detached asynchronous work can continue afterward. Output is limited to 200 messages and 64000 characters, and previews to 16000 characters. Inspect selected variables or save large results to files when needed.
 
@@ -1487,18 +1487,18 @@ Saves specified variables to a file using workspace serializer.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `file_path` | `string` | Path where variables will be saved. |
-| `args` | `string` | Variables to save. If omitted or 'all', saves all workspace variables. |
+| `args` | `string \| Object` | Variable names, a MAT version flag, or a final options object with Format set to mat. |
 
-**Returns:** `void`
+**Returns:** `void | Promise.<boolean>` MAT-file saves return a completion promise.
 
 ##### `load(args)`
 
 Loads variables from a specified file into the specified scope or the default script context.
-Supports current JSLAB workspace format and legacy plain JSON object files.
+Supports the current JSLAB workspace format, legacy JSON, and Level 5 and v7.3 MAT files.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `args` | `*` | A single filename or a scope and filename to specify where to load the variables. |
+| `args` | `*` | An optional destination scope, followed by the filename and optional variable names. |
 
 **Returns:** `Promise.<boolean>`
 
@@ -1964,6 +1964,528 @@ Seeds the random number generator with the provided arguments.
 
 **Returns:** `any` The result from the seeded random generator.
 
+##### `rat(X, [tol])`
+
+Approximates real or complex entries of a scalar or array by rational fractions.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `number \| Object \| Array \| TypedArray` | Input values. |
+| `tol` | `number` | Absolute tolerance, defaulting to 1e-6 times the input 1-norm. Optional. |
+
+**Returns:** `Array` Numerators and real denominators in the input shape.
+
+##### `geomean(X, [dim], [missing])`
+
+Computes the geometric mean along a dimension.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray \| number` | Data. |
+| `dim` | `number \| Array \| TypedArray \| string` | One-based dimensions, all, or missing-value policy. Optional. |
+| `missing` | `string` | Missing-value policy. Optional. Default: `'includenan'`. |
+
+**Returns:** `number | Array` Geometric means.
+
+##### `harmmean(X, [dim], [missing])`
+
+Computes the harmonic mean along a dimension.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray \| number` | Data. |
+| `dim` | `number \| Array \| TypedArray \| string` | One-based dimensions, all, or missing-value policy. Optional. |
+| `missing` | `string` | Missing-value policy. Optional. Default: `'includenan'`. |
+
+**Returns:** `number | Array` Harmonic means.
+
+##### `iqr(X, [dim], [options])`
+
+Computes the difference between the third and first quartiles.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray \| number` | Data. |
+| `dim` | `number \| Array \| TypedArray \| string` | One-based dimensions or all. Optional. |
+| `options` | `Object` | Set ReturnQuartiles to return the first and third quartiles. Optional. |
+
+**Returns:** `number | Array` Interquartile ranges, or a tuple of ranges and quartiles.
+
+##### `quantile(X, p, args)`
+
+Returns sample quantiles, omitting NaN values.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `*` | Numeric data. |
+| `p` | `number \| Array.<number>` | Probabilities between zero and one. |
+| `args` | `*` | Optional one-based dimension, dimensions vector or all, followed by Method. |
+
+**Returns:** `*` Quantiles with the probability dimension in place of the reduced dimension.
+
+##### `prctile(X, p, args)`
+
+Returns sample percentiles, omitting NaN values.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `*` | Numeric data. |
+| `p` | `number \| Array.<number>` | Percentages between zero and one hundred. |
+| `args` | `*` | Optional one-based dimension, dimensions vector or all, followed by Method. |
+
+**Returns:** `*` Percentiles.
+
+##### `randsample(population, k, [replacement], [weights])`
+
+Samples a population vector or the integers from one to a population size.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `population` | `number \| Array` | Population size or vector. |
+| `k` | `number` | Number of samples. |
+| `replacement` | `boolean` | Allow repeated indices. Optional. Default: `false`. |
+| `weights` | `Array.<number>` | Optional sampling weights with replacement. Optional. |
+
+**Returns:** `Array` Samples.
+
+##### `datasample(X, k, args)`
+
+Samples array slices along an axis.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `*` | Input data. |
+| `k` | `number` | Number of slices. |
+| `args` | `*` | Optional one-based axis followed by Replace, Weights and ReturnIndices. |
+
+**Returns:** `*` Samples, or samples and one-based indices with ReturnIndices.
+
+##### `zscore(X, [flag], [dim], [options])`
+
+Centers and scales each sample slice.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray \| number` | Data. |
+| `flag` | `number` | Zero for sample scaling, one for population scaling. Optional. Default: `0`. |
+| `dim` | `number \| Array \| TypedArray \| string` | One-based dimensions or all. Optional. |
+| `options` | `Object` | Set ReturnStats to get scores, means, and standard deviations. Optional. |
+
+**Returns:** `number | Array` Standardized values or a tuple of values and fitted statistics.
+
+##### `skewness(X, [flag], [dim])`
+
+Computes sample skewness, ignoring missing values.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray \| number` | Data. |
+| `flag` | `number \| boolean` | Use zero or false for bias correction. Optional. Default: `1`. |
+| `dim` | `number \| Array \| TypedArray \| string` | One-based dimensions or all. Optional. |
+
+**Returns:** `number | Array` Skewness values.
+
+##### `kurtosis(X, [flag], [dim])`
+
+Computes Pearson kurtosis, ignoring missing values.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray \| number` | Data. |
+| `flag` | `number \| boolean` | Use zero or false for bias correction. Optional. Default: `1`. |
+| `dim` | `number \| Array \| TypedArray \| string` | One-based dimensions or all. Optional. |
+
+**Returns:** `number | Array` Kurtosis values.
+
+##### `cov(X, [second], [third], [missing])`
+
+Computes variance or a covariance matrix for columns of observations.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray \| number \| Object` | Real or complex data. |
+| `second` | `Array \| TypedArray \| number \| Object \| string` | Second variable or normalization flag. Optional. Default: `0`. |
+| `third` | `number \| string` | Normalization flag or missing-row policy. Optional. |
+| `missing` | `string` | Missing-row policy for two input variables. Optional. Default: `'includenan'`. |
+
+**Returns:** `number | Array` Covariance values.
+
+##### `corrcoef(X, args)`
+
+Computes Pearson correlation coefficients for columns of real or complex observations.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray \| number \| Object` | Data. |
+| `args` | `*` | Optional second variable followed by an options object or name-value pairs. Options include Rows (all, complete, or pairwise), Alpha (default 0.05), and ReturnStats. |
+
+**Returns:** `number | Array` Pearson coefficients, or [R, P, RL, RU] with ReturnStats. Off-diagonal
+inference requires real coefficients and gives two-sided p-values with at least three observations
+and Fisher bounds with at least four.
+
+##### `corr(X, args)`
+
+Computes Pearson or Spearman correlations between observation columns.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array` | First set of observations. |
+| `args` | `*` | Optional second matrix and Type, Rows, Tail or ReturnStats options. |
+
+**Returns:** `Array` Correlation matrix, or a tuple with the p-value matrix. Spearman p-values use a t approximation.
+
+##### `ttest(X, args)`
+
+Tests a sample mean or the mean difference between paired samples.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `number \| Array` | Sample values. |
+| `args` | `*` | Null mean, paired sample, or named test options. |
+
+**Returns:** `boolean | Array` Hypothesis decision, or decision with statistics when requested.
+
+##### `ttest2(X, Y, args)`
+
+Tests equality of independent sample means under pooled or unequal variances.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array` | First independent sample. |
+| `Y` | `Array` | Second independent sample. |
+| `args` | `*` | Named test options such as variance assumption and significance level. |
+
+**Returns:** `boolean | Array` Hypothesis decision, or decision with statistics when requested.
+
+##### `normcdf(X, [mu], [sigma], [tail])`
+
+Evaluates the normal cumulative distribution function.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `number \| Array` | Evaluation points. |
+| `mu` | `number \| Array` | Mean of the distribution. Optional. Default: `0`. |
+| `sigma` | `number \| Array` | Standard deviation. Optional. Default: `1`. |
+| `tail` | `string` | Select upper-tail probabilities when set to upper. Optional. |
+
+**Returns:** `number | Array` Cumulative probabilities.
+
+##### `norminv(P, [mu], [sigma])`
+
+Evaluates the inverse normal cumulative distribution function.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `P` | `number \| Array` | Cumulative probabilities. |
+| `mu` | `number \| Array` | Mean of the distribution. Optional. Default: `0`. |
+| `sigma` | `number \| Array` | Standard deviation. Optional. Default: `1`. |
+
+**Returns:** `number | Array` Quantiles at the supplied probabilities.
+
+##### `binopdf(X, N, P)`
+
+Evaluates the binomial probability mass function.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `number \| Array` | Number of successes. |
+| `N` | `number \| Array` | Number of trials. |
+| `P` | `number \| Array` | Per-trial success probability. |
+
+**Returns:** `number | Array` Point probabilities.
+
+##### `binocdf(X, N, P, [tail])`
+
+Evaluates the binomial cumulative distribution function.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `number \| Array` | Success count thresholds. |
+| `N` | `number \| Array` | Number of trials. |
+| `P` | `number \| Array` | Per-trial success probability. |
+| `tail` | `string` | Select upper-tail probabilities when set to upper. Optional. |
+
+**Returns:** `number | Array` Cumulative probabilities.
+
+##### `poisspdf(X, lambda)`
+
+Evaluates the Poisson probability mass function.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `number \| Array` | Event counts. |
+| `lambda` | `number \| Array` | Expected number of events. |
+
+**Returns:** `number | Array` Point probabilities.
+
+##### `poisscdf(X, lambda, [tail])`
+
+Evaluates the Poisson cumulative distribution function.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `number \| Array` | Event count thresholds. |
+| `lambda` | `number \| Array` | Expected number of events. |
+| `tail` | `string` | Select upper-tail probabilities when set to upper. Optional. |
+
+**Returns:** `number | Array` Cumulative probabilities.
+
+##### `ksdensity(X, args)`
+
+Estimates univariate density with a Gaussian kernel at specified or automatic points.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array` | Univariate observations. |
+| `args` | `*` | Evaluation points and named density-estimation options. |
+
+**Returns:** `Array` Estimated values, optionally with points and bandwidth.
+
+##### `chi2gof(X, args)`
+
+Tests whether observed counts agree with expected counts or a specified distribution.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array` | Data vector. |
+| `args` | `*` | Optional binning, expected counts, distribution and test options. |
+
+**Returns:** `boolean | Array` Test decision, or decision, p-value and statistics with ReturnStats.
+
+##### `rescale(A, args)`
+
+Scales a numeric array to a target range, with optional clipping limits.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `A` | `number \| Array` | Inputs to rescale. |
+| `args` | `*` | Optional output bounds and named input limits. |
+
+**Returns:** `number | Array` Rescaled values in the input shape.
+
+##### `sgolayfilt(X, order, frameLength, [weights], [dim])`
+
+Smooths each signal with a weighted local polynomial, including the boundary samples.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array` | Samples to smooth. |
+| `order` | `number` | Polynomial degree. |
+| `frameLength` | `number` | Odd length of the fitting window. |
+| `weights` | `Array.<number>` | Optional fitting weights. Optional. |
+| `dim` | `number` | One-based operating dimension. Optional. |
+
+**Returns:** `Array` Filtered values with the original shape.
+
+##### `pdist(X, [metric], [parameter])`
+
+Computes pairwise distances between rows in condensed upper-triangle order.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray` | Observation matrix. |
+| `metric` | `string \| function` | Distance metric or a function of one row and a matrix of other rows. Optional. Default: `'euclidean'`. |
+| `parameter` | `number \| Array \| TypedArray` | Minkowski exponent, coordinate scales, or covariance matrix. Optional. |
+
+**Returns:** `Array.<number>` Distances, ordered by the first row and then the second row.
+
+##### `pdist2(X, Y, [metric], [parameter], [options], [count])`
+
+Computes distances from each row of X to each row of Y.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray` | First observation matrix. |
+| `Y` | `Array \| TypedArray` | Second observation matrix. |
+| `metric` | `string \| function` | Distance metric or a function of one row and a matrix of other rows. Optional. Default: `'euclidean'`. |
+| `parameter` | `number \| Array \| TypedArray` | Minkowski exponent, coordinate scales, or covariance matrix. Optional. |
+| `options` | `Object \| string` | Smallest or Largest count, with ReturnIndices for one-based row indices. Optional. |
+| `count` | `number` | Count when using a positional Smallest or Largest option. Optional. |
+
+**Returns:** `Array` Distance matrix or a tuple of distances and indices.
+
+##### `pca(X, [options])`
+
+Computes principal components of a real observation matrix.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray` | Observations in rows, variables in columns. |
+| `options` | `Object` | Supports Algorithm, Centered, Economy, NumComponents, Rows, Weights and VariableWeights. Optional. |
+
+**Returns:** `Object` Coefficients, scores, variances, explained percentages, means and Hotelling statistics.
+
+##### `confusionmat(actual, predicted, [options], args)`
+
+Counts actual and predicted label pairs by class.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `actual` | `Array \| TypedArray` | Actual labels. |
+| `predicted` | `Array \| TypedArray` | Predicted labels. |
+| `options` | `Object \| string` | Order and ReturnOrder options, or the first option name. Optional. |
+| `args` | `*` | Remaining values and names when using name-value options. |
+
+**Returns:** `Array` Count matrix or a tuple of count matrix and labels when ReturnOrder is set.
+
+##### `fitcknn(X, labels, [options])`
+
+Fits a k-nearest neighbor classifier to numeric predictors and class labels.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray` | Training observations. |
+| `labels` | `Array \| TypedArray` | Class labels in training row order. |
+| `options` | `Object` | Supports NumNeighbors, Distance, Exponent, Scale, Cov, DistanceWeight, Standardize, IncludeTies and BreakTies. Optional. |
+
+**Returns:** `Object` Fitted classifier with class names, preprocessing statistics and predict.
+
+##### `fitctree(X, Y, args)`
+
+Fits a classification tree to numeric predictors.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array` | Numeric predictor rows. |
+| `Y` | `Array` | Class labels in observation order. |
+| `args` | `*` | Named options controlling tree growth. |
+
+**Returns:** `Object` Classification model with a prediction method.
+
+##### `fitrtree(X, Y, args)`
+
+Fits a regression tree to numeric predictors.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array` | Numeric predictor rows. |
+| `Y` | `Array.<number>` | Responses in observation order. |
+| `args` | `*` | Named options controlling tree growth. |
+
+**Returns:** `Object` Regression model with a prediction method.
+
+##### `fitcnb(X, Y, args)`
+
+Fits Gaussian naive Bayes with empirical, uniform or explicitly supplied class priors.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array` | Numeric predictor rows. |
+| `Y` | `Array` | Class labels in observation order. |
+| `args` | `*` | Named options including class order and prior probabilities. |
+
+**Returns:** `Object` Naive Bayes model with a prediction method.
+
+##### `TreeBagger(numTrees, X, Y, args)`
+
+Fits a bootstrap ensemble of classification or regression trees.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `numTrees` | `number` | Number of trees to grow. |
+| `X` | `Array` | Numeric predictor rows. |
+| `Y` | `Array` | Class labels or numerical responses. |
+| `args` | `*` | Named ensemble and split options. |
+
+**Returns:** `Object` Trained ensemble with a prediction method.
+
+##### `crossval(loss, X, Y, args)`
+
+Cross-validates a prediction model or computes a custom statistic over held-out folds.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `loss` | `string \| function` | 'mcr', 'mse', or a function receiving training predictors and labels, then test predictors and labels. |
+| `X` | `Array` | Predictors. |
+| `Y` | `Array` | Responses. |
+| `args` | `*` | Predfun, KFold, Holdout, Leaveout, CVPartition or Seed. |
+
+**Returns:** `number | Array` Pooled loss or one custom result per fold.
+
+##### `linkage(X, [method], [metric], [parameter])`
+
+Builds a hierarchical linkage tree from observations or condensed distances.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array` | Observation matrix or condensed distance vector. |
+| `method` | `string` | Linkage method. Optional. Default: `'single'`. |
+| `metric` | `string \| function` | Observation distance metric. Optional. Default: `'euclidean'`. |
+| `parameter` | `*` | Optional metric parameter. Optional. |
+
+**Returns:** `Array.<Array>` Rows with one-based child IDs and merge distances.
+
+##### `cluster(Z, args)`
+
+Cuts a linkage tree by merge distance, inconsistency or maximum group count.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `Z` | `Array.<Array>` | Linkage matrix. |
+| `args` | `*` | Cutoff, MaxClust, Criterion and Depth. |
+
+**Returns:** `Array` One-based group assignments, with one column per requested threshold.
+
+##### `perfcurve(labels, scores, positiveClass)`
+
+Computes binary ROC false-positive rates, true-positive rates, thresholds and area.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `labels` | `Array` | True binary class labels. |
+| `scores` | `Array.<number>` | Scores for the positive class. |
+| `positiveClass` | `*` | Label identifying the positive class. |
+
+**Returns:** `Array` False-positive rates, true-positive rates, thresholds, and area under the curve.
+
+##### `fitlm(X, y, [options])`
+
+Fits an ordinary least-squares linear model to numeric predictors.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray` | One predictor per column. |
+| `y` | `Array \| TypedArray` | Response vector. |
+| `options` | `Object` | Intercept, PredictorNames and Exclude (logical mask or one-based row indices). Optional. |
+
+**Returns:** `Object` Coefficients, residuals, fit diagnostics, and a prediction function.
+
+##### `kmeans(X, k, [options])`
+
+Clusters observations using squared Euclidean distance.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray` | Observations in rows. |
+| `k` | `number` | Number of clusters, inferred for numeric starting centroids when omitted. |
+| `options` | `Object` | Start, Replicates, Seed, EmptyAction and MaxIter. Optional. |
+
+**Returns:** `Object` One-based indices, centers, within-cluster sums, distances and convergence status.
+
+##### `ckmeans(X, k)`
+
+Finds an optimal partition of finite one-dimensional values by within-cluster squared error.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray` | Numeric vector. |
+| `k` | `number` | Maximum cluster count. A constant vector forms one cluster. |
+
+**Returns:** `Array.<Array.<number>>` Sorted clusters in ascending order.
+
+##### `plsregress(X, Y, [ncomp], [options])`
+
+Fits partial least squares regression by SIMPLS with optional centering.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `Array \| TypedArray` | Numeric predictor observations. |
+| `Y` | `Array \| TypedArray` | Numeric response observations with the same row count. |
+| `ncomp` | `number` | Number of components, defaulting to the smaller of the predictor count and available degrees. Optional. |
+| `options` | `Object` | Set Intercept to false to fit without column centering. Optional. |
+
+**Returns:** `Object` Predictor and response loadings, scores, coefficients, explained variance, and fit statistics.
+
 ##### `interp(x, y, xq, mode)`
 
 Performs linear interpolation on a set of data points.
@@ -2251,9 +2773,9 @@ Fits a polynomial of degree n to the given data points and returns the coefficie
 | --- | --- | --- |
 | `x` | `Array.<number>` | The array of x-values. |
 | `y` | `Array.<number>` | The array of y-values corresponding to each x-value. |
-| `n` | `number` | The degree of the polynomial to fit. |
+| `n` | `number \| Array.<number>` | Polynomial degree or the powers to fit. |
 
-**Returns:** `Array.<number>` The coefficients of the fitted polynomial in descending order.
+**Returns:** `Array.<number>` Coefficients in descending degree order, or reverse order of the supplied powers.
 
 ##### `polyval(p, x_in)`
 
@@ -3488,10 +4010,6 @@ Loads figure from JSON file
 
 #### time
 
-##### `timezone`
-
-Current timezone string.
-
 ##### `last_tic`
 
 Last tic timestamp.
@@ -3571,6 +4089,39 @@ Sets the timezone to be used for time calculations and formatting. This method a
 | `tz` | `String` | The timezone identifier (e.g., "America/New_York", "Europe/Paris") to be set for all time-related operations. |
 
 **Returns:** `void`
+
+##### `timezone(longitude, [units], [options])`
+
+Returns nautical time-zone descriptions from longitude, with negative offsets east of Greenwich.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `longitude` | `number \| Array` | Longitude in degrees or radians. |
+| `units` | `string` | Angle units. Optional. Default: `'degrees'`. |
+| `options` | `Object` | Set ReturnDetails for the zone letters and formatted descriptions. Optional. |
+
+**Returns:** `*` Zone numbers, or [numbers, letters, descriptions] with preserved input shape.
+
+##### `timezones([area])`
+
+Lists the host's IANA time zones and current-year offset ranges.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `area` | `string` | Geographic region prefix. Optional. Default: `'All'`. |
+
+**Returns:** `Object` Table with Name, Area, UTCOffset and DSTOffset columns. Offsets are in hours.
+
+##### `tzoffset(input, [options])`
+
+Returns the UTC offset of each zoned datetime in hours.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `input` | `*` | Luxon DateTime values, or Date values, epoch milliseconds or ISO strings with TimeZone. |
+| `options` | `Object` | TimeZone and ReturnDST. Optional. |
+
+**Returns:** `*` Offsets or [offsets, estimated seasonal shifts] with preserved input shape.
 
 #### array
 
@@ -4209,6 +4760,26 @@ Reverses the order of elements in each row of a matrix.
 
 **Returns:** `Array` The horizontally flipped matrix.
 
+##### `ndims(A)`
+
+Returns the number of array dimensions, excluding trailing singleton axes.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `A` | `*` | Array or scalar. |
+
+**Returns:** `number` Rank of at least two.
+
+##### `flipud(A)`
+
+Flips an array along its first dimension.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `A` | `*` | Array or scalar. |
+
+**Returns:** `*` Flipped array with the same shape.
+
 ##### `movelr(array, n)`
 
 Moves the first `n` elements of the array to the end.
@@ -4472,17 +5043,72 @@ Computes the reciprocal of each element in the array.
 
 **Returns:** `Array.<number>` An array containing the reciprocals of the original elements.
 
-##### `reshape(A, rows, cols)`
+##### `reshape(A, dimensions)`
 
-Reshapes an array into a new dimension.
+Reshapes an array in column-major order.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `A` | `Array` | The array to reshape. |
-| `rows` | `number \| symbol` | Number of rows, or the workspace `_` selector to infer it. |
-| `cols` | `number \| symbol` | Number of columns, or the workspace `_` selector to infer it. |
+| `A` | `*` | The array or scalar to reshape. |
+| `dimensions` | `*` | Size vector or separate dimensions. Use one empty array or the workspace `_` selector to infer a dimension. |
 
 **Returns:** `Array` The reshaped array.
+
+##### `permute(value, order)`
+
+Reorders the dimensions of a rectangular array.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `value` | `*` | Array or scalar to permute. |
+| `order` | `Array \| TypedArray` | One-based source axis for each output axis. |
+
+**Returns:** `Array` Permuted array.
+
+##### `ipermute(value, order)`
+
+Inverts a dimension permutation.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `value` | `*` | Array or scalar to permute. |
+| `order` | `Array \| TypedArray` | One-based permutation previously applied. |
+
+**Returns:** `Array` Array with its original axis order restored.
+
+##### `pagetranspose(value)`
+
+Transposes each matrix page, preserving the page dimensions.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `value` | `*` | Array or scalar to transpose. |
+
+**Returns:** `Array` Page-wise transpose.
+
+##### `pagemtimes(A, B, [right], [right_operation])`
+
+Multiplies matrix pages with singleton expansion across the page dimensions.
+Flat vectors are treated as columns.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `A` | `*` | Left scalar, matrix, or paged array. |
+| `B` | `*` | Right operand, or left transpose option in the four-argument form. |
+| `right` | `*` | Right operand in the four-argument form. Optional. |
+| `right_operation` | `string` | none, transpose, or ctranspose. Optional. |
+
+**Returns:** `Array` Page-wise matrix product.
+
+##### `ndgrid(vectors)`
+
+Builds rectangular coordinate grids with each vector varying along its own axis.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `vectors` | `*` | Grid vectors. Use `ndgrid(vector, { Dimensions: n })` to reuse one vector. |
+
+**Returns:** `Array` One coordinate grid per input vector.
 
 ##### `maxi(A)`
 
@@ -5212,6 +5838,72 @@ Reads and draws an audio sample in the realm that owns the analyser and canvas.
 
 **Returns:** `void`
 
+##### `blelist([options])`
+
+Lists nearby devices in Electron or devices already granted to the browser.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `options` | `number \| Object` | Scan duration in seconds or options with Timeout and Services. Optional. |
+
+**Returns:** `Promise.<Object>` Device table with names, identifiers, RSSI, and desktop addresses and advertisements when available.
+
+##### `ble([identifier], [options])`
+
+Connects to a Bluetooth Low Energy device and discovers authorized services.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `identifier` | `string` | Device ID, name or desktop address. Omit to open the browser chooser. Optional. |
+| `options` | `Object` | Timeout in seconds and Services to authorize. Optional. |
+
+**Returns:** `Promise.<Object>` Connection with its name, ID, services and disconnect method.
+
+##### `characteristic(connection, service_id, characteristic_id)`
+
+Resolves a service characteristic and its read, write and notification methods.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `connection` | `Object` | Active connection returned by ble. |
+| `service_id` | `string \| number` | Service UUID or assigned Bluetooth name. |
+| `characteristic_id` | `string \| number` | Characteristic UUID or assigned Bluetooth name. |
+
+**Returns:** `Promise.<Object>` Characteristic handle.
+
+##### `descriptor(characteristic, descriptor_id)`
+
+Resolves a GATT descriptor on an existing Bluetooth characteristic.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `characteristic` | `Object` | Characteristic handle. |
+| `descriptor_id` | `string \| number` | Descriptor UUID or assigned name. |
+
+**Returns:** `Promise.<Object>` Descriptor handle.
+
+##### `read(handle)`
+
+Reads the current value of a Bluetooth characteristic or descriptor.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `handle` | `Object` | Connected characteristic or descriptor handle. |
+
+**Returns:** `Promise.<Uint8Array>` Bytes returned by the Bluetooth device.
+
+##### `write(handle, data, [mode])`
+
+Writes bytes to a Bluetooth characteristic or descriptor.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `handle` | `Object` | Connected characteristic or descriptor handle. |
+| `data` | `ArrayBuffer \| ArrayBufferView \| Array.<number>` | Bytes to send. |
+| `mode` | `string` | Selects the characteristic write mode. Optional. |
+
+**Returns:** `Promise.<void>` Completion of the write.
+
 ##### `checkDriver(driver_name)`
 
 Checks if a specific driver is installed on the system.
@@ -5526,6 +6218,306 @@ Prompts the user to choose serial options and opens a serial terminal if a valid
 
 #### file_system
 
+##### `memmapfile(path, [options])`
+
+Opens typed records over a file. Desktop handles expose lazy, zero-based Data indexing.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | File to open. |
+| `options` | `Object` | Format, Offset, Repeat, Writable and MachineFormat. Optional. |
+
+**Returns:** `Promise.<Object>` Map handle with read, write, flush, and close operations.
+
+##### `fitsinfo(path)`
+
+Lists FITS headers, image geometry, and table schemas without decoding payloads.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+
+**Returns:** `Promise.<Object>` File and header-data unit descriptions.
+
+##### `fitsread(path, [extension], [index], [options])`
+
+Reads a FITS image or a selected ASCII or binary table extension.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+| `extension` | `string \| Object` | Extension type, EXTNAME, or options. Optional. Default: `'primary'`. |
+| `index` | `number` | One-based index among matching extensions. Optional. Default: `1`. |
+| `options` | `Object \| string` | Raw, PixelRegion, GroupIndices, TableRows and TableColumns, or the raw flag. Optional. |
+
+**Returns:** `Promise.<Array>` Image data or an array of table columns.
+
+##### `fitswrite(data, path, [options])`
+
+Writes a FITS image or appends it as an image extension.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `data` | `*` | One-dimensional spectrum, image or data cube in workspace order. |
+| `path` | `string` | Workspace file path. |
+| `options` | `Object` | WriteMode, Datatype, Header, ExtensionName, Compression, TileSize and QuantizeLevel. Optional. |
+
+**Returns:** `Promise.<boolean>` Whether the data were saved.
+
+##### `tdmsinfo(path)`
+
+Lists TDMS groups, channels, sample counts, units, and file properties.IsIncomplete is true when only the recoverable portion of the final segment was indexed.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+
+**Returns:** `Promise.<Object>` TDMS file information.
+
+##### `tdmsread(path, [options])`
+
+Reads one workspace table per selected TDMS group.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+| `options` | `Object` | ChannelGroupName, ChannelNames, RowTimes, UseWaveformTime and Raw.Raw DAQmx samples with scaler IDs are returned as objects keyed by ID. Digital-line polarity is applied before scaling. Optional. |
+
+**Returns:** `Promise.<Array.<PRDC_JSLAB_TABLE>>` Tables or timetables in file order.
+
+##### `tdmsreadprop(path, [options])`
+
+Returns file, group, or channel properties as one row of a table.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+| `options` | `Object` | ChannelGroupName, ChannelName and PropertyNames. Optional. |
+
+**Returns:** `Promise.<PRDC_JSLAB_TABLE>` Selected properties.
+
+##### `tdmswrite(path, data, [options])`
+
+Writes JSLAB tables or timetables as TDMS groups, appending to an existing file.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+| `data` | `PRDC_JSLAB_TABLE \| Array.<PRDC_JSLAB_TABLE>` | One or more groups of channel data. |
+| `options` | `Object` | ChannelGroupNames, ChannelTypes, TimeChannel, FileProperties, and DAQmxChannels.DAQmxChannels maps a channel name to { Scalers: [{ ID, DataType }], Digital, Properties, PropertyTypes }.Digital lines use raw storage and receive an identity scale when a single scaler has no explicit scaling.A channel accepts sample records keyed by scaler ID, or scalar samples when it has one scaler. Optional. |
+
+**Returns:** `Promise.<boolean>` Whether the file was written.
+
+##### `parquetinfo(path)`
+
+Inspects a Parquet file's schema and row groups without decoding its rows.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+
+**Returns:** `Promise.<Object>` Schema, file attributes, and row group information.
+
+##### `parquetread(path, [options])`
+
+Reads a Parquet file or a projection of its columns and row groups.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+| `options` | `Object` | SelectedVariableNames and one-based RowGroups. Optional. |
+
+**Returns:** `Promise.<PRDC_JSLAB_TABLE>` Workspace table.
+
+##### `parquetwrite(path, table, [options])`
+
+Writes a JSLAB table in Parquet format.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+| `table` | `PRDC_JSLAB_TABLE` | Data to write. |
+| `options` | `Object` | VariableCompression, scalar RowGroupHeights, Version, and optional VariableTypes by name. Optional. |
+
+**Returns:** `Promise.<boolean>` Whether the file was written.
+
+##### `parquetDatastore(location, [options])`
+
+Creates a datastore that decodes selected Parquet columns in record batches.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `location` | `string \| Array.<string>` | Files, directories or patterns. |
+| `options` | `Object` | ReadSize, SelectedVariableNames, RowGroups and IncludeSubfolders. Optional. |
+
+**Returns:** `Object` Table datastore.
+
+##### `ncinfo(path, [location])`
+
+Inspects a NetCDF file, group or variable.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+| `location` | `string` | NetCDF group or variable path. Optional. Default: `'/'`. |
+
+**Returns:** `Promise.<Object>` File or variable dimensions, groups and attributes.
+
+##### `ncread(path, variable, [start], [count], [stride])`
+
+Reads NetCDF variables and one-based strided selections in MATLAB dimension order.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+| `variable` | `string` | NetCDF variable path. |
+| `start` | `Array.<number>` | Starting indices per dimension. Optional. |
+| `count` | `Array.<number>` | Number of values per dimension, or Infinity to read to the end. Optional. |
+| `stride` | `Array.<number>` | Step per dimension. Optional. |
+
+**Returns:** `Promise.<*>` Scalar or array with unpacking attributes applied.
+
+##### `ncreadatt(path, location, name)`
+
+Reads an attribute of a NetCDF file, group or variable.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+| `location` | `string` | NetCDF group or variable path, or / for global attributes. |
+| `name` | `string` | Attribute name. |
+
+**Returns:** `Promise.<*>` Text, scalar or array attribute value.
+
+##### `nccreate(path, variable, [options])`
+
+Defines a new NetCDF variable and creates its file when necessary.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+| `variable` | `string` | Variable name or path within an existing group. |
+| `options` | `Object` | Dimensions in MATLAB order, Datatype, Format, ChunkSize, FillValue, DeflateLevel and Shuffle. Optional. |
+
+**Returns:** `Promise.<boolean>` Whether the variable was created.
+
+##### `ncwrite(path, variable, data, [start], [stride])`
+
+Writes NetCDF data starting at one-based indices, extending unlimited dimensions as needed.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+| `variable` | `string` | Variable path. |
+| `data` | `*` | Data in MATLAB dimension order. |
+| `start` | `Array.<number>` | Starting indices. Optional. |
+| `stride` | `Array.<number>` | Step per dimension. Optional. |
+
+**Returns:** `Promise.<boolean>` Whether the data were written.
+
+##### `ncwriteatt(path, location, name, value, [options])`
+
+Writes a file, group or variable attribute.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Workspace file path. |
+| `location` | `string` | Group or variable path, or / for a global attribute. |
+| `name` | `string` | Attribute name. |
+| `value` | `*` | Text or numeric value or array. |
+| `options` | `Object` | Optional Datatype override. Optional. |
+
+**Returns:** `Promise.<boolean>` Whether the attribute was written.
+
+##### `h5info(path, [location])`
+
+Returns HDF5 group or dataset metadata using MATLAB's dimension order.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | File path. |
+| `location` | `string` | Group or dataset path. Optional. Default: `'/'`. |
+
+**Returns:** `Promise.<Object>` Group, dataset, and attribute metadata.
+
+##### `h5read(path, dataset, [start], [count], [stride])`
+
+Reads an HDF5 dataset or a one-based MATLAB-style hyperslab.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | File path. |
+| `dataset` | `string` | Dataset path. |
+| `start` | `Array.<number>` | Starting indices per dimension. Optional. |
+| `count` | `Array.<number>` | Number of values per dimension, or Infinity to read to the end. Optional. |
+| `stride` | `Array.<number>` | Step per dimension. Optional. |
+
+**Returns:** `Promise.<*>` Dataset values arranged in MATLAB dimension order.
+
+##### `h5readatt(path, location, name)`
+
+Reads an attribute from an HDF5 group or dataset.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | File path. |
+| `location` | `string` | Object path. |
+| `name` | `string` | Attribute name. |
+
+**Returns:** `Promise.<*>` Attribute value.
+
+##### `h5create(path, dataset, dims, [options])`
+
+Creates a numeric or string HDF5 dataset.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | File path. |
+| `dataset` | `string` | Dataset path. |
+| `dims` | `Array.<number>` | MATLAB dimensions. Infinity marks an initially empty unlimited dimension. |
+| `options` | `Object` | Datatype, ChunkSize, Deflate and optional MaxSize. Optional. |
+
+**Returns:** `Promise.<boolean>` Whether the dataset was created.
+
+##### `h5write(path, dataset, data, [start], [count], [stride])`
+
+Writes a whole HDF5 dataset or a one-based hyperslab, extending unlimited dimensions if needed.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | File path. |
+| `dataset` | `string` | Dataset path. |
+| `data` | `*` | Values in MATLAB dimension order. |
+| `start` | `Array.<number>` | Starting indices. Optional. |
+| `count` | `Array.<number>` | Number of values per dimension. Optional. |
+| `stride` | `Array.<number>` | Step per dimension. Optional. |
+
+**Returns:** `Promise.<boolean>` Whether the data were written.
+
+##### `h5writeatt(path, location, name, data)`
+
+Creates or replaces an HDF5 attribute.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | File path. |
+| `location` | `string` | Group or dataset path. |
+| `name` | `string` | Attribute name. |
+| `data` | `*` | Attribute value. |
+
+**Returns:** `Promise.<boolean>` Whether the attribute was stored.
+
+##### `matfile(file_path, [options])`
+
+Opens a MAT file for named variable and metadata access.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `file_path` | `string` | MAT file path. |
+| `options` | `Object` | Set Writable to allow edits, Compression for writes, or Version to create a new v7.3 file. Optional. |
+
+**Returns:** `Object` A handle with who, whos, size, read, and write methods.
+
 ##### `readFile(file_path, args)`
 
 Reads the content of a file at the specified path.
@@ -5559,6 +6551,154 @@ Writes data to a specified file synchronously. This method should overwrite the 
 | `args` | `*` |  |
 
 **Returns:** `boolean` Returns true if the file was written successfully, false if an error occurred.
+
+##### `readstruct(file_path, [options])`
+
+Reads a JSON or XML file as a JavaScript structure.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `file_path` | `string` | Path to the structured file. |
+| `options` | `Object` | FileType, StructSelector, JSON ParsingMode, or XML ImportAttributes and AttributeSuffix. Optional. |
+
+**Returns:** `*` Parsed structure or false if the host could not read the file.
+
+##### `writestruct(value, file_path, [options])`
+
+Writes a JavaScript structure to a JSON or XML file.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `value` | `Object \| Array` | Structure to write. |
+| `file_path` | `string` | Output file path. |
+| `options` | `Object` | FileType, PrettyPrint, StructNodeName, AttributeSuffix, and PreserveInfAndNaN options. Optional. |
+
+**Returns:** `boolean` Whether the file was written.
+
+##### `fopen(path, [permission], [machinefmt])`
+
+Opens a binary file with the requested access and byte order.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | File path. |
+| `permission` | `string` | Read, write, or append access. Optional. Default: `'r'`. |
+| `machinefmt` | `string` | Byte order. Optional. Default: `'native'`. |
+
+**Returns:** `Object` Binary file handle.
+
+##### `fread(file, [size], [precision], [skip], [machinefmt])`
+
+Reads typed binary values and the number of values read.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `file` | `Object` | Open file. |
+| `size` | `number \| Array.<number>` | Scalar count or two-dimensional output size. Optional. |
+| `precision` | `string` | Source and optional output precision. Optional. |
+| `skip` | `number` | Bytes to skip after a value or precision block. Optional. |
+| `machinefmt` | `string` | Byte order override. Optional. |
+
+**Returns:** `Array` Values and count.
+
+##### `fwrite(file, data, [precision], [skip], [machinefmt])`
+
+Writes typed binary values in column-major order.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `file` | `Object` | Open file. |
+| `data` | `Array \| TypedArray \| number` | Values to write. |
+| `precision` | `string` | Output precision. Optional. |
+| `skip` | `number` | Bytes to skip after a value or precision block. Optional. |
+| `machinefmt` | `string` | Byte order override. Optional. |
+
+**Returns:** `number` Number of values written.
+
+##### `fseek(file, offset, [origin])`
+
+Moves a binary file cursor.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `file` | `Object` | Open file. |
+| `offset` | `number` | Byte offset relative to the origin. |
+| `origin` | `number \| string` | Beginning, current position, or end. Optional. Default: `'bof'`. |
+
+**Returns:** `number` Zero on success.
+
+##### `ftell(file)`
+
+Reads the current byte position of an open binary file.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `file` | `Object` | Open file. |
+
+**Returns:** `number` Byte position.
+
+##### `frewind(file)`
+
+Moves the binary file cursor to the start and clears its EOF flag.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `file` | `Object` | Open file. |
+
+**Returns:** `number` Zero on success.
+
+##### `feof(file)`
+
+Checks whether a read on a binary file encountered end of file.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `file` | `Object` | Open file. |
+
+**Returns:** `boolean` End-of-file state.
+
+##### `fclose(file)`
+
+Closes an open binary file and releases its handle.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `file` | `Object` | File to close. |
+
+**Returns:** `number` Zero on success.
+
+##### `datastore(location, [options])`
+
+Opens a datastore for delimited text or files with an explicit reader.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `location` | `string \| Array.<string>` | Files, folders, or wildcard patterns. |
+| `options` | `Object` | Datastore options. Optional. |
+
+**Returns:** `Object` Datastore.
+
+##### `fileDatastore(location, options)`
+
+Opens a datastore that reads one file per block through a supplied function.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `location` | `string \| Array.<string>` | Files, folders, or wildcard patterns. |
+| `options` | `Object` | ReadFcn and optional file selection options. |
+
+**Returns:** `Object` File datastore.
+
+##### `tabularTextDatastore(location, [options])`
+
+Opens a streaming datastore for delimited text files.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `location` | `string \| Array.<string>` | Files, folders, or wildcard patterns. |
+| `options` | `Object` | ReadSize, Delimiter, SelectedVariableNames, and parser options. Optional. |
+
+**Returns:** `Object` Table datastore.
 
 ##### `deleteFile(file_path)`
 
@@ -5923,6 +7063,17 @@ Attempts to kill a process by its process ID.
 
 #### geography
 
+##### `tzlookup(latitude, longitude)`
+
+Looks up civil IANA time-zone identifiers for a GPS position.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `latitude` | `number` | Latitude in degrees. |
+| `longitude` | `number` | Longitude in degrees. |
+
+**Returns:** `Promise.<Array.<string>>` Matching zone identifiers, including overlaps.
+
 ##### `webmap(args)`
 
 Initializes and returns a new 2D web map instance.
@@ -5942,6 +7093,89 @@ Initializes and returns a new 3D geoglobe instance.
 | `args` | `*` | Arguments for configuring the 3D geoglobe. |
 
 **Returns:** `Promise.<PRDC_JSLAB_GEOGRAPHY_MAP_3D>` The initialized 3D geoglobe instance.
+
+##### `readgeoraster(file_path, [options])`
+
+Reads a GeoTIFF as rows, columns, and optional bands.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `file_path` | `string` | GeoTIFF path. |
+| `options` | `Object` | Bands (one-based), OutputType, StandardizeMissing, CoordinateSystemType,   and Window ([left, top, right, bottom], zero-based and half-open). Optional. |
+
+**Returns:** `Promise.<Array>` Tuple containing the raster, its spatial reference, and its color map.
+
+##### `georasterinfo(file_path)`
+
+Inspects dimensions, band types, and georeferencing without decoding pixels.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `file_path` | `string` | GeoTIFF path. |
+
+**Returns:** `Promise.<Object>` Raster metadata.
+
+##### `sunPosition(date, lat, lon, [options])`
+
+Calculates the apparent direction of the Sun from an observer on WGS84.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `date` | `Date \| string \| number` | UTC instant or milliseconds since the Unix epoch. |
+| `lat` | `number` | Latitude in degrees. |
+| `lon` | `number` | Longitude in degrees east. |
+| `options` | `Object` | Observer Height in meters and Refraction option. Optional. |
+
+**Returns:** `Promise.<Object>` Azimuth and altitude in degrees and distance in kilometers.
+
+##### `moonPosition(date, lat, lon, [options])`
+
+Calculates the apparent direction and parallactic angle of the Moon.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `date` | `Date \| string \| number` | UTC instant or milliseconds since the Unix epoch. |
+| `lat` | `number` | Latitude in degrees. |
+| `lon` | `number` | Longitude in degrees east. |
+| `options` | `Object` | Observer Height in meters and Refraction option. Optional. |
+
+**Returns:** `Promise.<Object>` Position, distance in kilometers, and parallactic angle in degrees.
+
+##### `moonIllumination(date)`
+
+Calculates lunar phase and bright-limb orientation from Cesium inertial vectors.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `date` | `Date \| string \| number` | UTC instant or milliseconds since the Unix epoch. |
+
+**Returns:** `Promise.<Object>` Illuminated fraction, phase in [0,1), and bright-limb angle in degrees.
+
+##### `sunTimes(date, lat, lon, [options])`
+
+Finds solar events during the selected civil day using Cesium positions.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `date` | `Date \| string \| number` | Any UTC instant within the selected day. |
+| `lat` | `number` | Latitude in degrees. |
+| `lon` | `number` | Longitude in degrees east. |
+| `options` | `Object` | Height in meters and UtcOffsetMinutes (default UTC). Optional. |
+
+**Returns:** `Promise.<Object>` UTC Date values, with null for absent crossings.
+
+##### `moonTimes(date, lat, lon, [options])`
+
+Finds Moon rise and set during the selected civil day.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `date` | `Date \| string \| number` | Any UTC instant within the selected day. |
+| `lat` | `number` | Latitude in degrees. |
+| `lon` | `number` | Longitude in degrees east. |
+| `options` | `Object` | Height in meters and UtcOffsetMinutes (default UTC). Optional. |
+
+**Returns:** `Promise.<Object>` UTC rise/set times and flags for a day wholly above or below the horizon.
 
 ##### `calculateTilesBoundingBox(tile_coordinates)`
 
@@ -6121,6 +7355,195 @@ Checks if the environment is currently online.
 
 **Returns:** `boolean` `true` if online, otherwise `false`.
 
+##### `mavlinkdialect([name], [version])`
+
+Opens a bundled MAVLink message dialect.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `name` | `string` | Name of the minimal, common, or ardupilotmega dialect. Optional. Default: `'common.xml'`. |
+| `version` | `number` | MAVLink protocol version. Optional. Default: `2`. |
+
+**Returns:** `Object` Dialect handle.
+
+##### `createmsg(dialect, id)`
+
+Creates a blank message from its dialect.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `dialect` | `Object` | MAVLink dialect handle. |
+| `id` | `number \| string` | Message ID or name. |
+
+**Returns:** `Object` Message ID and editable default payload.
+
+##### `msginfo(dialect, id)`
+
+Returns the field definitions for a MAVLink message.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `dialect` | `Object` | MAVLink dialect handle. |
+| `id` | `number \| string` | Message ID or name. |
+
+**Returns:** `Object` Message metadata and its wire fields.
+
+##### `mavlinktlog(filename, [dialect])`
+
+Opens a recorded MAVLink telemetry log and indexes its messages.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `filename` | `string` | TLOG file path. |
+| `dialect` | `Object \| string` | Bundled name or dialect handle. Optional. Default: `'common.xml'`. |
+
+**Returns:** `Promise.<Object>` Log summary and readmsg handle.
+
+##### `readmsg(log, args)`
+
+Returns messages grouped by type, system, component and MAVLink version.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `log` | `Object` | MAVLink telemetry log returned by mavlinktlog. |
+| `args` | `*` | MessageID, MessageName, SystemID, ComponentID and Time filters. |
+
+**Returns:** `Object` Table containing one payload timetable per group.
+
+##### `mavlinkio([dialect], args)`
+
+Creates a local MAVLink client without opening a connection.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `dialect` | `Object \| string` | Dialect handle or bundled name. Optional. Default: `'common.xml'`. |
+| `args` | `*` | Optional protocol version, SystemID, ComponentID, ComponentType, and AutopilotType. |
+
+**Returns:** `Object` Client with connection and message methods.
+
+##### `connect(client, type, args)`
+
+Opens a MAVLink UDP or serial connection.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `client` | `Object` | Local MAVLink client. |
+| `type` | `string` | UDP or Serial. |
+| `args` | `*` | Transport options. |
+
+**Returns:** `Promise.<Object>` Connection details, including the bound local port.
+
+##### `disconnect(client, [connection])`
+
+Closes one MAVLink transport or all transports owned by the client.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `client` | `Object` | Local MAVLink client. |
+| `connection` | `Object \| string` | Connection handle or name to close. Optional. |
+
+**Returns:** `Promise.<void>` Resolves after the native transports close.
+
+##### `sendmsg(client, message, [remote])`
+
+Sends a prepared MAVLink message through the client's open connections.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `client` | `Object` | Local MAVLink client. |
+| `message` | `Object` | Message returned by createmsg. |
+| `remote` | `Object` | Target client identity for a learned UDP endpoint. Optional. |
+
+**Returns:** `Promise.<void>` Resolves when transports accept the message.
+
+##### `mavlinkclient(client, system_id, component_id)`
+
+Creates an identity for a remote MAVLink client.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `client` | `Object` | Local MAVLink client. |
+| `system_id` | `number` | Remote system ID. |
+| `component_id` | `number` | Remote component ID. |
+
+**Returns:** `Object` Remote identity.
+
+##### `mavlinksub(client, args)`
+
+Subscribes to messages from a client, by optional remote and topic.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `client` | `Object` | Local MAVLink client. |
+| `args` | `*` | Remote client, topic name or ID, and BufferSize or NewMessageFcn options. |
+
+**Returns:** `Object` Subscription handle with latestmsgs and close.
+
+##### `latestmsgs(subscriber, [count])`
+
+Returns the latest messages with the most recent first without consuming the buffer.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `subscriber` | `Object` | MAVLink subscription. |
+| `count` | `number` | Maximum number of messages, defaulting to the entire buffer. Optional. |
+
+**Returns:** `Array.<Object>` Received messages.
+
+##### `listConnections(client)`
+
+Lists the open transports owned by a MAVLink client.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `client` | `Object` | Local MAVLink client. |
+
+**Returns:** `Object` Table of open connections.
+
+##### `listClients(client)`
+
+Lists remote system and component IDs seen on open transports.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `client` | `Object` | Local MAVLink client. |
+
+**Returns:** `Object` Table of remote identities.
+
+##### `listTopics(client)`
+
+Lists MAVLink message names received by a client.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `client` | `Object` | Local MAVLink client. |
+
+**Returns:** `Object` Table of topics and average message frequencies in Hz.
+
+##### `sendmail(recipients, subject, [message], [attachments], [options], [options.host], [options.from], [options.port], [options.secure], [options.requireTLS], [options.user], [options.password], [options.timeout], [options.profile], [options.saveProfile])`
+
+Sends a plain-text email with optional local file attachments.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `recipients` | `string \| Array.<string>` | Recipient addresses. |
+| `subject` | `string` | Subject line. |
+| `message` | `string \| Array.<string>` | Message text or one string per line. Optional. Default: `''`. |
+| `attachments` | `string \| Array.<string> \| Object` | Local file paths or SMTP options. Optional. Default: `[]`. |
+| `options` | `Object` | SMTP settings or a stored profile. Optional. |
+| `options.host` | `string` | SMTP server. Optional. |
+| `options.from` | `string` | Sender address. Optional. |
+| `options.port` | `number` | SMTP port, default 587 or 465 for implicit TLS. Optional. |
+| `options.secure` | `boolean` | Use implicit TLS. Optional. |
+| `options.requireTLS` | `boolean` | Require STARTTLS when using a regular SMTP port. Optional. |
+| `options.user` | `string` | SMTP username. Optional. |
+| `options.password` | `string` | SMTP password. Optional. |
+| `options.timeout` | `number` | Delivery timeout in milliseconds. Optional. |
+| `options.profile` | `string` | Use a saved SMTP profile. Optional. |
+| `options.saveProfile` | `string` | Save the supplied settings under this profile name. Optional. |
+
+**Returns:** `Promise.<Object>` SMTP response, accepted and rejected recipients, and message ID.
+
 ##### `crc16xmodem(byte_array)`
 
 Calculates the CRC-16/XMODEM checksum of a byte array.
@@ -6257,6 +7680,17 @@ Initializes and returns a new video call instance.
 **Returns:** `PRDC_JSLAB_VIDEOCALL` The created video call object.
 
 #### format
+
+##### `rats(X, [width])`
+
+Formats real or complex rational approximations in fixed-width fields.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `X` | `number \| Object \| Array \| TypedArray` | Input values. |
+| `width` | `number` | Field precision and width. Optional. Default: `13`. |
+
+**Returns:** `string | Array` Text for a scalar or vector, or text rows for a matrix.
 
 ##### `getContentType(filePath, file_path)`
 
@@ -7187,6 +8621,56 @@ Fills missing values for scalar/array/table.
 
 **Returns:** `*`
 
+#### database
+
+##### `sqlite(path, [mode], [options])`
+
+Creates a local database or opens an existing local or remote database.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Database file, :memory:, or a libSQL/Turso SQL-over-HTTP endpoint. |
+| `mode` | `string \| Object` | Use create for a new local file, connect or readonly for an existing database, or pass an options object with a mode property. Optional. Default: `'connect'`. |
+| `options` | `Object` | Remote authToken and timeout in milliseconds. The remote database must already exist. Use a server-issued read-only token for remote readonly access. Optional. |
+
+**Returns:** `Promise.<PRDC_JSLAB_SQLITE>` Open connection.
+
+##### `sqlread(connection, name)`
+
+Reads a named SQLite table using a connection.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `connection` | `PRDC_JSLAB_SQLITE` | Active connection. |
+| `name` | `string` | Table name. |
+
+**Returns:** `Promise.<PRDC_JSLAB_TABLE>` Query results.
+
+##### `sqlwrite(connection, name, table)`
+
+Appends a JSLAB table to a SQLite table.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `connection` | `PRDC_JSLAB_SQLITE` | Active connection. |
+| `name` | `string` | Table name. |
+| `table` | `PRDC_JSLAB_TABLE` | Values to append. |
+
+**Returns:** `Promise.<number>` Inserted row count.
+
+##### `sqlupdate(connection, name, table, keys)`
+
+Updates SQLite rows matched by explicit key columns.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `connection` | `PRDC_JSLAB_SQLITE` | Active connection. |
+| `name` | `string` | Table name. |
+| `table` | `PRDC_JSLAB_TABLE` | Updated values. |
+| `keys` | `string \| Array.<string>` | Matching columns. |
+
+**Returns:** `Promise.<number>` Updated row count.
+
 #### render
 
 ##### `debounceIn(func, wait)`
@@ -7223,6 +8707,157 @@ Debounces a function, ensuring it's only invoked once at the end of consecutive 
 **Returns:** `function` The debounced function.
 
 #### geometry
+
+##### `quaternion([input], [second], [third], [fourth])`
+
+Constructs scalar-first quaternions from components or from a rotation representation.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `input` | `number \| Array` | Scalar part, component rows, Euler angles, or rotation data. Optional. Default: `[]`. |
+| `second` | `number \| Array \| string` | Second component or form euler, eulerd, rotvec, rotvecd, rotmat, or axisangle. Optional. |
+| `third` | `number \| Array \| string` | Third component, Euler sequence, or rotmat convention. Optional. |
+| `fourth` | `number \| Array \| string` | Fourth component or Euler point/frame convention. Optional. |
+
+**Returns:** `Object` Quaternion with compact, norm, and algebra and rotation methods.
+
+##### `eul2quat(eul, [sequence])`
+
+Converts intrinsic Euler angles in radians to scalar-first quaternion components.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `eul` | `Array \| TypedArray` | Euler angles or rows of angles in the supplied sequence. |
+| `sequence` | `string` | Three-axis Euler sequence. Optional. Default: `'ZYX'`. |
+
+**Returns:** `Array` Quaternion component vector or rows.
+
+##### `quat2eul(q, [sequence])`
+
+Converts quaternions to intrinsic Euler angles in radians.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `q` | `Object \| Array \| TypedArray` | Quaternion or scalar-first component rows. |
+| `sequence` | `string` | Three-axis Euler sequence. Optional. Default: `'ZYX'`. |
+
+**Returns:** `Array` Euler vector or rows. At a singularity the last angle is zero.
+
+##### `rotm2quat(R, [convention])`
+
+Converts proper rotation matrices to scalar-first quaternion components.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `R` | `Array` | A 3 by 3 matrix or a 3 by 3 by N array of rotation pages. |
+| `convention` | `string` | Point or frame rotation matrices. Optional. Default: `'point'`. |
+
+**Returns:** `Array` Quaternion component vector or rows.
+
+##### `quat2rotm(q, [convention])`
+
+Converts normalized quaternion rotations to matrices.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `q` | `Object \| Array \| TypedArray` | Quaternion or scalar-first component rows. |
+| `convention` | `string` | Point or frame rotation matrices. Optional. Default: `'point'`. |
+
+**Returns:** `Array` A 3 by 3 matrix or a 3 by 3 by N array.
+
+##### `parts(q)`
+
+Splits quaternions into scalar-first component arrays.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `q` | `Object` | Quaternion or quaternion array. |
+
+**Returns:** `Array` Scalar, i, j, and k component arrays in order.
+
+##### `uminus(q)`
+
+Negates each component of a quaternion; supports ordinary numeric inputs.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `q` | `*` | Quaternion or numeric value. |
+
+**Returns:** `*` Negated quaternion or numeric result.
+
+##### `rdivide(q, divisor)`
+
+Divides a quaternion by multiplying it on the right by the inverse divisor.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `q` | `*` | Quaternion or numeric dividend. |
+| `divisor` | `*` | Quaternion or numeric divisor. |
+
+**Returns:** `*` Element-wise quotient.
+
+##### `exp(q, args)`
+
+Returns the exponential of a quaternion or a Math.js value.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `q` | `*` | Quaternion or Math.js input. |
+| `args` | `*` | Arguments forwarded for a non-quaternion value. |
+
+**Returns:** `*` Exponential of the input.
+
+##### `log(q, args)`
+
+Returns the principal logarithm of a quaternion or a Math.js value.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `q` | `*` | Quaternion or Math.js input. |
+| `args` | `*` | Arguments forwarded for a non-quaternion value. |
+
+**Returns:** `*` Logarithm of the input.
+
+##### `power(q, exponent)`
+
+Raises quaternions or ordinary values to real powers element by element.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `q` | `*` | Quaternion or numeric base. |
+| `exponent` | `number \| Array` | Real exponents. |
+
+**Returns:** `*` Element-wise powers.
+
+##### `rotvec(q)`
+
+Returns quaternion rotation vectors in radians.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `q` | `Object` | Quaternion or quaternion array. |
+
+**Returns:** `Array` Rotation vector or array of rotation vectors in radians.
+
+##### `rotvecd(q)`
+
+Returns quaternion rotation vectors in degrees.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `q` | `Object` | Quaternion or quaternion array. |
+
+**Returns:** `Array` Rotation vector or array of rotation vectors in degrees.
+
+##### `randrot(dimensions)`
+
+Generates uniformly distributed unit quaternions.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `dimensions` | `number \| Array` | Square size, separate dimensions, or a vector of dimensions. |
+
+**Returns:** `Object` Quaternion value or batch.
 
 ##### `spaceSearch(args)`
 
@@ -8169,6 +9804,48 @@ Performs search using the Nelder-Mead algorithm.
 **Returns:** `Object` An object containing:
 - `fx`: The minimum function value found.
 - `x`: The parameters corresponding to the minimum function value.
+
+##### `lsqnonlin(residual, [x0], [lb], [ub], [options])`
+
+Minimizes the sum of squares of a real residual array.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `residual` | `function \| Object` | Residual function or problem with objective and x0 fields. |
+| `x0` | `number \| Array \| TypedArray` | Initial parameters. Optional. |
+| `lb` | `number \| Array \| Object` | Lower bounds, or solver options when bounds are omitted. Optional. |
+| `ub` | `number \| Array` | Upper bounds. Optional. |
+| `options` | `Object` | Termination limits, tolerances, and finite-difference settings. Set SpecifyObjectiveGradient to receive [residual, jacobian] from the function. Optional. |
+
+**Returns:** `Object` Fitted x, residual, resnorm, exitflag, diagnostics, and an analytic Jacobian when supplied.
+
+##### `lsqcurvefit(model, [x0], [xdata], [ydata], [lb], [ub], [options])`
+
+Fits a model by minimizing its difference from observations.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `model` | `function \| Object` | Function of parameters and xdata, or a problem object. |
+| `x0` | `number \| Array \| TypedArray` | Initial parameters. Optional. |
+| `xdata` | `*` | Input data passed to the model. Optional. |
+| `ydata` | `number \| Array \| TypedArray` | Real observations matching the model output. Optional. |
+| `lb` | `number \| Array \| Object` | Lower bounds or solver options. Optional. |
+| `ub` | `number \| Array` | Upper bounds. Optional. |
+| `options` | `Object` | Options for lsqnonlin. Optional. |
+
+**Returns:** `Object` Fitted parameters and least-squares diagnostics.
+
+##### `lsqnonneg(C, d, [options])`
+
+Minimizes the squared residual of a linear system with nonnegative coefficients.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `C` | `Array` | Coefficient matrix. |
+| `d` | `Array` | Observations. |
+| `options` | `Object` | Least-squares options, including ReturnStats. Optional. |
+
+**Returns:** `Array | Object` Coefficients or solver diagnostics with ReturnStats.
 
 ##### `fminbnd(func, a, b, [tol])`
 
@@ -9796,6 +11473,103 @@ Safe JSON representation.
 Pretty string representation.
 
 **Returns:** `string`
+
+#### SQLite
+
+##### `AutoCommit`
+
+Selects automatic commits or manual transactions.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `value` | `string` | Use on or off. |
+
+**Returns:** `void` No result is returned.
+
+##### `isopen()`
+
+Reports whether the underlying connection is available.
+
+**Returns:** `boolean` Connection state.
+
+##### `fetch(sql, [params])`
+
+Executes a query and returns its results as a JSLAB table.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `sql` | `string` | Parameterized SQL statement. |
+| `params` | `Array \| Object` | Positional or named parameters. Optional. |
+
+**Returns:** `Promise.<PRDC_JSLAB_TABLE>` Query result.
+
+##### `execute(sql, [params])`
+
+Executes a single parameterized SQL statement.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `sql` | `string` | SQL statement. |
+| `params` | `Array \| Object` | Positional or named parameters. Optional. |
+
+**Returns:** `Promise.<Object>` Change count and most recent insert row ID.
+
+##### `sqlread(name)`
+
+Reads a named table.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `name` | `string` | SQL table name. |
+
+**Returns:** `Promise.<PRDC_JSLAB_TABLE>` Table contents.
+
+##### `sqlwrite(name, table)`
+
+Creates a table if needed and appends rows in one transaction.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `name` | `string` | SQL table name. |
+| `table` | `PRDC_JSLAB_TABLE` | Data to append. |
+
+**Returns:** `Promise.<number>` Inserted row count.
+
+##### `sqlupdate(name, table, keys)`
+
+Updates rows matched by key columns in a single transaction.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `name` | `string` | SQL table name. |
+| `table` | `PRDC_JSLAB_TABLE` | Replacement values. |
+| `keys` | `string \| Array.<string>` | Matching columns. |
+
+**Returns:** `Promise.<number>` Updated row count.
+
+##### `commit()`
+
+Commits pending writes in the current manual transaction.
+
+**Returns:** `Promise.<void>` Completion of the manual transaction commit.
+
+##### `rollback()`
+
+Discards pending writes in the current manual transaction.
+
+**Returns:** `Promise.<void>` Completion of the manual transaction rollback.
+
+##### `export()`
+
+Exports the main database as a standalone SQLite file.
+
+**Returns:** `Promise.<Uint8Array>` Database bytes. Commit or roll back any active transaction first.
+
+##### `close()`
+
+Closes the connection and releases its workspace cleanup registration.
+
+**Returns:** `Promise.<void>` Completion of connection shutdown.
 
 #### Window
 

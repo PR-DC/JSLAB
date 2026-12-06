@@ -55,6 +55,7 @@ var { PRDC_JSLAB_LIB_GEOGRAPHY } = require("../sandbox/geography");
 var { PRDC_JSLAB_LIB_NETWORKING } = require("../sandbox/networking");
 var { PRDC_JSLAB_LIB_FORMAT } = require("../sandbox/format");
 var { PRDC_JSLAB_LIB_TABLE } = require("../sandbox/table");
+var { PRDC_JSLAB_LIB_DATABASE } = require("../sandbox/database");
 var { PRDC_JSLAB_LIB_RENDER } = require("../sandbox/render");
 var { PRDC_JSLAB_LIB_GEOMETRY } = require("../sandbox/geometry");
 var { PRDC_JSLAB_LIB_CONTROL } = require("../sandbox/control");
@@ -89,6 +90,7 @@ var WEB_SUBMODULE_CONSTRUCTORS = {
   'networking': PRDC_JSLAB_LIB_NETWORKING,
   'format': PRDC_JSLAB_LIB_FORMAT,
   'table': PRDC_JSLAB_LIB_TABLE,
+  'database': PRDC_JSLAB_LIB_DATABASE,
   'render': PRDC_JSLAB_LIB_RENDER,
   'geometry': PRDC_JSLAB_LIB_GEOMETRY,
   'control': PRDC_JSLAB_LIB_CONTROL,

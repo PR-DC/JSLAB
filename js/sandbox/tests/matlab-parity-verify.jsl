@@ -1,0 +1,161 @@
+/**
+ * @file Prepares JSLAB output and a MATLAB script for direct interoperability checks.
+ * @author Milos Petrasinovic <mpetrasinovic@pr-dc.com>
+ * PR-DC, Republic of Serbia
+ * info@pr-dc.com
+ */
+
+await (async () => {
+  const enum_source = 'test_enum_v73.mat';
+  const sensors = [
+    { file: '13-daqmx-thermocouple.tdms', group: 'Thermocouple',
+      channels: ['TC J', 'TC K', 'TC B', 'TC K Table Scale'] },
+    { file: '21-daqmx-mixed-widths.tdms', group: 'Mixed Widths', channels: ['RTD Pt100'] }
+  ];
+  const outputs = ['jslab-enum.mat', 'jslab-channels.tdms', 'jslab-tiles.fits', 'jslab-groups.fits',
+    'jslab-expected.json', 'verify_matlab_parity.m'];
+  for(const file of [enum_source, ...sensors.map(test => test.file)]) {
+    if(!existFile(file)) throw new Error('Missing reference file ' + file);
+  }
+  for(const file of outputs) {
+    if(existFile(file)) throw new Error('Use a working directory without ' + file);
+  }
+  const write = (file, content) => {
+    if(writeFile(file, content) === false) throw new Error('Could not write ' + file);
+  };
+  const rational = [
+    { real: [1 / 3, -2 / 7, 0], imaginary: [-1 / 8, 1 / 5, 1 / 6], width: 13 },
+    { real: [12345, -12345, 0], imaginary: [10, -10, 1000], width: 3 },
+    { real: [0, 1], imaginary: [-1, 0], width: 1 }
+  ].map(({ real, imaginary, width }) => ({
+    real, imaginary, width, text: rats(real.map((value, i) => complex(value, imaginary[i])), width)
+  }));
+
+  for(const test of sensors) {
+    const [T] = await tdmsread(test.file, { ChannelGroupName: test.group, ChannelNames: test.channels });
+    test.samples = test.channels.map(name => ({ name, values: T.getVariable(name).map(String) }));
+  }
+  const source = await matfile(enum_source);
+  const target = await matfile('jslab-enum.mat', { Writable: true, Version: '7.3' });
+  for(const name of ['enum_scalar', 'enum_uint32', 'enum_array', 'enum_repeated', 'enum_nested']) {
+    await target.write(name, await source.read(name));
+  }
+  await tdmswrite('jslab-channels.tdms', table({ counts: [2, -3], voltage: [0.25, -1.5] }), {
+    ChannelGroupNames: 'Acquisition', ChannelTypes: { counts: 'int16' }, FileProperties: { description: 'JSLAB parity fixture' }
+  });
+  await tdmswrite('jslab-channels.tdms', table({ counts: [8], voltage: [3.5] }), { ChannelGroupNames: 'Acquisition' });
+  await fitswrite([[1, 2, 3], [4, 5, 6]], 'jslab-tiles.fits', { Datatype: 'int16', Compression: 'RICE_1', TileSize: [2, 2] });
+
+  const cards = ['SIMPLE  =                    T', 'BITPIX  =                   16', 'NAXIS   =                    3',
+    'NAXIS1  =                    0', 'NAXIS2  =                    3', 'NAXIS3  =                    2',
+    'GROUPS  =                    T', 'PCOUNT  =                    2', 'GCOUNT  =                    2',
+    "PTYPE1  = 'RA'", "PTYPE2  = 'TIME'", 'PSCAL1  =                    2', 'PZERO1  =                   10',
+    'BSCALE  =                    2', 'BZERO   =                    5', 'END'];
+  const bytes = new Uint8Array(5760);
+  bytes.set(new TextEncoder().encode(cards.map(card => card.padEnd(80)).join('').padEnd(2880)));
+  const view = new DataView(bytes.buffer);
+  [3, 4, 1, 2, 3, 4, 5, 6, 8, 3, 7, 8, 9, 10, 11, 12].forEach((value, i) => view.setInt16(2880 + 2 * i, value));
+  write('jslab-groups.fits', bytes);
+  const groups = await fitsread('jslab-groups.fits', 'randomgroups');
+  write('jslab-expected.json', JSON.stringify({ rational, sensors, groups }));
+  write('verify_matlab_parity.m', `function verify_matlab_parity
+expected = jsondecode(fileread('jslab-expected.json'));
+fprintf('MATLAB version %s\\n', version);
+results = [check('complex rats', @() checkRats(expected.rational)), ...
+    check('MAT enumerations', @checkEnums), check('TDMS output', @checkTdms), ...
+    check('TDMS sensor scaling', @() checkSensors(expected.sensors)), ...
+    check('FITS tiled output', @checkTiles), ...
+    check('FITS random groups', @() checkGroups(expected.groups))];
+assert(all(results), 'One or more MATLAB parity checks failed. See the individual results.');
+end
+
+function passed = check(label, run)
+try
+    run();
+    fprintf('PASS %s\\n', label);
+    passed = true;
+catch errorInfo
+    fprintf(2, 'FAIL %s [%s] %s\\n', label, errorInfo.identifier, errorInfo.message);
+    passed = false;
+end
+end
+
+function checkRats(cases)
+passed = true;
+for k = 1:numel(cases)
+    c = cases(k);
+    actual = uint16(rats(complex(c.real(:).', c.imaginary(:).'), c.width));
+    expected = uint16(c.text);
+    if ~isequal(actual, expected)
+        fprintf(2, 'Width %d JSLAB %s, MATLAB %s\\n', c.width, mat2str(expected), mat2str(actual));
+        passed = false;
+    end
+end
+assert(passed, 'Complex rats output differs.');
+end
+
+function checkEnums
+original = load('test_enum_v73.mat');
+roundTrip = load('jslab-enum.mat');
+names = {'enum_scalar', 'enum_uint32', 'enum_array', 'enum_repeated'};
+for k = 1:numel(names)
+    name = names{k};
+    assert(strcmp(class(original.(name)), class(roundTrip.(name))));
+    assert(isequal(original.(name), roundTrip.(name)), 'Different enumeration values in %s', name);
+end
+a = original.enum_nested;
+b = roundTrip.enum_nested;
+assert(strcmp(class(a), class(b)) && isequal(a.a, b.a) && isequal(a.b, b.b) && isequal(a.c, b.c));
+end
+
+function checkTdms
+info = tdmsinfo('jslab-channels.tdms');
+assert(any(string(info.ChannelList.ChannelGroupName) == "Acquisition"));
+T = tdmsread('jslab-channels.tdms', 'ChannelGroupName', 'Acquisition');
+assert(isequal(T{1}.counts, int16([2; -3; 8])) && isequal(T{1}.voltage, [0.25; -1.5; 3.5]));
+end
+
+function checkSensors(cases)
+passed = true;
+for k = 1:numel(cases)
+    c = cases(k);
+    T = tdmsread(c.file, 'ChannelGroupName', c.group, 'ChannelNames', string(c.channels));
+    for n = 1:numel(c.samples)
+        sample = c.samples(n);
+        name = sample.name;
+        actual = double(T{1}.(name));
+        expected = str2double(string(sample.values));
+        expected = expected(:);
+        assert(numel(actual) == numel(expected), 'Different sample count for %s', name);
+        same = isfinite(actual) & isfinite(expected) & abs(actual - expected) <= 1e-10 .* max(1, abs(expected)) | ...
+            actual == expected | isnan(actual) & isnan(expected);
+        first = find(~same, 1);
+        if ~isempty(first)
+            fprintf(2, '%s sample %d JSLAB %.17g, MATLAB %.17g\\n', name, first, expected(first), actual(first));
+            passed = false;
+        end
+    end
+end
+assert(passed, 'TDMS sensor values differ.');
+end
+
+function checkTiles
+fptr = matlab.io.fits.openFile('jslab-tiles.fits');
+cleanup = onCleanup(@() matlab.io.fits.closeFile(fptr));
+matlab.io.fits.movAbsHDU(fptr, 2);
+assert(matlab.io.fits.isCompressedImg(fptr));
+assert(isequal(double(matlab.io.fits.readImg(fptr)), [1 2 3; 4 5 6]));
+end
+
+function checkGroups(expected)
+fptr = matlab.io.fits.openFile('jslab-groups.fits');
+cleanup = onCleanup(@() matlab.io.fits.closeFile(fptr));
+assert(matlab.io.fits.readKeyDbl(fptr, 'GCOUNT') == numel(expected));
+assert(matlab.io.fits.readKeyDbl(fptr, 'PCOUNT') == numel(expected(1).Parameters));
+data = matlab.io.fits.readImg(fptr);
+assert(isequal(double(data), expected(1).Data), ...
+    'MATLAB returned different first-group pixels or does not expose the first group as an image.');
+end
+`);
+  return true;
+})();

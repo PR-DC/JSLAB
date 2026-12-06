@@ -308,13 +308,16 @@ class PRDC_JSLAB_SIMULATE_INTERACTION {
   updatePlacementSource(components, connections = []) {
     var obj = this;
     var list = Array.isArray(components) ? components : [components];
+    const model = obj.diagramSourceModel();
+    if(!model) return;
     var patches = [];
     list.forEach(function(component) {
-      if(component.inherited) {
+      const placement = model.components.find(item => item.name === component.name)?.placement;
+      if(component.inherited || !placement) {
         return;
       }
-      var placement = component.placement;
-      var origin = '{' + Math.round(placement.x * 1000) / 1000 + ', ' + Math.round(placement.y * 1000) / 1000 + '}';
+      const { x, y } = component.placement;
+      var origin = '{' + Math.round(x * 1000) / 1000 + ', ' + Math.round(y * 1000) / 1000 + '}';
       if(placement.origin_range) {
         patches.push({ start: placement.origin_range.start, end: placement.origin_range.end, value: origin });
       } else if(Number.isInteger(placement.origin_insert)) {
@@ -323,7 +326,9 @@ class PRDC_JSLAB_SIMULATE_INTERACTION {
       }
     });
     connections.forEach(function(connection) {
-      var patch = obj.connectionSourcePatch(connection);
+      const current = model.connections.find(item => obj.connectionKey(item) === obj.connectionKey(connection));
+      if(!current) return;
+      var patch = obj.connectionSourcePatch({ ...current, points: connection.points });
       if(patch) {
         patches.push(patch);
       }
@@ -337,7 +342,9 @@ class PRDC_JSLAB_SIMULATE_INTERACTION {
     if(!component || component.inherited) {
       return;
     }
-    var start = Math.max(0, component.line - 1);
+    const current = model.components.find(item => item.name === component.name);
+    if(!current) return;
+    var start = Math.max(0, current.line - 1);
     var end = start;
     while(end < obj.editor.lineCount() - 1 && end < start + 100 && !/;\s*$/.test(obj.editor.getLine(end))) {
       end++;

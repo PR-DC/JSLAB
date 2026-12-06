@@ -13,6 +13,9 @@ const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 const { getWebSubmoduleConstructor } = require('../sandbox-modules');
 const { PRDC_JSLAB_LIB_PRESENTATION } = require('../../sandbox/presentation');
 const tests = new PRDC_JSLAB_TESTS();
+exports.MODULE_TESTS = tests;
+
+if(globalThis.gui_test_app) return;
 
 tests.add('shared sandbox sources have no backend imports or native host dependencies', function(assert) {
   const root = path.resolve(__dirname, '../../sandbox');
@@ -51,5 +54,3 @@ tests.add('shared sandbox sources have no backend imports or native host depende
 tests.add('browser presentation registration uses the shared scientific presentation controller', function(assert) {
   assert.equal(getWebSubmoduleConstructor({ file: 'presentation' }), PRDC_JSLAB_LIB_PRESENTATION);
 }, { tags: ['unit', 'architecture', 'presentation'] });
-
-exports.MODULE_TESTS = tests;

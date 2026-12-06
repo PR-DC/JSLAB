@@ -5,193 +5,110 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for geography map 3d test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_GEOGRAPHY_MAP_3D_TEST_HELPER {
-
-  /**
-   * Creates map3 dharness.
-   * @returns {Object}
-   */
-  static createMap3DHarness() {
-    var jsl = {
-      inter: {
-        format: {
-          hasKey: function(obj, key) {
-            return Object.prototype.hasOwnProperty.call(obj, key);
-          }
-        }
-      }
-    };
-    var map_3d = new PRDC_JSLAB_GEOGRAPHY_MAP_3D(jsl, 'TOKEN');
-    return { map_3d };
-  }
-}
-
-
-const { PRDC_JSLAB_GEOGRAPHY_MAP_3D } = require('../geography-map-3d');
-const { PRDC_JSLAB_LIB_WINDOWS } = require('../windows');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 var tests = new PRDC_JSLAB_TESTS();
 
+if(globalThis.gui_test_app) {
+  tests.add('geoglobe retires pending terrain and reopens with the latest camera and new entities', async function(assert, fixtures) {
+    await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+      name: 'drive geoglobe through the real window and Cesium viewer',
+      timeout_ms: 50000,
+      web_ui_workspace: !globalThis.gui_desktop,
+      workspace_fixture: fixtures['cesium-terrain'],
+      fun: async function(assert, terrainRequests) {
+        let nextRequest = 0;
+        const terrainRequest = async () => {
+          const request = await assert.waitFor(() => terrainRequests[nextRequest], 'Cesium requests terrain', 12000);
+          nextRequest++;
+          return request;
+        };
+        const retire = async wid => {
+          if(getWindow(wid)) await closeWindow(wid);
+          assert.equal(getWindow(wid), false);
+        };
+        try {
+          for(const clear of [false, true]) {
+            const expected = clear ? 'JslabInterrupted' : jsl.inter.lang.string(785);
+            const abandoned = geoglobe().then(() => 'opened', error => clear ? error.name : error.message);
+            const pending = await terrainRequest();
+            assert.ok(getWindow(pending.wid));
+            if(clear) jsl.inter.execution.clearWorkspaceResources();
+            else await retire(pending.wid);
+            assert.equal(await abandoned, expected);
+            pending.release();
+            await new jsl._Promise(resolve => jsl._setTimeout(resolve, 0));
+            assert.equal(getWindow(pending.wid), false);
+            assert.equal(pending.viewers, 0);
+          }
 
-tests.add('setView updates camera state and forwards changes only when ready', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_GEOGRAPHY_MAP_3D_TEST_HELPER.createMap3DHarness();
-  var records = {};
-  harness.map_3d.context = {
-    map_view: { setCesiumView: (...args) => { records.camera = args; } }
-  };
+          const opening = geoglobe();
+          (await terrainRequest()).release();
+          const globe = await opening;
+          assert.equal(globe.ready, true);
+          assert.ok(globe.viewer instanceof globe.Cesium.Viewer);
+          const marker = (id, longitude) => ({ id, position: globe.Cesium.Cartesian3.fromDegrees(longitude, 35),
+            point: { pixelSize: 10 } });
+          const old = globe.addEntity(marker('initial', 25));
+          assert.equal(globe.viewer.entities.getById('initial')?.id, old.entity.id);
+          old.flyTo();
+          const flight = globe.viewer.cesiumWidget._zoomPromise;
+          globe.removeAllEntities();
+          assert.equal(await flight, false);
+          const replacement = globe.addEntity(marker('replacement', 26));
+          globe.flyTo(replacement);
+          old.flyTo();
+          assert.equal(globe.context.map_view._cesium_flight?.target?.id, replacement.entity.id);
+          const oldWindow = globe.wid;
+          await retire(oldWindow);
+          assert.equal(globe.ready, false);
+          assert.equal(globe.viewer, null);
+          assert.equal(globe.addEntity({ id: 'while closed' }), null);
 
-  harness.map_3d.setView(40, 20, 100);
-  assert.equal(harness.map_3d.latitude, 40);
-  assert.equal(records.camera, undefined);
-  harness.map_3d.ready = true;
-  harness.map_3d.setView(44.8, 20.4, 1200, 90, -20);
-  assert.equal(harness.map_3d.latitude, 44.8);
-  assert.equal(harness.map_3d.longitude, 20.4);
-  assert.equal(harness.map_3d.height, 1200);
-  assert.deepEqual(records.camera, [44.8, 20.4, 1200, 90, -20]);
-}, { tags: ['unit', 'geography-map-3d'] });
-
-tests.add('globe initialization applies only the latest requested camera position', async function(assert) {
-  const { map_3d } = PRDC_JSLAB_SANDBOX_TESTS_GEOGRAPHY_MAP_3D_TEST_HELPER.createMap3DHarness();
-  const positions = [];
-  let resolve_terrain, terrain_started;
-  const pending = new Promise(resolve => { terrain_started = resolve; });
-  const terrain = new Promise(resolve => { resolve_terrain = resolve; });
-  const closed = new AbortController();
-  const win = { ready: Promise.resolve(), _closedSignal: () => closed.signal, context: {
-    document: { getElementById: () => ({}) },
-    Cesium: { Ion: {}, CesiumTerrainProvider: { fromIonAssetId: () => { terrain_started(); return terrain; } } },
-    map_view: { createCesium: () => ({}), setCesiumView: (...camera) => positions.push(camera) }
-  } };
-  map_3d.jsl.inter.windows = {
-    openWindow: () => 1, open_windows: { 1: win }, _requireCurrentWindow() {},
-    _isWindowCurrent: () => true, _waitForWindowCondition: (_wid, condition) => assert.ok(condition()),
-    _waitForWindowResource: (_win, start) => start()
-  };
-  const opening = map_3d.createWindow();
-  await pending;
-  map_3d.setView(41, 21, 100);
-  map_3d.setView(42, 22, 200, 30, -40);
-  assert.deepEqual(positions, []);
-  resolve_terrain({});
-  await opening;
-  assert.equal(map_3d.ready, true);
-  assert.deepEqual(positions, [[42, 22, 200, 30, -40]]);
-  closed.abort();
-  assert.equal(map_3d.ready, false);
-  assert.equal(map_3d.viewer, null);
-}, { tags: ['unit', 'geography-map-3d'] });
-
-tests.add('entity helpers add, remove and fly to wrapped entities', function(assert) {
-  var harness = PRDC_JSLAB_SANDBOX_TESTS_GEOGRAPHY_MAP_3D_TEST_HELPER.createMap3DHarness();
-  var records = {};
-  harness.map_3d.ready = true;
-  harness.map_3d.context = {
-    map_view: {
-      addCesiumEntity(data) {
-        records.entity_data = data;
-        return { id: data.label };
-      },
-      removeAllCesiumEntities() {
-        records.removed = true;
-      },
-      flyToCesium: entity => { records.fly_to = entity; }
-    }
-  };
-
-  var wrapped = harness.map_3d.addEntity({ label: 'A' });
-  wrapped.flyTo();
-  harness.map_3d.flyTo(wrapped);
-  harness.map_3d.removeAllEntities();
-
-  assert.equal(records.entity_data.label, 'A');
-  assert.equal(records.fly_to.id, 'A');
-  assert.equal(records.removed, true);
-  const replacement = harness.map_3d.addEntity({ label: 'B' });
-  replacement.flyTo();
-  wrapped.flyTo();
-  assert.equal(records.fly_to.id, 'B');
-  delete records.fly_to;
-  harness.map_3d.ready = false;
-  assert.equal(harness.map_3d.addEntity({ label: 'closed' }), null);
-  wrapped.flyTo();
-  assert.equal(records.fly_to, undefined);
-  harness.map_3d.ready = true;
-  harness.map_3d._view_token = Symbol();
-  wrapped.flyTo();
-  harness.map_3d.flyTo(wrapped);
-  assert.equal(records.fly_to, undefined);
-  harness.map_3d.flyTo({ entity: { id: 'current' } });
-  assert.equal(records.fly_to.id, 'current');
-  harness.map_3d.context.map_view.addCesiumEntity = () => null;
-  assert.equal(harness.map_3d.addEntity({ label: 'renderer closed' }), null);
-}, { tags: ['unit', 'geography-map-3d'] });
-
-for(const [name, clear_workspace] of [
-  ['Closing the globe', false], ['Clearing the workspace', true]
-]) {
-  tests.add(name + ' while terrain is pending prevents late viewer initialization', async function(assert) {
-    const { map_3d } = PRDC_JSLAB_SANDBOX_TESTS_GEOGRAPHY_MAP_3D_TEST_HELPER.createMap3DHarness();
-    const { jsl } = map_3d;
-    const workspace = new AbortController();
-    jsl.inter.execution = { signal: () => workspace.signal };
-    jsl.inter.lang = { string: id => 'message-' + id };
-    const deadlines = new Map();
-    jsl._setTimeout = (callback, delay) => {
-      deadlines.set(callback, delay);
-      return callback;
-    };
-    jsl._clearTimeout = callback => deadlines.delete(callback);
-    jsl.awaitResource = promise => promise;
-    jsl.addForCleanup = () => () => {};
-    let resolve_terrain, request_terrain;
-    let terrain_requests = 0;
-    const requested = new Promise(resolve => { request_terrain = resolve; });
-    let viewer_creations = 0;
-    const close = new AbortController();
-    const win = {
-      ready: Promise.resolve(),
-      _closedSignal: () => close.signal,
-      _rejectClosed: () => close.abort(),
-      onClosed() {},
-      context: {
-        document: { getElementById: () => ({}) },
-        map_view: { createCesium() { viewer_creations++; } },
-        Cesium: {
-          Ion: {},
-          CesiumTerrainProvider: {
-            fromIonAssetId() {
-              terrain_requests++;
-              request_terrain();
-              return new Promise(resolve => { resolve_terrain = resolve; });
+          const reopening = globe.createWindow();
+          const latest = await terrainRequest();
+          assert.ok(latest.wid !== oldWindow);
+          const sameOpening = globe.createWindow();
+          globe.setView(40, 20, 100);
+          globe.setView(42, 22, 200, 30, -40);
+          assert.equal(globe.ready, false);
+          assert.equal(globe.viewer, null);
+          latest.release();
+          await Promise.all([reopening, sameOpening]);
+          assert.equal(terrainRequests.length, 4);
+          assert.equal(latest.viewers, 1);
+          assert.equal(globe.ready, true);
+          const assertCamera = expected => {
+            const { latitude, longitude, height } = globe.viewer.camera.positionCartographic;
+            const degrees = globe.Cesium.Math.toDegrees;
+            const camera = [degrees(latitude), degrees(longitude), height,
+              degrees(globe.viewer.camera.heading), degrees(globe.viewer.camera.pitch)];
+            assert.ok(camera.every((value, index) => Math.abs(value - expected[index]) < 0.001), JSON.stringify(camera));
+          };
+          assertCamera([42, 22, 200, 30, -40]);
+          globe.setView(43, 23, 220, 20, -30);
+          assertCamera([43, 23, 220, 20, -30]);
+          replacement.flyTo();
+          assert.equal(globe.context.map_view._cesium_flight, undefined);
+          const current = globe.addEntity(marker('current', 28));
+          assert.equal(globe.viewer.entities.getById('current')?.id, current.entity.id);
+          globe.flyTo({ entity: current.entity });
+          assert.equal(globe.context.map_view._cesium_flight?.target?.id, current.entity.id);
+          globe.viewer.destroy();
+          assert.equal(globe.addEntity({ id: 'after destruction' }), null);
+        } finally {
+          for(const request of terrainRequests) {
+            try {
+              await retire(request.wid);
+            } finally {
+              request.release();
             }
           }
         }
       }
-    };
-    const windows = jsl.inter.windows = new PRDC_JSLAB_LIB_WINDOWS(jsl);
-    windows.openWindow = () => 1;
-    win.close = () => windows._closedWindow(1);
-    windows.open_windows[1] = win;
-    const expected = clear_workspace ? /Execution interrupted/ : /message-785/;
-    const failed = assert.rejects(map_3d.createWindow(), expected);
-    const also_failed = assert.rejects(map_3d.createWindow(), expected);
-    await requested;
-    assert.deepEqual([...deadlines.values()], [15000]);
-    if(clear_workspace) workspace.abort();
-    else windows._closedWindow(1);
-    await Promise.all([failed, also_failed]);
-    assert.equal(deadlines.size, 0);
-    assert.equal(close.signal.aborted, true);
-    resolve_terrain({});
-    await Promise.resolve();
-    assert.equal(terrain_requests, 1);
-    assert.equal(map_3d.ready, false);
-    assert.equal(viewer_creations, 0);
-  }, { tags: ['unit', 'geography-map-3d'] });
+    }, assert);
+  }, { tags: ['gui', 'cesium-window-migration'], gui_overrides: ['cesium-terrain'], timeout_ms: 60000 });
 }
+
 
 exports.MODULE_TESTS = tests;

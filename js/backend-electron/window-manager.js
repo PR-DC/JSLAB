@@ -260,7 +260,7 @@ class PRDC_JSLAB_ELECTRON_WINDOW_MANAGER extends PRDC_JSLAB_WINDOW_MANAGER {
     // Hide window when ready
     this.application.win_editor.hide();
 
-    this.application.win_editor.webContents.on('did-finish-load', function() {
+    this.application.win_editor.webContents.on('did-stop-loading', function() {
       obj.application.files.flushPendingOpenScripts();
     });
 

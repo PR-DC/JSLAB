@@ -515,12 +515,11 @@ class PRDC_JSLAB_LIB_FIGURES {
       if(ext == 'json' || figure_path.endsWith('.i.html') || figure_path.endsWith('.io.html')) {
         var data = plot.toJSON();
         if(data === undefined) return false;
-        if(figure_path.endsWith('.i.html')) {
-          var html = this._readFigureTemplate(this._i_html_figure_path).replaceAll('%title%', figure.dom.title);
-          data = html.replace('%figure_data%', data);
-        } else if(figure_path.endsWith('.io.html')) {
-          var html = this._readFigureTemplate(this._io_html_figure_path).replaceAll('%title%', figure.dom.title);
-          data = html.replace('%figure_data%', data);
+        if(ext === 'html') {
+          const template_path = figure_path.endsWith('.io.html') ? this._io_html_figure_path : this._i_html_figure_path;
+          const template = await this._readFigureTemplate(template_path, pending);
+          if(template === this._export_retired || !isCurrent()) return;
+          data = template.replaceAll('%title%', () => figure.dom.title).replace('%figure_data%', () => data);
         }
         await save_output(data,
           figure_path.endsWith('.json')
@@ -548,13 +547,15 @@ class PRDC_JSLAB_LIB_FIGURES {
       var data;
       if(ext == 'svg') {
         if(html_flag) {
-          var html = this._readFigureTemplate(this._html_figure_path).replaceAll('%title%', figure.dom.title);
-          data = html.replace('%image_source%', data_url);
+          const template = await this._readFigureTemplate(this._html_figure_path, pending);
+          if(template === this._export_retired || !isCurrent()) return;
+          data = template.replaceAll('%title%', () => figure.dom.title).replace('%image_source%', () => data_url);
         } else {
           data = decodeURIComponent(data_url.replace('data:image/svg+xml,', ''));
         }
         if(!pdf_flag && !html_flag) {
-          data = this._embedSvgFonts(data);
+          data = await this._waitForFigureExport(pending, () => this._embedSvgFonts(data));
+          if(data === this._export_retired) return;
         }
       } else {
         data_url = data_url.replace('data:image/png;base64,', '');
@@ -587,7 +588,8 @@ class PRDC_JSLAB_LIB_FIGURES {
       } else {
         try {
           await save_output(data,
-            ext == 'svg' ? 'image/svg+xml;charset=utf-8' :
+            html_flag ? 'text/html;charset=utf-8' :
+              ext == 'svg' ? 'image/svg+xml;charset=utf-8' :
               ext == 'png' ? 'image/png' :
                 ext == 'jpeg' ? 'image/jpeg' :
                   ext == 'webp' ? 'image/webp' :
@@ -603,13 +605,17 @@ class PRDC_JSLAB_LIB_FIGURES {
 
   /**
    * Reads a figure export template on demand.
-   * @param {string} file_path
-   * @returns {string}
+   * @param {string} file_path Path of the export template.
+   * @param {AbortController} pending Lifetime of the export.
+   * @returns {Promise<string|symbol>} Template or the retirement marker.
    */
-  _readFigureTemplate(file_path) {
-    var data = this.jsl.inter.env.readFileSync(file_path, 'utf8');
+  async _readFigureTemplate(file_path, pending) {
+    const env = this.jsl.inter.env;
+    const data = await this._waitForFigureExport(pending, signal => env._readFigureAsset ?
+      env._readFigureAsset(file_path, 'utf8', signal) : env.readFileSync(file_path, 'utf8'));
+    if(data === this._export_retired) return data;
     if(data === false) {
-      this.jsl.inter.env.error('@saveFigure: unable to load figure template ' + file_path + '.');
+      env.error('@saveFigure: unable to load figure template ' + file_path + '.');
     }
     return typeof data == 'string' ? data : data.toString();
   }
@@ -986,23 +992,26 @@ class PRDC_JSLAB_LIB_FIGURES {
   /**
    * Reads and returns font data from a specified path.
    * @param {String} font_path Path to the font file.
-   * @returns {Buffer} The font data.
+   * @returns {Promise<Uint8Array|false>} The font data.
    */
-  _getFontData(font_path) {
+  async _getFontData(font_path) {
+    const env = this.jsl.inter.env;
     try {
-      return this.jsl.inter.env.readFileSync(font_path);
+      if(env._readFigureAsset) return await env._readFigureAsset(font_path);
+      return env.readFileSync(font_path);
     } catch(err) {
-      this.jsl.inter.env.error('@getFontData: ' + err.stack);
+      env.error('@getFontData: ' + err.stack);
     }
     return false;
   }
 
   /**
    * Registers fonts for use in figures.
-   * @returns {void}
+   * @returns {Promise<void>} Font registration completion.
    */
-  _registerFonts() {
+  async _registerFonts() {
     if(!this._fonts_registred) {
+      const NativePromise = this.jsl._Promise || Promise;
       var roboto = 'roboto-v20-latin-ext_latin_greek-ext_greek_cyrillic-ext_cyrillic-';
       var files = {
         Roboto: roboto + 'regular.ttf',
@@ -1011,22 +1020,25 @@ class PRDC_JSLAB_LIB_FIGURES {
         'Roboto-BoldItalic': roboto + '700italic.ttf',
         LatinModern: 'latinmodern-math.otf'
       };
-      for(const [name, file] of Object.entries(files)) {
-        var font = this._getFontData(this.jsl.app_path + '/font/' + file);
-        if(font) {
-          this._fonts[name] = font;
+      this._fonts_registred = NativePromise.all(Object.entries(files).map(async ([name, file]) =>
+        [name, await this._getFontData(this.jsl.app_path + '/font/' + file)])).then(fonts => {
+        for(const [name, font] of fonts) {
+          if(font) this._fonts[name] = font;
         }
-      }
-      this._fonts_registred = true;
+      }).catch(error => {
+        this._fonts_registred = false;
+        throw error;
+      });
     }
+    return this._fonts_registred;
   }
 
   /**
    * Makes the bundled figure fonts available when an SVG is opened on its own.
    * @param {string} data SVG source.
-   * @returns {string} SVG source with the required font data embedded.
+   * @returns {Promise<string>} SVG source with the required font data embedded.
    */
-  _embedSvgFonts(data) {
+  async _embedSvgFonts(data) {
     var font_markup = data.replace(/&quot;|&#39;/g, '');
     var families = new Set([...font_markup.matchAll(/font-family\s*(?::\s*([^;<>]+)|=\s*"([^"]+)")/gi)]
       .flatMap(match => (match[1] || match[2]).split(','))
@@ -1039,19 +1051,15 @@ class PRDC_JSLAB_LIB_FIGURES {
       ['Roboto', '700', 'italic', roboto + '700italic.woff2', 'woff2'],
       ['LatinModern', '400', 'normal', 'latinmodern-math.otf', 'otf']
     ];
-    var css = [];
-    for(const [family, weight, style, file, type] of faces) {
-      if(!families.has(family.toLowerCase())) {
-        continue;
-      }
-      var bytes = this._getFontData(this.jsl.app_path + '/font/' + file);
-      if(bytes) {
-        var base64 = this._encodeBase64(bytes);
-        css.push('@font-face{font-family:' + family + ';font-weight:' + weight + ';font-style:' + style +
-          ';src:url(data:font/' + type + ';base64,' + base64 + ')}');
-      }
-    }
-    return css.length ? data.replace(/<svg\b[^>]*>/i, root => root + '<style>' + css.join('') + '</style>') : data;
+    const css = (await Promise.all(faces.filter(([family]) => families.has(family.toLowerCase()))
+      .map(async ([family, weight, style, file, type]) => {
+        const bytes = await this._getFontData(this.jsl.app_path + '/font/' + file);
+        if(!bytes) return '';
+        const base64 = this._encodeBase64(bytes);
+        return '@font-face{font-family:' + family + ';font-weight:' + weight + ';font-style:' + style +
+          ';src:url(data:font/' + type + ';base64,' + base64 + ')}';
+      }))).join('');
+    return css ? data.replace(/<svg\b[^>]*>/i, root => root + '<style>' + css + '</style>') : data;
   }
 
   /**
@@ -1065,7 +1073,8 @@ class PRDC_JSLAB_LIB_FIGURES {
   async _svg2pdf(fid, data, size, signal) {
     if(signal?.aborted) return;
     const env = this.jsl.inter.env;
-    this._registerFonts();
+    await this._registerFonts();
+    if(signal?.aborted) return;
     var plot_cont = this.open_figures[fid].dom.querySelector('#figure-content .plot-cont');
     var width = plot_cont.clientWidth;
     var height = plot_cont.clientHeight;
@@ -1563,8 +1572,6 @@ class PRDC_JSLAB_FIGURE {
       .addEventListener('click', () => clickTool('button[data-attr="zoom"][data-val="out"]'));
     this.dom.getElementById('pan-menu')
       .addEventListener('click', () => clickTool('button[data-attr="dragmode"][data-val="pan"]'));
-    this.dom.getElementById('rotate-menu')
-      .addEventListener('click', () => clickTool('button[data-attr="dragmode"][data-val="orbit"]'));
     this.dom.getElementById('fit-menu')
       .addEventListener('click', () => clickTool('button[data-attr="zoom"][data-val="auto"]'));
     this.dom.getElementById('pan-menu-3d')
@@ -1574,7 +1581,10 @@ class PRDC_JSLAB_FIGURE {
     this.dom.getElementById('fit-menu-3d')
       .addEventListener('click', () => clickTool('button[data-attr="resetDefault"]'));
     const reset = () => {
-      if(this._isCurrent() && this.plot) this.#jsl.inter.plotter.updatePlotLayout(this.fid);
+      if(this._isCurrent() && this.plot) {
+        this.plot.lim_update = true;
+        this.#jsl.inter.plotter.updatePlotLayout(this.fid);
+      }
     };
     this.dom.getElementById('reset-menu').addEventListener('click', () => reset());
     this.dom.getElementById('reset-menu-3d').addEventListener('click', () => reset());

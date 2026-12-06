@@ -5,67 +5,39 @@
  * info@pr-dc.com
  */
 
-/**
- * Class for geometry boundaryfollow2d test fixtures.
- */
-class PRDC_JSLAB_SANDBOX_TESTS_GEOMETRY_BOUNDARYFOLLOW2D_TEST_HELPER {
-
-  /**
-   * Creates language harness.
-   * @returns {Object}
-   */
-  static createLanguageHarness() {
-    return {
-      inter: {
-        lang: {
-          string: function(id) {
-            return 'LANG_' + id;
-          }
-        }
-      }
-    };
-  }
-}
-
-
-const { PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D } = require('../geometry-boundaryfollow2d');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
 var tests = new PRDC_JSLAB_TESTS();
 
 
 tests.add('constructor validates bbox and normalizes coordinate limits', function(assert) {
-  var jsl = PRDC_JSLAB_SANDBOX_TESTS_GEOMETRY_BOUNDARYFOLLOW2D_TEST_HELPER.createLanguageHarness();
-
   assert.throws(function() {
-    return new PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D(jsl, function() {
+    return boundaryFollow2D(function() {
       return true;
     }, null);
   }, function(err) {
-    return String(err.message).includes('LANG_274');
+    return err.message === jsl.inter.lang.string(274);
   });
 
   assert.throws(function() {
-    return new PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D(jsl, function() {
+    return boundaryFollow2D(function() {
       return true;
     }, {
       bbox: { xmin: 0, xmax: 1, ymin: 0, ymax: NaN }
     });
   }, function(err) {
-    return String(err.message).includes('LANG_284');
+    return err.message === jsl.inter.lang.string(284);
   });
 
-  var follower = new PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D(jsl, function() {
+  var follower = boundaryFollow2D(function() {
     return true;
   }, {
     bbox: { xmin: 4, xmax: -2, ymin: 7, ymax: -3 }
   });
   assert.deepEqual(follower._bbox, { xmin: -2, xmax: 4, ymin: -3, ymax: 7 });
-}, { tags: ['unit', 'geometry-boundaryfollow2d'] });
+}, { tags: ['command-window', 'geometry-boundaryfollow2d'] });
 
 tests.add('nearest grid node uses the stored coordinates when the final cell is shorter', function(assert) {
-  const jsl = PRDC_JSLAB_SANDBOX_TESTS_GEOMETRY_BOUNDARYFOLLOW2D_TEST_HELPER.createLanguageHarness();
-  jsl.inter.math = { clamp: (value, min, max) => Math.min(max, Math.max(min, value)) };
-  const follower = new PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D(jsl, (x, y) => x > 0.4 && y > 0.55 && y < 0.65, {
+  const follower = boundaryFollow2D((x, y) => x > 0.4 && y > 0.55 && y < 0.65, {
     bbox: { xmin: 0, xmax: 1, ymin: 0, ymax: 1 }, snapBand: 0
   });
   const axis = follower._buildAxis(0, 1, 0.3);
@@ -77,12 +49,11 @@ tests.add('nearest grid node uses the stored coordinates when the final cell is 
     orient: 'H', a: { x: 0, y: 0.7 }, b: { x: 1, y: 0.7 }
   });
   assert.deepEqual(bracket, { orient: 'H', i: 1, jNode: 2, s0: false, s1: true });
-}, { tags: ['unit', 'geometry-boundaryfollow2d'] });
+}, { tags: ['command-window', 'geometry-boundaryfollow2d'] });
 
 tests.add('feasibility cache logs evaluations and resetLogs supports keepCache', function(assert) {
   var calls = 0;
-  var follower = new PRDC_JSLAB_GEOMETRY_BOUNDARY_FOLLOW_2D(
-    PRDC_JSLAB_SANDBOX_TESTS_GEOMETRY_BOUNDARYFOLLOW2D_TEST_HELPER.createLanguageHarness(),
+  var follower = boundaryFollow2D(
     function(x, y) {
       calls += 1;
       return x + y > 0;
@@ -109,6 +80,6 @@ tests.add('feasibility cache logs evaluations and resetLogs supports keepCache',
 
   follower.resetLogs(false);
   assert.equal(follower._cache.size, 0);
-}, { tags: ['unit', 'geometry-boundaryfollow2d'] });
+}, { tags: ['command-window', 'geometry-boundaryfollow2d'] });
 
 exports.MODULE_TESTS = tests;

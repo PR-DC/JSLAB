@@ -123,9 +123,8 @@ class PRDC_JSLAB_WEB_LATEX_EDITOR_HOST extends PRDC_JSLAB_WEB_LATEX {
         await this.fs.writeTextFile(path, second);
         return true;
       case 'new': {
-        if(!this.root) return;
-        const name = this.win.iframe.contentWindow.prompt(this.app.language.currentString(733), 'main.tex');
-        if(!name) return;
+        const name = first;
+        if(!this.root || typeof name !== 'string' || !name) return;
         const file = /\.tex$/i.test(name) ? name : name + '.tex';
         const target = this.resolve(file);
         if(!target || this.fs.existsFileSync(target) || !this.fs.existsDirectorySync(this.fs.dirname(target))) return null;

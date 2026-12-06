@@ -5,167 +5,220 @@
  * info@pr-dc.com
  */
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
+const { PRDC_JSLAB_GUI_TESTER } = require('../../../tester/gui/gui-test-lifecycle');
 const { webTest } = require('./browser-test-utils');
 var tests = new PRDC_JSLAB_TESTS();
-// These scenarios require their isolated GUI runner; ordinary module tests stay headless.
-if(!globalThis.gui_browser) {
+if(!globalThis.gui_test_app) {
   exports.MODULE_TESTS = tests;
   return;
 }
 
-webTest(tests, 'web header external links request the expected destinations', async function() {
-  var t = GUI, original = window.open, urls = [];
-  window.open = url => {
-    urls.push(url);
-    return null;
-  };
+if(!globalThis.gui_desktop) {
+  tests.add('Closing a managed Web window settles a pending GUI evaluation from its old context', async function(assert) {
+    const { main } = gui_test_app;
+    const id = await PRDC_JSLAB_GUI_TESTER.runWorkspaceTest({
+      name: 'open the real managed window',
+      return_value: true,
+      fun: async function(assert) {
+        const wid = openWindow('blank.html');
+        assert.equal(await getWindow(wid).ready, true);
+        return wid;
+      }
+    }, assert);
+    const window = '[data-window-id="' + id + '"]';
+    try {
+      await PRDC_JSLAB_GUI_TESTER.withManagedWindow(id, undefined, async surface => {
+        let outcome;
+        void surface.evaluate(() => {
+          globalThis.guiRetiringEvaluation = new Promise(() => {});
+          return globalThis.guiRetiringEvaluation;
+        }).then(() => { outcome = { resolved: true }; }, error => { outcome = error; });
+        await surface.waitFor(() => Boolean(globalThis.guiRetiringEvaluation), 'the old frame has a pending evaluation');
+        await main.click(window + ' .web-window-system-action.close');
+        await main.waitVisible(window, false);
+        const result = await assert.waitFor(() => outcome, 'the retired browser context settles its pending evaluation');
+        assert.equal(result.code, 'CDP_CONTEXT_CLOSED');
+      });
+    } finally {
+      if(await main.evaluate(selector => Boolean(document.querySelector(selector)), window)) {
+        await main.click(window + ' .web-window-system-action.close');
+      }
+    }
+  }, { tags: ['gui', 'web', 'managed-windows'], timeout_ms: 20000 });
+}
+
+tests.add('GUI Command Window history supports selection, navigation, execution and clearing', async function(assert) {
+  const { main } = gui_test_app;
+  const dialog = '#command-window-history';
+  const history = '#command-history > div:last-child';
+  const latest = 'var gui_history_new = (globalThis.gui_history_new || 0) + 1; disp("gui-history-execution-" + gui_history_new);';
+  const readInput = () => win_main.command_window.code_input.getValue();
+  const waitValue = value => main.waitFor(value => !win_main.evaluating &&
+    [...document.querySelectorAll('#command-window-messages .data-in')]
+      .some(row => row.textContent.includes('gui-history-execution-' + value)), 'history execution result ' + value, 5000, value);
+  const setInput = value => main.evaluate(value => {
+    const input = win_main.command_window.code_input;
+    input.setValue(value);
+    input.setCursor(0, value.length);
+    input.focus();
+  }, value);
   try {
-    t.click('#github-button');
-    t.click('#download-button');
-    t.eq(urls.length, 2);
-    t.ok(urls.every(url => String(url).startsWith('https://')));
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main, 'var gui_history_old = 1;', 'gui-history-old-ready');
+    await PRDC_JSLAB_GUI_TESTER.submitCommand(main, latest);
+    await waitValue('1');
+    await main.click(history);
+    assert.equal(await main.evaluate(readInput), latest);
+    await main.doubleClick(history);
+    await waitValue('2');
+
+    await setInput('draft');
+    for(const [previous, next, modifiers] of [['ArrowUp', 'ArrowDown', 0], ['p', 'n', 2]]) {
+      await main.press(previous, modifiers);
+      assert.equal(await main.evaluate(readInput), latest);
+      await main.press(next, modifiers);
+      assert.equal(await main.evaluate(readInput), 'draft');
+    }
+    await main.press('PageUp');
+    assert.equal(await main.evaluate(readInput), await main.evaluate(() => win_main.command_history.history.at(-1)));
+    await main.press('PageDown');
+    assert.equal(await main.evaluate(readInput), latest);
+    await main.press('Escape');
+    assert.equal(await main.evaluate(readInput), '');
+    await setInput('var gui_history_old');
+    await main.press('F8');
+    assert.equal((await main.evaluate(readInput)).startsWith('var gui_history_old = 1;'), true);
+
+    await main.press('F7');
+    await main.waitFocused(dialog);
+    await main.click(dialog + ' li:first-child');
+    for(const key of ['PageDown', 'PageUp', 'ArrowDown', 'ArrowUp']) await main.press(key);
+    await main.press('Enter');
+    await main.waitVisible(dialog, false);
+    await waitValue('3');
+
+    for(const close of ['button', 'Escape']) {
+      await main.press('F7');
+      await main.waitFocused(dialog);
+      if(close === 'button') await main.click(dialog + ' .history-close');
+      else await main.press('Escape');
+      await main.waitVisible(dialog, false);
+    }
   } finally {
-    window.open = original;
+    if(await main.evaluate(dialog => $(dialog).is(':visible'), dialog)) await main.click(dialog + ' .history-close');
+    await PRDC_JSLAB_GUI_TESTER.runCommand(main, 'delete globalThis.gui_history_old; delete globalThis.gui_history_new;',
+      'gui-history-cleaned');
+    await main.click('#command-history-options .clear');
   }
-});
+  assert.deepEqual(await main.evaluate(() => ({
+    visible: document.querySelector('#command-history').childElementCount,
+    commands: win_main.command_history.history.length,
+    saved: win_main.platform.store.get('full_history')
+  })), { visible: 0, commands: 0, saved: [] });
+}, { tags: ['gui', 'integration'], timeout_ms: 45000 });
 
-webTest(tests, 'web history rows and dialog support selection, navigation, execution and clearing', async function() {
-  var t = GUI, app = t.app;
-  app._pushHistoryCommand('var gui_history_old = 1;');
-  app._pushHistoryCommand('var gui_history_new = 2;');
-  var row = t.q('#command-history > div:last-child');
-  row.click();
-  t.eq(app.code_input.getValue(), row.textContent);
-  row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-  await t.wait(() => app.workspace_state.some(row => row[0] === 'gui_history_new'));
-  var cm = app.code_input;
-  cm.setValue('draft');
-  cm.focus();
-  t.key(cm.getInputField(), 'ArrowUp');
-  t.ok(cm.getValue().includes('gui_history_new'));
-  t.key(cm.getInputField(), 'ArrowDown');
-  t.eq(cm.getValue(), 'draft');
-  t.key(cm.getInputField(), 'p', { ctrlKey: true });
-  t.ok(cm.getValue().includes('gui_history_new'));
-  t.key(cm.getInputField(), 'n', { ctrlKey: true });
-  t.eq(cm.getValue(), 'draft');
-  for(var key of ['PageUp', 'PageDown', 'F8']) {
-    t.key(cm.getInputField(), key);
-  }
-  t.ok(cm.getValue().includes('gui_history'));
-  cm.setValue('clear this draft');
-  t.key(cm.getInputField(), 'Escape');
-  t.eq(cm.getValue(), '');
-  t.key(cm.getInputField(), 'F7');
-  t.eq(t.visible('#command-window-history'), true);
-  var list = t.q('#command-window-history-list');
-  list.querySelector('li').click();
-  for(var key of ['PageDown', 'PageUp', 'ArrowDown', 'ArrowUp']) {
-    t.key(list, key);
-  }
-  t.key(list, 'Enter');
-  await new Promise(resolve => setTimeout(resolve, 30));
-  t.eq(t.visible('#command-window-history'), false);
-  cm.focus();
-  t.key(cm.getInputField(), 'F7');
-  t.click('#command-window-history .history-close');
-  t.eq(t.visible('#command-window-history'), false);
-  cm.focus();
-  t.key(cm.getInputField(), 'F7');
-  t.key(t.q('#command-window-history'), 'Escape');
-  t.click('#clear-command-history-button');
-  t.eq(app.history.length, 0);
-  t.eq(app.storage.get('full_history').length, 0);
-});
+tests.add('GUI Command Window finds real output by text, case and regular expression', async function(assert) {
+  const { main } = gui_test_app;
+  const search = '.jslab-console-tools';
+  const input = search + ' input';
+  const filter = '#command-window-options .console-filter';
+  const result = () => main.evaluate(() => {
+    const panel = document.querySelector('.jslab-console-tools');
+    return ['current-match', 'total-matchs'].map(name =>
+      Number(panel.querySelector('.CodeMirror-search-' + name).textContent));
+  });
+  const shown = () => main.evaluate(() => [...document.querySelectorAll('#command-window-messages .data-in')]
+    .filter(row => row.textContent.includes('consoleSearchProbe') && row.style.display !== 'none').length);
 
-webTest(tests, 'web console editor-style find controls work', async function() {
-  var t = GUI, app = t.app;
-  t.eq(app.console_tools.hidden, true);
-  t.click('#command-window-filter-button');
-  t.eq(app.console_tools.hidden, false);
-  var ctrl_f_row = Array.from(document.querySelectorAll('#help-container tr'))
-    .find(row => row.cells[0]?.textContent.trim() === 'Ctrl + F');
-  t.eq(ctrl_f_row.cells[1].textContent.trim(), 'Search console');
-  var ctrl_l_row = Array.from(document.querySelectorAll('#help-container tr'))
-    .find(row => row.cells[0]?.textContent.trim() === 'Ctrl + L / Ctrl + K');
-  t.eq(ctrl_l_row.cells[1].textContent.trim(), 'Clear console output');
-  var log_row = Array.from(document.querySelectorAll('#help-container tr'))
-    .find(row => row.cells[0]?.textContent.trim() === 'Ctrl + Shift + L');
-  t.eq(log_row.cells[1].textContent.trim(), 'Open log save dialog');
-  t.eq(app.console_filter_input.placeholder.includes('<lang'), false);
-  t.eq(document.querySelectorAll('.jslab-console-tools select, .jslab-console-tools button').length, 0);
-  var entry = app._appendCommandWindowMessage('data-in', 'visible console value', 'visible console value');
-  app._appendCommandWindowMessage('data-in', 'visible console value again', 'visible console value again');
-  // Console virtualization can replace previously rendered nodes when output grows.
-  entry = [...app.console_messages.children].find(node => node.textContent.includes('visible console value') && !node.textContent.includes('again'));
-  t.input('.jslab-console-tools input', 'missing');
-  t.eq(entry.style.display, 'none');
-  t.input('.jslab-console-tools input', 'visible');
-  t.eq(entry.style.display, '');
-  t.eq(app.console_filter_total.textContent, '2');
-  t.click('.jslab-console-tools .CodeMirror-search-find-next-btn');
-  t.eq(app.console_filter_current.textContent, '2');
-  t.click('.jslab-console-tools .CodeMirror-search-find-prev-btn');
-  t.eq(app.console_filter_current.textContent, '1');
-  t.input('.jslab-console-tools input', 'VISIBLE');
-  t.click('.jslab-console-tools .CodeMirror-search-case-btn');
-  t.eq(app.console_filter_total.textContent, '0');
-  t.click('.jslab-console-tools .CodeMirror-search-case-btn');
-  t.input('.jslab-console-tools input', 'visible.*value');
-  t.click('.jslab-console-tools .CodeMirror-search-regex-btn');
-  t.eq(app.console_filter_total.textContent, '2');
-  t.click('.jslab-console-tools .CodeMirror-search-regex-btn');
-  t.input('.jslab-console-tools input', 'visible');
-  t.click('.jslab-console-tools .CodeMirror-search-close-btn');
-  t.eq(app.console_tools.hidden, true);
-  t.key(document, 'f', { ctrlKey: true });
-  t.eq(app.console_tools.hidden, false);
-  t.key(t.q('.jslab-console-tools input'), 'Escape');
-  t.eq(app.console_tools.hidden, true);
-  t.click('#command-window-filter-button');
-  document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-  t.eq(app.console_tools.hidden, true);
-});
-
-webTest(tests, 'web console preview clears immediately and ignores a late result', async function() {
-  var t = GUI, app = t.app, original = app.bridge.getConsolePreview;
-  var worker_debugger = app.worker_debugger, release;
-  app.worker_debugger = null;
-  app.bridge.getConsolePreview = function() {
-    return new Promise(resolve => {
-      release = resolve;
+  await PRDC_JSLAB_GUI_TESTER.runCommand(main,
+    "disp('consoleSearch' + 'Probe one'); disp('consoleSearch' + 'Probe two');", 'gui-search-output-ready');
+  try {
+    await main.waitVisible(search, false);
+    await main.click(filter);
+    await main.waitFocused(input);
+    const shortcuts = await main.evaluate(() => {
+      const keys = ['Ctrl + F', 'Ctrl + L / Ctrl + K', 'Ctrl + Shift + L'];
+      return Array.from(document.querySelectorAll('#help-container tr'))
+        .filter(row => keys.includes(row.cells[0]?.textContent.trim()))
+        .map(row => (row.cells[1].querySelector('lang.' + language.lang) || row.cells[1]).textContent.trim());
     });
-  };
-  try {
-    app.code_input.setValue('1 + 2');
-    await new Promise(resolve => setTimeout(resolve, 180));
-    t.eq(typeof release, 'function');
-    app.code_input.setValue('');
-    t.eq(app.console_preview.childElementCount, 0);
-    release({ success: true, value: { type: 'number', description: '3' } });
-    await new Promise(resolve => setTimeout(resolve, 30));
-    t.eq(app.console_preview.childElementCount, 0);
+    assert.deepEqual(shortcuts, ['Search console', 'Clear console output', 'Open log save dialog']);
+    assert.equal(await main.evaluate(input => document.querySelector(input).placeholder, input),
+      await main.evaluate(() => language.currentString(336)));
+    assert.equal(await main.evaluate(search => document.querySelectorAll(search + ' select,' + search + ' button').length, search), 0);
+    await main.fill(input, 'missingConsoleSearchProbe');
+    assert.deepEqual(await result(), [0, 0]);
+    assert.equal(await shown(), 0);
+    await main.fill(input, 'consoleSearchProbe');
+    assert.deepEqual(await result(), [1, 2]);
+    assert.equal(await shown(), 2);
+    await main.click(search + ' .CodeMirror-search-find-next-btn');
+    assert.deepEqual(await result(), [2, 2]);
+    await main.click(search + ' .CodeMirror-search-find-prev-btn');
+    assert.deepEqual(await result(), [1, 2]);
+    await main.fill(input, 'CONSOLESEARCHPROBE');
+    await main.click(search + ' .CodeMirror-search-case-btn');
+    assert.deepEqual(await result(), [0, 0]);
+    await main.click(search + ' .CodeMirror-search-case-btn');
+    await main.fill(input, 'consoleSearchPro[b]e');
+    await main.click(search + ' .CodeMirror-search-regex-btn');
+    assert.deepEqual(await result(), [1, 2]);
+    await main.click(search + ' .CodeMirror-search-regex-btn');
+    await main.fill(input, '');
+    await main.click(search + ' .CodeMirror-search-close-btn');
+    await main.waitVisible(search, false);
+    await main.press('f', 2);
+    await main.waitFocused(input);
+    await main.press('Escape');
+    await main.waitVisible(search, false);
+    await main.click(filter);
+    await main.click('#right-panel .panel-title');
+    await main.waitVisible(search, false);
   } finally {
-    app.bridge.getConsolePreview = original;
-    app.worker_debugger = worker_debugger;
+    if(await main.evaluate(search => !document.querySelector(search).hidden, search)) {
+      for(const option of ['case', 'regex']) {
+        const button = search + ' .CodeMirror-search-' + option + '-btn';
+        if(await main.evaluate(button => document.querySelector(button).classList.contains('active'), button)) {
+          await main.click(button);
+        }
+      }
+      await main.fill(input, '');
+      await main.click(search + ' .CodeMirror-search-close-btn');
+    }
   }
-});
+}, { tags: ['gui', 'integration', 'console-rendering'], timeout_ms: 30000 });
 
-webTest(tests, 'web welcome quick links match the README destinations and order', async function() {
-  GUI.app._renderWelcomeMessage();
-  var links = Array.from(document.querySelectorAll('.welcome-message p:last-child a'));
-  var expected = [
-    ['Website', 'https://pr-dc.com/jslab/'],
-    ['Try it online', 'https://pr-dc.com/jslab/web/'],
-    ['Discourse', 'https://discourse.jsl.pr-dc.com/'],
-    ['Documentation', 'https://pr-dc.com/jslab/doc/'],
-    ['Windows CLI', 'https://pr-dc.com/jslab/doc/#command-line-interface'],
-    ['AI agents and MCP', 'https://pr-dc.com/jslab/doc/#mcp-server'],
-    ['Releases', 'https://github.com/PR-DC/JSLAB/releases'],
-    ['Examples', 'https://github.com/PR-DC/JSLAB/tree/master/examples']
-  ];
-  GUI.eq(JSON.stringify(links.map(link => [link.textContent, link.href])), JSON.stringify(expected));
-});
+tests.add('GUI Command Window clears a preview and discards an in-flight sandbox reply', async function(assert) {
+  const { main } = gui_test_app;
+  const preview = '.jslab-console-eager-preview';
+  const waitPreview = value => main.waitFor((preview, value) =>
+    document.querySelector(preview).textContent.trim() === value, 'Command Window preview ' + value, 5000, preview, value);
+  await main.evaluate(() => win_main.command_window.code_input.focus());
+  await main.press('Escape');
+  try {
+    await main.type('20 + 22');
+    await waitPreview('42');
+    await main.press('Escape');
+    await waitPreview('');
+
+    const race = await main.evaluate(async () => {
+      const command = win_main.command_window;
+      // Start the real transport request and clear the input in the same renderer task.
+      command.code_input.setValue('6 * 7');
+      const reply = command._updateConsolePreview(command.console_preview_request_id);
+      const pending = command._console_preview_running;
+      command.code_input.setValue('');
+      const cleared = command.console_preview.childElementCount === 0;
+      await reply;
+      return { pending, cleared, rendered: command.console_preview.childElementCount };
+    });
+    assert.deepEqual(race, { pending: true, cleared: true, rendered: 0 });
+    await main.type('30 + 29');
+    await waitPreview('59');
+  } finally {
+    await main.press('Escape');
+    await waitPreview('');
+  }
+}, { tags: ['gui', 'integration', 'console-rendering'], timeout_ms: 30000 });
 
 webTest(tests, 'web file/workspace/import menus close on Escape, outside click and scrolling', async function() {
   var t = GUI;
@@ -289,46 +342,4 @@ webTest(tests, 'web inspector delegated table and editable-cell actions use thei
   cell.remove();
 });
 
-webTest(tests, 'web editor tab drag, middle-close and search keyboard paths preserve documents', async function() {
-  var t = GUI, w = await t.editor(), doc = w.document;
-  for(var i = 0; i < 3; i++) {
-    t.click('#new-tab', doc);
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
-  var first = doc.querySelector('.tab');
-  first.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  await new Promise(resolve => w.requestAnimationFrame(() => w.requestAnimationFrame(resolve)));
-  var handle = first.querySelector('.tab-drag-handle'), rect = handle.getBoundingClientRect();
-  function pointer(target, type, x) {
-    target.dispatchEvent(new w.PointerEvent(type, { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: rect.top + 5, bubbles: true, cancelable: true }));
-  }
-  pointer(handle, 'pointerdown', rect.left + 5);
-  pointer(doc, 'pointermove', rect.left + 30);
-  pointer(doc, 'pointermove', rect.left + 700);
-  await new Promise(resolve => setTimeout(resolve, 40));
-  pointer(doc, 'pointerup', rect.left + 700);
-  await new Promise(resolve => setTimeout(resolve, 100));
-  t.eq(first.hasAttribute('active'), true);
-  var tab = doc.querySelector('.tab[active]');
-  var cm = [...doc.querySelectorAll('.CodeMirror')].find(el => w.getComputedStyle(el).display !== 'none').CodeMirror;
-  cm.setValue('browserSearch browserSearch');
-  t.click('#search-all-menu', doc);
-  t.input('#editor-search-all-input', 'browserSearch', doc);
-  t.key(t.q('#editor-search-all-input', doc), 'Enter');
-  var result = t.q('.editor-search-all-item', doc);
-  result.click();
-  t.ok(result.classList.contains('active'));
-  t.key(result, 'Enter');
-  t.input('#editor-search-all-replace-input', 'changed', doc);
-  t.key(t.q('#editor-search-all-replace-input', doc), 'Enter');
-  t.ok(cm.getValue().includes('changed'));
-  t.key(t.q('#editor-search-all-replace-input', doc), 'Escape');
-  t.click('#search-all-menu', doc);
-  t.key(t.q('#editor-search-all-close', doc), ' ');
-  t.eq(t.visible('#editor-search-all-panel', doc), false);
-  cm.setValue('');
-  t.click('#save-menu', doc);
-  tab.dispatchEvent(new w.MouseEvent('mousedown', { button: 1, buttons: 4, bubbles: true }));
-  t.eq(tab.isConnected, false);
-});
 exports.MODULE_TESTS = tests;

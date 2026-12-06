@@ -43,6 +43,12 @@ class PRDC_JSLAB_LIB_DOCS {
     this.jsl.inter.env.error('@help: ' + this.jsl.inter.lang.string(218) + name);
   }
 
+  /** Serializes help for host automation and Assistant requests. */
+  _formatHelp(name, type) {
+    const help = this.helpToJSON(name, type);
+    return String(this.jsl.inter.format.safeStringify(help, undefined, false)).slice(0, 64000);
+  }
+
   /**
    * Retrieves documentation based on the provided name and type.
    * @param {string} name - The name of the documentation item.

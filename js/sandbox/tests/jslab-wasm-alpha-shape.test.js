@@ -5,16 +5,12 @@
  * info@pr-dc.com
  */
 
-const { createAlphaShape3DClass } = require('../jslab-wasm-alpha-shape');
 const { PRDC_JSLAB_TESTS } = require('../../other-shared/tester');
-const factory = require('../../../build/wasm/native/alpha_shape_3d.js');
 var tests = new PRDC_JSLAB_TESTS();
-var compiled = factory();
-var corners = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
 
 tests.add('compiled AlphaShape implements geometry queries and explicit disposal', async function(assert) {
-  var Shape = createAlphaShape3DClass(await compiled, {});
-  var shape = new Shape();
+  var corners = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
+  const shape = new jsl.inter.env.AlphaShape3D();
   try {
     shape.newShape(corners);
     shape.setAlpha(100);
@@ -36,11 +32,11 @@ tests.add('compiled AlphaShape implements geometry queries and explicit disposal
   assert.throws(function() {
     shape.getAlpha();
   }, /released/);
-}, { tags: ['unit', 'wasm', 'geometry'] });
+}, { tags: ['command-window', 'wasm', 'geometry'] });
 
 tests.add('compiled AlphaShape preserves a cube boundary around a large point cloud', async function(assert) {
-  var Shape = createAlphaShape3DClass(await compiled, {});
-  var shape = new Shape();
+  var corners = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
+  const shape = new jsl.inter.env.AlphaShape3D();
   var seed = 19;
   function random() {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -63,41 +59,40 @@ tests.add('compiled AlphaShape preserves a cube boundary around a large point cl
   } finally {
     shape.dispose();
   }
-}, { tags: ['unit', 'wasm', 'geometry'] });
+}, { tags: ['command-window', 'wasm', 'geometry'] });
 
-tests.add('AlphaShape exports through the host, remaps indices and rejects degenerate input', async function(assert) {
-  var saved = [];
-  var Shape = createAlphaShape3DClass(await compiled, { writeFileSync: function(filename, data) {
-    saved.push({ filename: filename, data: data });
-    return true;
-  } });
-  var shape = new Shape();
+tests.add('AlphaShape exports through the host, remaps indices and rejects degenerate input', async function(assert, directory) {
+  var corners = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
+  const shape = new jsl.inter.env.AlphaShape3D();
   try {
     assert.throws(function() {
       shape.newShape([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]]);
     }, /noncoplanar/);
     shape.newShape(corners);
     shape.setAlpha(100);
-    shape.writeBoundaryFacets('boundary.off');
+    shape.writeBoundaryFacets(pathJoin(directory, 'boundary.off'));
     var compact = shape.removeUnusedPoints([[0, 0, 0], [1, 0, 0], [0, 1, 0], [9, 9, 9]], [[0, 1, 2]]);
     assert.equal(compact.points.length, 3);
-    shape.writeOff('mesh.off', compact.points, compact.facets);
-    shape.getSimplifiedShape(0.8, 'simplified.off');
-    assert.equal(saved.length, 3);
-    assert.ok(saved.every(function(file) {
-      return file.data.startsWith('OFF\n');
-    }));
+    shape.writeOff(pathJoin(directory, 'mesh.off'), compact.points, compact.facets);
+    shape.getSimplifiedShape(0.8, pathJoin(directory, 'simplified.off'));
+    for(const [name, count] of [['boundary.off', 8], ['mesh.off', 3], ['simplified.off', undefined]]) {
+      const [format, dimensions] = readFile(pathJoin(directory, name), 'utf8').trim().split(/\r?\n/);
+      assert.equal(format, 'OFF');
+      const [vertices, facets] = dimensions.trim().split(/\s+/).map(Number);
+      assert.ok(vertices > 0 && facets > 0);
+      if(count !== undefined) assert.equal(vertices, count);
+    }
     assert.throws(function() {
-      shape.writeOff('bad.off', corners, [[0, 1, 99]]);
+      shape.writeOff(pathJoin(directory, 'bad.off'), corners, [[0, 1, 99]]);
     }, /indices/);
   } finally {
     shape.dispose();
   }
-}, { tags: ['unit', 'wasm', 'geometry'] });
+}, { tags: ['command-window', 'wasm', 'geometry'], workspace_directory: {} });
 
 tests.add('AlphaShape rejects sparse rows and invalid native node counts without losing the current shape', async function(assert) {
-  var Shape = createAlphaShape3DClass(await compiled, {});
-  var shape = new Shape();
+  var corners = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
+  const shape = new jsl.inter.env.AlphaShape3D();
   try {
     shape.newShape(corners);
     shape.setAlpha(100);
@@ -139,11 +134,11 @@ tests.add('AlphaShape rejects sparse rows and invalid native node counts without
   } finally {
     shape.dispose();
   }
-}, { tags: ['unit', 'wasm', 'geometry'] });
+}, { tags: ['command-window', 'wasm', 'geometry'] });
 
 tests.add('AlphaShape queries existing boundary vertices when most input nodes are isolated', async function(assert) {
-  var Shape = createAlphaShape3DClass(await compiled, {});
-  var shape = new Shape();
+  var corners = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
+  const shape = new jsl.inter.env.AlphaShape3D();
   var points = [[0.5, 0.5, 0.5]].concat(corners, [[0.4, 0.4, 0.4], [0.6, 0.6, 0.6]], corners);
   var queries = [[0.02, 0.03, 0.04], [0.98, 0.97, 0.96], [3, 2, 4], [0.5, 0.5, 0.5]];
   try {
@@ -174,11 +169,11 @@ tests.add('AlphaShape queries existing boundary vertices when most input nodes a
   } finally {
     shape.dispose();
   }
-}, { tags: ['unit', 'wasm', 'geometry'] });
+}, { tags: ['command-window', 'wasm', 'geometry'] });
 
 tests.add('AlphaShape constructs a noncoplanar sliver whose inexact radius denominator is zero', async function(assert) {
-  var Shape = createAlphaShape3DClass(await compiled, {});
-  var shape = new Shape();
+  var corners = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
+  const shape = new jsl.inter.env.AlphaShape3D();
   var delta = Math.pow(2, -27);
   try {
     shape.newShape([[0, 0, 0], [1 + delta, 1 + 2 * delta, 0], [0, 0, 1], [1, 1 + delta, 0]]);
@@ -195,6 +190,6 @@ tests.add('AlphaShape constructs a noncoplanar sliver whose inexact radius denom
   } finally {
     shape.dispose();
   }
-}, { tags: ['unit', 'wasm', 'geometry'] });
+}, { tags: ['command-window', 'wasm', 'geometry'] });
 
 exports.MODULE_TESTS = tests;
