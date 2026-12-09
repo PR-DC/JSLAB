@@ -168,6 +168,9 @@ class PRDC_JSLAB_ENV {
     if(!this.is_worker) {
       ipcRenderer.on("SandboxWindow", function(event, action, data) {
         switch(action) {
+          case 'release-live-section':
+            obj.jsl.inter.gui._live_controls.release(data);
+            break;
           case "automation-request": {
             obj._automation.execute(data.method, data.args).then(function(result) {
               ipcRenderer.send('JSLAB_AUTOMATION_RESULT', { id: data.id, result: result });
@@ -2104,6 +2107,10 @@ class PRDC_JSLAB_ENV {
    * @returns {void}
    */
   disp(...args) {
+    if(this._live_output) {
+      for(const value of args) this._live_output.write('info', value);
+      return;
+    }
     if(this._automation_output) {
       this._automation_output('disp', args);
     }
@@ -2148,6 +2155,10 @@ class PRDC_JSLAB_ENV {
    * @returns {void}
    */
   dispMonospaced(...args) {
+    if(this._live_output) {
+      for(const value of args) this._live_output.write('monospaced', value);
+      return;
+    }
     if(this._automation_output) {
       this._automation_output('dispMonospaced', args);
     }
@@ -2165,6 +2176,7 @@ class PRDC_JSLAB_ENV {
    * @returns {void}
    */
   dispLatex(expr) {
+    if(this._live_output) return this._live_output.write('latex', expr);
     if(this._automation_output) {
       this._automation_output('dispLatex', [expr]);
     }
@@ -2240,6 +2252,8 @@ class PRDC_JSLAB_ENV {
       }
       if(throw_flag) {
         throw new Error(msg);
+      } else if(this._live_output && !this._detached_error) {
+        this._live_output.write('error', String(msg));
       } else {
         ipcRenderer.send("MainWindow", "error", this.jsl.inter.format.safeStringify(msg));
       }
@@ -2252,6 +2266,7 @@ class PRDC_JSLAB_ENV {
    * @returns {void}
    */
   errorInternal(msg) {
+    if(this._live_output && !this._detached_error) return this._live_output.write('error', msg);
     if(this._automation_output) {
       this._automation_output('errorInternal', [msg]);
     }
@@ -2266,6 +2281,7 @@ class PRDC_JSLAB_ENV {
    * @returns {void}
    */
   warn(msg) {
+    if(this._live_output) return this._live_output.write('warn', msg);
     if(this._automation_output) {
       this._automation_output('warn', [msg]);
     }

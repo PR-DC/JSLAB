@@ -593,6 +593,10 @@ lang {
   background-image: url(../img/browser-file-jsl.svg);
 }
 
+#file-browser li.file.ljsl {
+  background-image: url(../img/browser-file-ljsl.svg);
+}
+
 #file-browser li.file.json {
   background-image: url(../img/browser-file-json.svg);
 }

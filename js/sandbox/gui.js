@@ -6,7 +6,11 @@
  */
 
 const { PRDC_JSLAB_UI_ANIMATION } = require('../windows/ui');
+const { PRDC_JSLAB_UI_CONTROL } = require('../windows/ui-control');
+const { PRDC_JSLAB_UI_CONTAINER } = require('../windows/ui-container');
 const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
+const { PRDC_JSLAB_LIVE_CONTROLS } = require('./gui-live');
+const { defineControl } = require('./gui-control');
 
 const animation_timers = {
   setInterval: globalThis.setInterval.bind(globalThis),
@@ -30,6 +34,182 @@ class PRDC_JSLAB_LIB_GUI {
     this._timers = timers;
     this._animation_timers = new Set();
     this._temporary_classes = new WeakMap();
+    this._live_controls = new PRDC_JSLAB_LIVE_CONTROLS(jsl);
+    this._ui_containers = new WeakMap();
+  }
+
+  /**
+   * Adds a JSLAB UI control to a Figure or to the current Live Script section.
+   * Use uicontrol(options, onChange) for the current Figure or section, or
+   * uicontrol(parent, options, onChange) to place it with a particular Figure.
+   * The callback may return a Promise. Buttons pass null and do not call onChange during setup.
+   * @param {number|Object} [parent] Figure ID, Figure or plot handle, panel or tab.
+   * @param {Object} options Control definition.
+   * @param {string} [options.type] JSLAB type: button, togglebutton, checkbox, radio, text (editable), textarea, label, slider, listbox, dropdown or number.
+   * @param {string} [options.style] MATLAB-style name: pushbutton, togglebutton, checkbox, radiobutton, edit, text (static), slider, listbox or popupmenu.
+   * @param {string} options.label Visible control label.
+   * @param {number|string|boolean|Array<number|string>} [options.value] Initial control value.
+   * @param {number} [options.min] Numeric minimum.
+   * @param {number} [options.max] Numeric maximum.
+   * @param {number|string} [options.step] Numeric step or "any".
+   * @param {Array<number|string>} [options.choices] Values for dropdowns, radio groups and list boxes.
+   * @param {boolean} [options.multiple=false] Allow a list box to return multiple values as an array.
+   * @param {boolean} [options.multiline=false] Use a multiline field for the edit style.
+   * @param {Function} [onChange] Callback receiving the selected value.
+   * @returns {Promise<*>} Initial control value after setup.
+   */
+  async uicontrol(parent, options, onChange) {
+    if(arguments.length === 1 || (arguments.length === 2 && (typeof options !== 'object' || options === null))) {
+      onChange = options;
+      options = parent;
+      parent = undefined;
+    }
+    const control = defineControl(options, onChange, this.jsl.inter.lang.currentString(817));
+    const callback = onChange ?? (() => {});
+    const target = this._uiTarget(parent);
+    if(target.container?.layout.type === 'tabgroup') throw this._invalidUILayout();
+    this.jsl.ignore_output = true;
+    this.jsl.no_ans = true;
+    if(this._live_controls.active) {
+      const figure = target.container?.layout.figure ?? target.figure?._live_output?.id;
+      return this._live_controls.add(control, callback, figure, target.container?.layout.id);
+    }
+    const figure = await this._readyUIFigure(target.figure);
+    const widget = new PRDC_JSLAB_UI_CONTROL(figure.dom, control, value => {
+      if(this._live_controls.active) return false;
+      control.value = Array.isArray(value) ? [...value] : value;
+      return callback(value);
+    }, this._listenInput.bind(this));
+    widget.update(control, true);
+    this._mountUI(figure, widget, target.container);
+    return control.value;
+  }
+
+  /**
+   * Creates a titled panel for controls and nested containers.
+   * @param {number|Object} [parent] Figure, panel or tab. Pass options alone for the current Figure or section.
+   * @param {Object} [options] Panel options.
+   * @param {string} [options.title] Heading text.
+   * @returns {Promise<Object>} Panel handle to pass to UI functions.
+   */
+  uipanel(parent, options) {
+    return this._createUIContainer('panel', parent, options);
+  }
+
+  /**
+   * Creates a group that displays one tab at a time.
+   * @param {number|Object} [parent] Figure, panel or tab. Pass options alone for the current Figure or section.
+   * @param {Object} [options] Group options.
+   * @param {string} [options.title] Accessible name for the tab list.
+   * @returns {Promise<Object>} Tab group handle.
+   */
+  uitabgroup(parent, options) {
+    return this._createUIContainer('tabgroup', parent, options);
+  }
+
+  /**
+   * Adds a tab to a group. The first tab is selected when the group is created.
+   * @param {Object} parent Tab group handle.
+   * @param {Object} options Tab options.
+   * @param {string} options.title Text displayed on the tab.
+   * @returns {Promise<Object>} Tab handle to pass to UI functions.
+   */
+  uitab(parent, options) {
+    return this._createUIContainer('tab', parent, options);
+  }
+
+  /** Creates the same container layout for a live section or a Figure document. */
+  async _createUIContainer(type, parent, options) {
+    if(type !== 'tab' && options === undefined && parent && typeof parent === 'object' &&
+        !this._ui_containers.has(parent) && parent.fid === undefined) {
+      options = parent;
+      parent = undefined;
+    }
+    if(options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options))) {
+      throw this._invalidUILayout();
+    }
+    const title = options?.title ?? '';
+    if(typeof title !== 'string' || (type === 'tab' && !title.trim())) throw this._invalidUILayout();
+    const target = this._uiTarget(parent);
+    if((type === 'tab') !== (target.container?.layout.type === 'tabgroup')) throw this._invalidUILayout();
+
+    const handle = Object.freeze({});
+    const section = this._live_controls.active;
+    const layout = { type, title };
+    this.jsl.ignore_output = true;
+    this.jsl.no_ans = true;
+    if(section) {
+      const figure = target.container?.layout.figure ?? target.figure?._live_output?.id;
+      if(figure !== undefined) layout.figure = figure;
+      if(target.container) layout.parent = target.container.layout.id;
+      this._live_controls.addLayout(layout);
+      this._ui_containers.set(handle, { layout, section_id: section.id });
+    } else {
+      const figure = await this._readyUIFigure(target.figure);
+      const widget = new PRDC_JSLAB_UI_CONTAINER(figure.dom, layout, this._listenInput.bind(this));
+      const state = { layout, figure, widget };
+      this._mountUI(figure, widget, target.container, () => {
+        state.figure = state.widget = undefined;
+        state.retired = true;
+      });
+      this._ui_containers.set(handle, state);
+    }
+    return handle;
+  }
+
+  /** Resolves a Figure or an active container owned by the current execution context. */
+  _uiTarget(parent) {
+    if(parent === undefined) return {};
+    const container = this._ui_containers.get(parent);
+    if(container) {
+      if(container.retired || container.section_id !== this._live_controls.active?.id ||
+          (container.widget && (!container.figure.dom || !container.widget.element.isConnected))) {
+        throw this._invalidUILayout();
+      }
+      return { container, figure: container.figure };
+    }
+    const fid = typeof parent === 'number' ? parent : parent?.fid;
+    const figure = Number.isSafeInteger(fid) && this.jsl.inter.figures.getFigure(fid);
+    if(!figure) throw new Error(this.jsl.inter.lang.currentString(819));
+    return { figure };
+  }
+
+  /** Waits for the current or explicitly selected Figure to have a document. */
+  async _readyUIFigure(figure) {
+    const { figures, lang } = this.jsl.inter;
+    figure ||= figures.getCurrentFigure() || figures.getFigure(figures.figure());
+    await this.jsl.awaitResource(figure.ready);
+    if(!figure.dom) throw new Error(lang.currentString(819));
+    return figure;
+  }
+
+  /** Mounts a widget and ties it to the Figure and workspace lifetimes. */
+  _mountUI(figure, widget, container, retire) {
+    if(container && (!container.widget || !container.widget.element.isConnected)) throw this._invalidUILayout();
+    const parent = container?.widget.content || figure.dom.getElementById('figure-controls');
+    parent.appendChild(widget.element);
+    if(widget.layout?.type === 'tab') container.widget.addTab(widget);
+    const windowClosed = figure.win._closedSignal();
+    const onClose = () => {
+      unregister();
+      retire?.();
+    };
+    const unregister = this.jsl.addForCleanup(widget, () => {
+      windowClosed.removeEventListener('abort', onClose);
+      try {
+        if(windowClosed.aborted) return;
+        widget.close?.();
+        widget.element.remove();
+      } finally {
+        retire?.();
+      }
+    });
+    windowClosed.addEventListener('abort', onClose, { once: true });
+  }
+
+  /** Reports invalid UI options or a container that cannot accept the requested child. */
+  _invalidUILayout() {
+    return new Error(this.jsl.inter.lang.currentString(820));
   }
 
   /**

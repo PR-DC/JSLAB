@@ -79,6 +79,13 @@
         "icon": "icons/icon.ico"
       },
       {
+        "ext": "ljsl",
+        "name": "JSLAB Live Script",
+        "description": "JSLAB live script",
+        "role": "Editor",
+        "icon": "icons/icon.ico"
+      },
+      {
         "ext": "jslmo",
         "name": "JSLAB Simulate",
         "description": "JSLAB Simulate project",

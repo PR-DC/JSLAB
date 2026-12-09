@@ -132,13 +132,9 @@ class PRDC_JSLAB_FILE_BROWSER {
         if(/\.jslmo$/i.test(absolute_path)) host.send('MainProcess', 'show-simulate', absolute_path);
         else host.send('EditorWindow', 'open-script', [absolute_path]);
       };
-      var ext = absolute_path.split('.').pop();
-      if(ext == 'jsl') {
-        li.classList.add('jsl');
-      } else if(ext == 'js') {
-        li.classList.add('js');
-      } else if(ext == 'json') {
-        li.classList.add('json');
+      const ext = path.extname(absolute_path).slice(1).toLowerCase();
+      if(['jsl', 'ljsl', 'js', 'json'].includes(ext)) {
+        li.classList.add(ext);
       }
     }
     if(type_folder) {

@@ -6,6 +6,7 @@
  */
 
 const { PRDC_JSLAB_EXECUTION } = require('./jslab-execution');
+const { PRDC_JSLAB_LIVE_FIGURE_VIEWER } = require('./figures-live');
 
 /**
  * Class for JSLAB figures submodule.
@@ -24,6 +25,7 @@ class PRDC_JSLAB_LIB_FIGURES {
     this._fonts = {};
     this._fid = 0;
     this._pid = 0;
+    this._live_figure_serial = 0;
     this._pending_exports = new WeakMap();
     this._export_retired = Symbol();
     this._html_figure_path = this.jsl.app_path + '/html/html_figure.html';
@@ -57,7 +59,9 @@ class PRDC_JSLAB_LIB_FIGURES {
       fid = this._fid;
     }
     if(!Object.hasOwn(this.open_figures, fid)) {
-      this.open_figures[fid] = new PRDC_JSLAB_FIGURE(this.jsl, fid);
+      const output = this._live_results ? { type: 'figure', id: ++this._live_figure_serial, revision: 0 } : undefined;
+      if(output) this._live_results.push(output);
+      this.open_figures[fid] = new PRDC_JSLAB_FIGURE(this.jsl, fid, this.open_figures, output);
       this.open_figures[fid].init();
     } else {
       const figure = this.open_figures[fid];
@@ -83,6 +87,47 @@ class PRDC_JSLAB_LIB_FIGURES {
     this.jsl.no_ans = true;
     this.jsl.ignore_output = true;
     return fid;
+  }
+
+  /**
+   * Evaluates with a private set of figures and records their final Plotly data.
+   * @param {Object} section Inline figures and ordered section results.
+   * @param {Function} evaluate Section evaluator.
+   * @returns {Promise<Object>} Section evaluation result.
+   */
+  async _withLiveFigures(section, evaluate) {
+    const scope = this._live_scope = {
+      section, figures: this.open_figures, active: this.active_figure, fid: this._fid
+    };
+    this.open_figures = section.figures;
+    this.active_figure = section.active_figure;
+    this._fid = section.fid;
+    this._live_results = section.output;
+    try {
+      const result = await evaluate();
+      if(!result.interrupted) {
+        for(const figure of Object.values(this.open_figures)) {
+          await figure._waitForDrawReady();
+          await this.jsl.inter.plotter.getPendingPlotLayout?.(this.jsl.inter.figures.open_figures[figure.fid]);
+        }
+      }
+      return result;
+    } finally {
+      this._restoreLiveFigures(scope);
+    }
+  }
+
+  /** Restores the ordinary figure registry even if the live evaluation stack was interrupted. */
+  _restoreLiveFigures(scope = this._live_scope) {
+    if(!scope || this._live_scope !== scope) return;
+    const { section, figures, active, fid } = scope;
+    section.active_figure = this.active_figure;
+    section.fid = this._fid;
+    this.open_figures = figures;
+    this._setActiveFigure(Object.hasOwn(figures, active) ? active : Object.keys(figures).at(-1) ?? -1);
+    this._fid = fid;
+    this._live_results = undefined;
+    this._live_scope = undefined;
   }
 
   /**
@@ -949,16 +994,16 @@ class PRDC_JSLAB_LIB_FIGURES {
 
   /**
    * Closes a figure identified by the given ID and updates the active figure if needed.
-   * @param {string} id - The identifier of the figure to close.
-   * @param {*} fid
+   * @param {string} fid The identifier of the figure to close.
+   * @param {Object} [registry] The figure's originating registry.
    * @returns {void}
    */
-  _closedFigure(fid) {
-    if(this.open_figures.hasOwnProperty(fid)) {
-      const figure = this.open_figures[fid];
-      delete this.open_figures[fid];
+  _closedFigure(fid, registry = this.open_figures) {
+    if(Object.hasOwn(registry, fid)) {
+      const figure = registry[fid];
+      delete registry[fid];
       this._retireFigureExports(figure);
-      if(this.active_figure == fid) {
+      if(registry === this.open_figures && this.active_figure == fid) {
         this._setActiveFigure(Object.keys(this.open_figures).at(-1) ?? -1);
       }
       try {
@@ -1171,11 +1216,11 @@ class PRDC_JSLAB_FIGURE {
   /**
    * Initializes a new instance of a JSLAB figure.
    * @param {Object} jsl Reference to the main JSLAB object.
-   * @param {Number} id Identifier for the figure.
-   * @param {Object} options Configuration options for the figure.
-   * @param {*} fid
+   * @param {number} fid Identifier for the figure.
+   * @param {Object} registry Figures managed by this execution context.
+   * @param {Object} [live_output] Result entry for an inline figure.
    */
-  constructor(jsl, fid) {
+  constructor(jsl, fid, registry, live_output) {
     var obj = this;
 
     this.#jsl = jsl;
@@ -1197,13 +1242,22 @@ class PRDC_JSLAB_FIGURE {
     });
     this.ready.catch(() => {});
 
+    if(live_output) {
+      this._live_output = live_output;
+      this.context = { plot: new PRDC_JSLAB_LIVE_FIGURE_VIEWER(live_output) };
+      this.fig_ready = true;
+      this.opened = true;
+      this._readyResolve(true);
+      return;
+    }
+
     this.wid = this.#jsl.inter.windows.openWindow('figure.html');
     const win = this.#jsl.inter.windows.open_windows[this.wid];
     win?._closedSignal().addEventListener('abort', () => {
       const { figures, env } = this.#jsl.inter;
-      if(figures.open_figures[this.fid]?._lifecycle_token !== this._lifecycle_token) return;
+      if(registry[this.fid]?._lifecycle_token !== this._lifecycle_token) return;
       try {
-        figures._closedFigure(this.fid);
+        figures._closedFigure(this.fid, registry);
       } catch(error) {
         env.error(String(error), false);
       }
@@ -1248,7 +1302,6 @@ class PRDC_JSLAB_FIGURE {
     this._readyReject(error);
     this.plot?._cancelReady(error);
     this._cancelFrameWait();
-    this._clearMenuTimer();
   }
 
   /**
@@ -1396,6 +1449,11 @@ class PRDC_JSLAB_FIGURE {
    */
   async close() {
     if(!this._isCurrent()) return false;
+    if(this._live_output) {
+      this.context.plot.remove();
+      this.#jsl.inter.figures._closedFigure(this.fid);
+      return true;
+    }
     var win = this.#jsl.inter.windows.open_windows[this.wid];
     return win ? await win.close() : false;
   }
@@ -1425,17 +1483,6 @@ class PRDC_JSLAB_FIGURE {
     } catch(error) {
       if(!this._isCurrent() || !windows._isWindowCurrent(this.wid, win)) return false;
       throw error;
-    }
-  }
-
-  /**
-   * Releases a pending menu hover update.
-   * @returns {void}
-   */
-  _clearMenuTimer() {
-    if(this._menu_leave_timer !== undefined) {
-      (this.#jsl.inter.clearTimeout || clearTimeout)(this._menu_leave_timer);
-      this._menu_leave_timer = undefined;
     }
   }
 
@@ -1505,7 +1552,6 @@ class PRDC_JSLAB_FIGURE {
    * @returns {Promise<void>}
    */
   async _onReady() {
-    var obj = this;
     this.fig_ready = true;
     this.win = this.#jsl.inter.windows.open_windows[this.wid];
     this.context = this.win.context;
@@ -1514,80 +1560,19 @@ class PRDC_JSLAB_FIGURE {
 
     this.dom.title = "Figure " + this.fid + " - JSLAB | PR-DC";
 
-    // Menu showing
-    var menu_button = this.dom.getElementById('figure-menu-button');
-    var menu = this.dom.getElementById('figure-menu-container');
-
-    menu_button.addEventListener('click', function(e) {
-      if(!obj._isCurrent()) return;
-      e.stopPropagation();
-      menu.classList.toggle('active');
-      menu_button.classList.toggle('active');
-    });
-
-    this.dom.addEventListener('click', function(e) {
-      if(!obj._isCurrent()) return;
-      if(!menu.contains(e.target) && !menu_button.contains(e.target)) {
-        menu.classList.remove('active');
-        menu_button.classList.remove('active');
+    await this.context.plot.bindMenu(async () => {
+      if(!this._isCurrent()) return;
+      try {
+        await this.#jsl.inter.figures.saveFigureDialog(this.fid);
+      } catch(error) {
+        if(this._isCurrent()) this.#jsl.inter.env.error(String(error), false);
       }
-    });
-
-    menu.addEventListener('mouseenter', function() {
-      if(!obj._isCurrent()) return;
-      obj._clearMenuTimer();
-      menu.classList.add('hovered');
-      menu_button.classList.add('hovered');
-    });
-
-    menu.addEventListener('mouseleave', function() {
-      if(!obj._isCurrent()) return;
-      obj._clearMenuTimer();
-      obj._menu_leave_timer = (obj.#jsl.inter.setTimeout || setTimeout)(function() {
-        obj._menu_leave_timer = undefined;
-        if(!obj._isCurrent()) return;
-        menu.classList.remove('hovered');
-        menu_button.classList.remove('hovered');
-      }, 300);
-    });
-
-    // Menu buttons
-    this.dom.getElementById('save-as-menu')
-      .addEventListener('click', async function() {
-        if(!obj._isCurrent()) return;
-        try {
-          await obj.#jsl.inter.figures.saveFigureDialog(obj.fid);
-        } catch(error) {
-          if(obj._isCurrent()) obj.#jsl.inter.env.error(String(error), false);
-        }
-      });
-    const clickTool = selector => {
-      if(this._isCurrent()) this.dom.querySelector(selector)?.click();
-    };
-    this.dom.getElementById('zoom-menu')
-      .addEventListener('click', () => clickTool('button[data-attr="dragmode"][data-val="zoom"]'));
-    this.dom.getElementById('zoom-in-menu')
-      .addEventListener('click', () => clickTool('button[data-attr="zoom"][data-val="in"]'));
-    this.dom.getElementById('zoom-out-menu')
-      .addEventListener('click', () => clickTool('button[data-attr="zoom"][data-val="out"]'));
-    this.dom.getElementById('pan-menu')
-      .addEventListener('click', () => clickTool('button[data-attr="dragmode"][data-val="pan"]'));
-    this.dom.getElementById('fit-menu')
-      .addEventListener('click', () => clickTool('button[data-attr="zoom"][data-val="auto"]'));
-    this.dom.getElementById('pan-menu-3d')
-      .addEventListener('click', () => clickTool('button[data-attr="scene.dragmode"][data-val="pan"]'));
-    this.dom.getElementById('rotate-menu-3d')
-      .addEventListener('click', () => clickTool('button[data-attr="scene.dragmode"][data-val="orbit"]'));
-    this.dom.getElementById('fit-menu-3d')
-      .addEventListener('click', () => clickTool('button[data-attr="resetDefault"]'));
-    const reset = () => {
+    }, () => {
       if(this._isCurrent() && this.plot) {
         this.plot.lim_update = true;
         this.#jsl.inter.plotter.updatePlotLayout(this.fid);
       }
-    };
-    this.dom.getElementById('reset-menu').addEventListener('click', () => reset());
-    this.dom.getElementById('reset-menu-3d').addEventListener('click', () => reset());
+    });
 
     this._readyResolve(true);
     if(this.plot) {

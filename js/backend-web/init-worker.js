@@ -94,7 +94,12 @@ class PRDC_JSLAB_WEB_INIT_WORKER {
     jsl.current_path = '/workspace/';
     jsl.includes_path = '/includes/';
     jsl.saved_paths = ['/workspace/'];
-    jsl.emitRuntimeMessage = (message, level) => send({ type: 'runtime-log', message: message, level: level || 'info' });
+    jsl.emitRuntimeMessage = (message, level) => {
+      if(jsl.inter.env._live_output && !jsl.inter.env._detached_error) {
+        return jsl.inter.env._live_output.write(level, message);
+      }
+      send({ type: 'runtime-log', message: message, level: level || 'info' });
+    };
     jsl.emitUnavailable = message => jsl.emitRuntimeMessage(message, 'warn');
     jsl.onWorkspaceUpdated = () => jsl._publishWorkspaceSnapshot(jsl.getWorkspace(), workspace => {
       send({ type: 'workspace', workspace });
@@ -382,6 +387,9 @@ addEventListener('message', async event => {
         } else if(request.method === 'window-closed') {
           jsl.inter.windows._closedWindow(request.args.wid);
           result = true;
+        } else if(request.method === 'release-live-section') {
+          jsl.inter.gui._live_controls.release(request.args.id);
+          result = true;
         } else if(request.method === 'clear') {
           if(debugger_runtime.active) {
             throw Error('Stop execution before clearing its workspace.');
@@ -428,7 +436,8 @@ addEventListener('message', async event => {
       debugger_runtime.begin({ breakpoints: request.breakpoints, pause_on_exceptions: request.pause_on_exceptions });
       debugger_runtime.active = true;
       ui.resetTrackedTasks();
-      const result = request.run_last ? await jsl.inter.eval.runLast() :
+      const result = request.live ? await jsl.inter.eval.evalLiveCode(request.code, request.path, request.live) :
+        request.run_last ? await jsl.inter.eval.runLast() :
         await jsl.inter.eval.evalCodeFromMain(request.code, request.show_output, request.path || 'jslcmdwindow');
       debugger_runtime.active = false;
       if(result.interrupted) {
@@ -437,7 +446,8 @@ addEventListener('message', async event => {
       }
       send({ type: 'evaluated', id: request.id, workspace_revision, workspace_current: true, result: {
         success: result.success, interrupted: result.interrupted, error: result.error,
-        error_details: result.error_details,
+        error_details: result.error_details, output: result.output, interactive: result.interactive,
+        unavailable: result.unavailable,
         value: result.value === null || ['undefined', 'number', 'string', 'boolean', 'bigint'].includes(typeof result.value) ? result.value : undefined,
         preview: debugger_runtime._preview(result.value)
       } });

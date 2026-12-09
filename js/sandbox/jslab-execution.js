@@ -328,6 +328,7 @@ class PRDC_JSLAB_EXECUTION {
    */
   _resourceCleanupOperations() {
     return [
+      () => this.jsl.inter.gui?._live_controls?.releaseAll(),
       () => this.jsl.inter.figures?._retireAllFigureExports?.(),
       () => this.jsl.inter.parallel.terminate(),
       () => this.stopWorkers(),
@@ -417,9 +418,11 @@ class PRDC_JSLAB_EXECUTION {
     }
     this.cancel(id);
     this.current = null;
+    this.jsl.inter.gui?._live_controls?.interrupt();
     const errors = await this.cleanupResources();
     // Capturing evaluation promises may never run their finally blocks after V8 termination.
     this.jsl.inter.env._automation_output = null;
+    this.jsl.inter.env._live_output = null;
     this.jsl.pending_top_level_script_finish = false;
     this.jsl.no_ans = true;
     this.jsl.ignore_output = true;

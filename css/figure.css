@@ -120,6 +120,44 @@ body  {
   user-drag: none;
 }
 
+body:has(#figure-controls:not(:empty)) {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+body:has(#figure-controls:not(:empty)) #figure-content {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+#figure-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(158px, 100%), 1fr));
+  gap: 5px 16px;
+  align-items: center;
+  flex: none;
+  max-height: 75vh;
+  overflow: auto;
+  padding: 10px 14px;
+  border-top: 1px solid #e0e0e0;
+}
+
+#figure-controls > :is(.ui-control-label, .ui-layout) {
+  grid-column: 1 / -1;
+}
+
+@media (min-width: 380px) {
+  #figure-controls > .ui-control-slider {
+    grid-column: span 2;
+  }
+}
+
+#figure-controls:empty {
+  display: none;
+}
+
 .plot-cont {
   position: absolute;
   top: 5px;

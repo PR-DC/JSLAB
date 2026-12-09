@@ -35,7 +35,7 @@ document.addEventListener('DOMContentLoaded', function() {
     debuggerPane: editor.debugger_pane,
     saveActiveTab: () => editor.script_manager.saveScript(),
     closeActiveTab: () => editor.script_manager.removeScriptByTab(editor.script_manager.active_tab),
-    hasDirtyTabs: () => editor.script_manager.scripts.some(script => script.code_editor.getValue() != script.saved_code)
+    hasDirtyTabs: () => editor.script_manager.scripts.some(script => script.isDirty())
   };
   globalThis.__JSLAB_WEB_FRAME_onLanguageChange = function() {
     platform.host.emit('EditorWindow', 'set-language', bridge.getLanguage().lang);

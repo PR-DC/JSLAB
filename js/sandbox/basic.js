@@ -1286,7 +1286,7 @@ class PRDC_JSLAB_LIB_BASIC {
    */
   getExamples() {
     const env = this.jsl.inter.env;
-    return this._withExamples(folder => Array.from(env.readDir(folder)).filter(file => /\.jsl$/i.test(file))
+    return this._withExamples(folder => Array.from(env.readDir(folder)).filter(file => /\.(?:jsl|ljsl)$/i.test(file))
       .map(file => env.pathJoin(folder, file)));
   }
 

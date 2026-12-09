@@ -476,6 +476,7 @@ class PRDC_JSLAB_ELECTRON_GUI_TEST_RUNNER {
           'simulate-scene-delivery': restore => installSimulateSceneDelivery(clients.sandbox, restore),
           'pdf-worker': installPdfWorker,
           'figure-json-picker': restore => installFilePicker(gui_test_app, restore, true, 'json'),
+          'live-script-pdf-picker': restore => installFilePicker(gui_test_app, restore, true, 'pdf'),
           'simulate-project-picker': restore => installFilePicker(gui_test_app, restore, true, 'jslmo', 'jslmo'),
           'simulate-request-observation': restore => installSimulateRequestObservation(clients.sandbox, restore),
           'simulate-modelica-picker': restore => installFilePicker(gui_test_app, restore, true, 'jslmo', 'mo'),

@@ -6,6 +6,7 @@
  */
 
 const { PRDC_JSLAB_DOM } = require('../other-shared/dom');
+const { PRDC_JSLAB_EDITOR_LIVE_SCRIPT_EXPORT } = require('./live-script-export');
 
 
 /**
@@ -38,8 +39,18 @@ class PRDC_JSLAB_EDITOR {
     $("#save-menu").click(function() {
       obj.win.script_manager.saveScript();
     });
-    $("#save-as-menu").click(function() {
-      obj.win.script_manager.saveAsScript();
+    const saveAs = () => {
+      const script = getActiveScript();
+      if(script?.live && win.platform.supportsSaveFormatSelection?.() === false) {
+        win.editor_save_as_popup.open(document.getElementById('save-as-menu'));
+      } else {
+        return script?.saveAs();
+      }
+    };
+    $("#save-as-menu").click(saveAs);
+    $('#editor-save-as-popup button').click(function() {
+      win.editor_save_as_popup.close();
+      return getActiveScript()?.saveAs(this.dataset.format);
     });
     $("#open-menu").click(function() {
       obj.win.script_manager.openScriptFile();
@@ -53,10 +64,20 @@ class PRDC_JSLAB_EDITOR {
     $("#new-tab").click(function() {
       obj.win.script_manager.createScript();
     });
-    $("#new-script").click(function() {
+    $("#new-regular-script").click(function() {
+      obj.win.editor_new_popup.close();
       obj.win.script_manager.createScript();
     });
-
+    $("#new-live-script-menu").click(function() {
+      obj.win.editor_new_popup.close();
+      obj.win.script_manager.createLiveScript();
+    });
+    $('#new-script, #new-regular-script, #new-live-script-menu').on('keydown', function(event) {
+      if(event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        this.click();
+      }
+    });
     $("#search-dialog-menu").click(function() {
       obj.win.script_manager.openSearchDialog();
       obj.win.editor_more_popup.close();
@@ -77,12 +98,12 @@ class PRDC_JSLAB_EDITOR {
       obj.win.editor_more_popup.close();
     });
 
+    function getActiveScript() {
+      return obj.win.script_manager.getScriptByTab(obj.win.script_manager.active_tab)[0];
+    }
+
     function getActiveCodeEditor() {
-      var [script] = obj.win.script_manager.getScriptByTab(obj.win.script_manager.active_tab);
-      if(script && script.code_editor) {
-        return script.code_editor;
-      }
-      return undefined;
+      return getActiveScript()?.code_editor;
     }
 
     function bindContextAction(element, action) {
@@ -106,6 +127,24 @@ class PRDC_JSLAB_EDITOR {
     bindContextAction(this.context_menu_run_section, function() {
       obj.win.script_manager.runCurrentSection();
     });
+
+    bindContextAction(document.getElementById('new-live-script'), () => obj.win.script_manager.createLiveScript());
+    bindContextAction(document.getElementById('live-run-selection'), () => getActiveScript()?.runSelection());
+    bindContextAction(document.getElementById('live-add-section'), () => {
+      const script = getActiveScript();
+      if(!script?.live) return;
+      const cm = script.code_editor;
+      const line = cm.getCursor().line;
+      cm.replaceRange('/// \n', CodeMirror.Pos(line, 0));
+      cm.setCursor(line, 4);
+      cm.focus();
+    });
+    for(const format of ['pdf', 'html', 'tex']) {
+      bindContextAction(document.getElementById('live-export-' + format), () => {
+        const live = getActiveScript()?.live;
+        if(live) return PRDC_JSLAB_EDITOR_LIVE_SCRIPT_EXPORT.save(live, format);
+      });
+    }
 
     bindContextAction(this.context_menu_toggle_comment, function() {
       obj.win.script_manager.toggleComment();
@@ -182,10 +221,13 @@ class PRDC_JSLAB_EDITOR {
       if(e.key == 'F12') {
         host.send('MainProcess', 'show-dev-tools');
       } else if(e.ctrlKey && e.key.toLowerCase() === "n") {
-        obj.win.script_manager.createScript();
+        if(e.shiftKey) obj.win.script_manager.createLiveScript();
+        else obj.win.script_manager.createScript();
       } else if(e.ctrlKey && e.key === "F4") {
         obj.win.script_manager.removeScriptByTab(obj.win.script_manager.active_tab);
       } else if(e.key === 'Escape') {
+        obj.win.editor_new_popup.close();
+        obj.win.editor_save_as_popup.close();
         obj.hideContextMenu();
       } else if(e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "f") {
         var selected_text = '';
@@ -209,7 +251,8 @@ class PRDC_JSLAB_EDITOR {
       } else if(e.ctrlKey && e.key.toLowerCase() === "s" && !e.shiftKey) {
         obj.win.script_manager.saveScript();
       } else if(e.ctrlKey && e.key.toLowerCase() === "s" && e.shiftKey) {
-        obj.win.script_manager.saveAsScript();
+        e.preventDefault();
+        saveAs();
       }
     });
 

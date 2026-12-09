@@ -128,6 +128,7 @@ class PRDC_JSLAB_WEB_GUI_TEST_RUNNER {
           'simulate-worker-reply': installSimulateWorkerReply,
           'simulate-scene-delivery': restore => installSimulateSceneDelivery(gui_test_app.main, restore, true),
           'figure-json-picker': restore => installFilePicker(gui_test_app, restore, false, 'json'),
+          'live-script-pdf-picker': restore => installFilePicker(gui_test_app, restore, false, 'pdf'),
           'simulate-project-picker': restore => installFilePicker(gui_test_app, restore, false, 'jslmo', 'jslmo'),
           'simulate-request-observation': restore => installSimulateRequestObservation(gui_test_app.main, restore, true),
           'simulate-value-delivery': restore => installSimulateValueDelivery(gui_test_app, restore),

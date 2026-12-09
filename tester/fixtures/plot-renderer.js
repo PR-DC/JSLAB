@@ -574,44 +574,40 @@ const withFigureRendererCalls = async function(assert, run, key, ...args) {
       }
     });
   };
-  observe.menu = (figures, id, buttons, receive) => {
+  observe.menu = (figures, id, receive) => {
     const prior = Object.getOwnPropertyDescriptor(figures, 'open_figures');
     let attached = false;
     const registry = new Proxy(prior.value, {
       set(target, key, figure) {
         if(!attached && key === String(id)) {
           attached = true;
-          const original = Object.getOwnPropertyDescriptor(figure, 'dom');
-          let document, observed;
-          Object.defineProperty(figure, 'dom', {
+          const original = Object.getOwnPropertyDescriptor(figure, 'context');
+          let context, observed;
+          Object.defineProperty(figure, 'context', {
             configurable: true,
             enumerable: original?.enumerable ?? true,
             get: () => observed,
             set(value) {
-              document = value;
+              context = value;
               observed = value && new Proxy(Object.create(null), {
                 get(_target, member) {
-                  if(member !== 'getElementById') return bindMember(value, member);
-                  return name => {
-                    const element = value.getElementById(name);
-                    if(!element || !buttons.includes(name)) return element;
-                    return new Proxy(Object.create(null), {
-                      get(_element, member) {
-                        if(member !== 'addEventListener') return bindMember(element, member);
-                        return (type, callback, ...options) => {
-                          if(type === 'click') receive(name, callback);
-                          return element.addEventListener(type, callback, ...options);
-                        };
-                      }
-                    });
-                  };
-                },
-                set: (_target, member, data) => Reflect.set(value, member, data)
+                  if(member !== 'plot') return bindMember(value, member);
+                  const viewer = value.plot;
+                  return new Proxy(Object.create(null), {
+                    get(_viewer, name) {
+                      if(name !== 'bindMenu') return bindMember(viewer, name);
+                      return (save, reset) => {
+                        receive(save, reset);
+                        return viewer.bindMenu(save, reset);
+                      };
+                    }
+                  });
+                }
               });
             }
           });
-          restore.push(() => Object.defineProperty(figure, 'dom', {
-            configurable: true, enumerable: true, writable: true, ...original, value: document
+          restore.push(() => Object.defineProperty(figure, 'context', {
+            configurable: true, enumerable: true, writable: true, ...original, value: context
           }));
         }
         return Reflect.set(target, key, figure);

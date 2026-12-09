@@ -126,6 +126,22 @@ class PRDC_JSLAB_ELECTRON_RENDERER_ADAPTER {
     this.fs.writeFileSync(target.path, code);
   }
 
+  /** Loads the Figure window document for embedding in the Editor. */
+  loadLiveFigureDocument() {
+    return this.live_figure_document ??= fs.promises.readFile(path.join(__dirname, '../../html/figure.html'), 'utf8');
+  }
+
+  /** Matches the default native window size. */
+  liveFigureSize() {
+    return [800, 600];
+  }
+
+  /** Supplies PDFKit and the Editor fonts for document generation. */
+  async loadLivePdf(font_names) {
+    const fonts = await Promise.all(font_names.map(name => fs.promises.readFile(path.join(__dirname, '../../font', name))));
+    return { PDFDocument: require('pdfkit'), fonts };
+  }
+
   /**
    * Returns an existing Electron presentation preview surface.
    * @param {string} id Preview element identifier.

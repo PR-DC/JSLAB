@@ -43,6 +43,91 @@ if(globalThis.gui_test_app) {
     }
   }
 
+  tests.add('Figure UI controls use shared widgets and update an existing plot', async function(assert) {
+    const fid = 318;
+    await withFigure(assert, fid, { x: [0, 1], y: [0, 2] }, async surface => {
+      const { main } = gui_test_app;
+      await command.runCommand(main, [
+        'var guiFigureControlValue = 2;',
+        'var guiFigureControlPlot = gcf().plot;',
+        'var guiFigureControlOptions = {};',
+        'const tabs = await uitabgroup(' + fid + ', { title: "Figure settings" });',
+        'const plotTab = await uitab(tabs, { title: "Plot" });',
+        'const settingsTab = await uitab(tabs, { title: "Settings" });',
+        'const mainPanel = await uipanel(plotTab, { title: "Figure settings" });',
+        'await uicontrol(mainPanel, { style: "text", label: "Adjust the curve" });',
+        'await uicontrol(mainPanel, { type: "slider", label: "Amplitude", min: 0, max: 4, value: 2 }, async value => {',
+        '  await Promise.resolve();',
+        '  guiFigureControlValue = value;',
+        '  return guiFigureControlPlot.update({ y: [0, value] });',
+        '});',
+        'await uicontrol({ style: "pushbutton", label: "Reset" }, () => { guiFigureControlValue = 0; });',
+        'await uicontrol(settingsTab, { style: "togglebutton", label: "Hold" }, value => { guiFigureControlOptions.hold = value; });',
+        'await uicontrol(settingsTab, { style: "radiobutton", label: "Direction", choices: [1, -1] }, value => { guiFigureControlOptions.direction = value; });',
+        'await uicontrol(settingsTab, { style: "listbox", label: "Channels", choices: ["X", "Y", "Z"], multiple: true, value: ["X"] },',
+        '  value => { guiFigureControlOptions.channels = value; });',
+        'await uicontrol(settingsTab, { style: "edit", label: "Plot title", value: "Simulated motor" });',
+        'await uicontrol(settingsTab, { style: "edit", label: "Notes", multiline: true }, value => { guiFigureControlOptions.notes = value; });'
+      ].join('\n'), 'figure-ui-controls-created');
+      const slider = '#figure-controls input.ui.slider';
+      await surface.waitVisible(slider + ':enabled');
+      await surface.waitFor(() => {
+        const plot = document.querySelector('#figure-content .plot-cont')?.getBoundingClientRect();
+        const controls = document.querySelector('#figure-controls')?.getBoundingClientRect();
+        return plot?.height > 0 && controls?.height > 0 && plot.bottom <= controls.top;
+      }, 'the controls fit under the plot');
+      const geometry = await surface.evaluate(() => {
+        const [first, second] = [...document.querySelectorAll('#figure-controls [role=tab]')]
+          .map(tab => tab.getBoundingClientRect());
+        const widget = document.querySelector('#figure-controls .ui-control-slider');
+        const caption = widget.querySelector('.ui-control-label').getBoundingClientRect();
+        const track = widget.querySelector('.ui-control-slider-track').getBoundingClientRect();
+        const input = widget.querySelector('input').getBoundingClientRect();
+        const readout = widget.querySelector('output').getBoundingClientRect();
+        return {
+          tabsAlongside: first.top === second.top && first.right <= second.left,
+          clearanceAbove: input.top - Math.max(caption.bottom, track.top),
+          clearanceBelow: track.bottom - input.bottom,
+          readoutAlongside: readout.left >= input.right && readout.bottom > input.top
+        };
+      });
+      assert.ok(geometry.tabsAlongside);
+      assert.ok(geometry.clearanceAbove >= 20 && geometry.clearanceBelow >= 20);
+      assert.ok(geometry.readoutAlongside);
+      await surface.click(slider);
+      await surface.press('End');
+      await surface.waitFor(() => globalThis.plot?.plot_cont?.data?.[0]?.y?.[1] === 4, 'the slider updates the same figure');
+      await surface.click('#figure-controls button.ui.blue');
+      await surface.waitVisible('#figure-controls .ui-layout-panel .ui-control-label');
+      await surface.click('#figure-controls [role=tab]:first-child');
+      await surface.press('ArrowRight');
+      await surface.waitVisible('#figure-controls [role=tab]:nth-child(2)[aria-selected=true]');
+      await surface.waitVisible(slider, false);
+      await surface.waitFor(() => {
+        const input = document.querySelector('#figure-controls .ui-control-text input');
+        const field = input?.getBoundingClientRect();
+        const cell = input?.parentElement.getBoundingClientRect();
+        return field?.width > 0 && field.left >= cell.left && field.right <= cell.right + 0.5;
+      }, 'the plot title input fits its control column');
+      await surface.click('#figure-controls button[aria-pressed=false]');
+      await surface.waitVisible('#figure-controls button[aria-pressed=true]');
+      await surface.click('#figure-controls .ui-control-radio label:nth-of-type(2) .checkmark');
+      await surface.click('#figure-controls select[multiple] option:first-child');
+      await surface.press('End', 8);
+      await surface.click('#figure-controls textarea.ui');
+      await surface.type('Motor notes');
+      await surface.press('Tab');
+      await surface.click('#figure-controls [role=tab]:first-child');
+      await surface.waitVisible(slider + ':enabled');
+      await command.runCommand(main, [
+        'if(guiFigureControlValue !== 0 || !guiFigureControlOptions.hold || guiFigureControlOptions.direction !== -1 ||',
+        '  guiFigureControlOptions.channels?.join(",") !== "X,Y,Z" || guiFigureControlOptions.notes !== "Motor notes")',
+        '  throw Error("Figure UI control values did not reach the workspace");'
+      ].join('\n'),
+        'figure-ui-button-invoked');
+    });
+  }, { tags: ['gui', 'integration', 'live-script-controls'], timeout_ms: 45000 });
+
   if(globalThis.gui_desktop) {
     tests.add('Native Figure PDF export reports a live print error and settles when its window closes', async function(assert, fixtures) {
       const print = fixtures['native-figure-print'];
@@ -137,12 +222,11 @@ if(globalThis.gui_test_app) {
       await surface.waitVisible(menu + '.hovered');
       await surface.hover(canvas);
       await command.runWorkspaceTest({
-        name: 'closing the figure clears its menu timer and releases its window',
+        name: 'closing an open figure menu releases its window',
         fun: async function(assert, fid) {
           const { figures } = jsl.inter;
           const owner = figures.getFigure(fid);
           await figures.closeFigure(fid);
-          assert.equal(owner._menu_leave_timer, undefined);
           assert.equal(owner.context, undefined);
           assert.equal(figures.getFigure(fid), false);
         }

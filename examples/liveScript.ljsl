@@ -1,0 +1,39 @@
+/**
+ * @file Live Script example for smoothing and plotting a noisy signal
+ * @author Milos Petrasinovic <mpetrasinovic@pr-dc.com>
+ * PR-DC, Republic of Serbia
+ * info@pr-dc.com
+ */
+
+/// A noisy signal
+//> Run this section first to create the samples used in the following sections.
+//> Use Ctrl+Enter to run the current section, or Run to execute the full document.
+var liveTime = linspace(0, 1, 201);
+var liveSignal = liveTime.map(t => Math.sin(2 * Math.PI * 4 * t) +
+  0.25 * Math.cos(2 * Math.PI * 25 * t));
+disp('Samples: ' + liveSignal.length);
+
+/// Moving average
+//> Change the radius and rerun this section to compare the smoothed signal.
+var liveRadius = 4;
+var liveMean = liveSignal.map((value, i, samples) => {
+  const neighbors = samples.slice(Math.max(0, i - liveRadius), i + liveRadius + 1);
+  return neighbors.reduce((sum, sample) => sum + sample, 0) / neighbors.length;
+});
+plot([
+  { x: liveTime, y: liveSignal, name: 'Noisy signal' },
+  { x: liveTime, y: liveMean, name: 'Moving average' }
+]);
+xlabel('Time (s)');
+ylabel('Amplitude');
+title('Effect of smoothing');
+
+/// Residual
+//> This section uses the most recent moving average from the workspace.
+//> Save the live script to keep its results, or right-click in the Editor to export it to PDF, HTML, or LaTeX.
+var liveResidual = liveSignal.map((value, i) => value - liveMean[i]);
+figure();
+plot({ x: liveTime, y: liveResidual, type: 'scatter', mode: 'lines' });
+xlabel('Time (s)');
+ylabel('Amplitude difference');
+title('Signal minus moving average');

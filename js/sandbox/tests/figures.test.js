@@ -386,14 +386,17 @@ addFigureRendererTest('figure menu actions ignore closed figures and reset safel
   async function(assert, observe) {
     const { figures, plotter } = jsl.inter;
     const id = 7;
-    const handlers = new Map();
-    observe.menu(figures, id, ['save-as-menu', 'zoom-menu', 'reset-menu'],
-      (name, handler) => handlers.set(name, handler));
+    let save, reset;
+    observe.menu(figures, id, (saveFigure, resetFigure) => {
+      save = saveFigure;
+      reset = resetFigure;
+    });
     try {
       figure(id);
       const first = figures.getFigure(id);
       await first.ready;
-      assert.equal(handlers.size, 3);
+      assert.equal(typeof save, 'function');
+      assert.equal(typeof reset, 'function');
       first.dom.getElementById('figure-menu-button').click();
       first.dom.getElementById('reset-menu').click();
       assert.equal(figures.getPlot(id), false);
@@ -409,9 +412,8 @@ addFigureRendererTest('figure menu actions ignore closed figures and reset safel
       const replacement = figures.getFigure(id);
       const viewer = replacement.context.plot;
       await viewer.relayout({ dragmode: 'pan' });
-      await handlers.get('save-as-menu')();
-      handlers.get('zoom-menu')();
-      handlers.get('reset-menu')();
+      await save();
+      reset();
       assert.equal(plotter.getPendingPlotLayout(replacement), undefined);
       assert.equal(viewer.plot_cont.layout.dragmode, 'pan');
 

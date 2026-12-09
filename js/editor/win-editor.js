@@ -56,9 +56,8 @@ class PRDC_JSLAB_WIN_EDITOR {
       request: (method, args) => PRDC_JSLAB_DEBUGGER_DISPATCHER.invoke(host, method, args),
       createPanel: (container, cells, refresh) => new PRDC_PANEL('editor-debugger', 'horizontal', container, cells, [70, 30], refresh, this.platform.panel_store),
       refresh: () => {
-        for(const script of this.script_manager.scripts) {
-          script.code_editor.refresh();
-        }
+        const [script] = this.script_manager.getScriptByTab(this.script_manager.active_tab);
+        script?.code_editor.refresh();
       },
     };
     this.debugger_toolbar = new PRDC_JSLAB_EDITOR_DEBUGGER_TOOLBAR(document, debugger_host);
@@ -71,6 +70,25 @@ class PRDC_JSLAB_WIN_EDITOR {
     }).catch(error => this.editor.errorInternal(error.message));
     this.editor_symbol_input = new PRDC_JSLAB_EDITOR_SYMBOL_INPUT(this);
     this.editor_search_all = new PRDC_JSLAB_EDITOR_SEARCH_ALL(this);
+    this.editor_new_popup = new PRDC_POPUP(document.getElementById('new-script'),
+      document.getElementById('editor-new-popup'), (trigger, event) => {
+        if(trigger.getAttribute('aria-expanded') === 'true') {
+          this.editor_new_popup.close();
+          return;
+        }
+        const bounds = trigger.getBoundingClientRect();
+        this.editor_new_popup.dom.style.left = bounds.left + 'px';
+        this.editor_new_popup.dom.style.top = bounds.bottom + 'px';
+        trigger.setAttribute('aria-expanded', 'true');
+        if(event.detail === 0) document.getElementById('new-regular-script').focus();
+      }, trigger => trigger.setAttribute('aria-expanded', 'false'));
+    this.editor_save_as_popup = new PRDC_POPUP([], document.getElementById('editor-save-as-popup'), trigger => {
+      const bounds = trigger.getBoundingClientRect();
+      const popup = this.editor_save_as_popup.dom;
+      popup.style.left = Math.min(bounds.left, window.innerWidth - popup.offsetWidth) + 'px';
+      popup.style.top = bounds.bottom + 'px';
+      popup.querySelector('button').focus();
+    });
     this.editor_more_popup = new PRDC_POPUP(document.getElementById('editor-more-icon'),
       document.getElementById('editor-more-popup'),
       function() {
@@ -151,6 +169,7 @@ class PRDC_JSLAB_WIN_EDITOR {
           language.set(data);
           obj.debugger_pane.view.update(obj.debugger_pane.view.state);
           for(const script of obj.script_manager.scripts) {
+            script.live?.updateLanguage();
             if(script.debugger) {
               script.debugger.update(script.debugger.state, script.debugger.selected_frame);
             }

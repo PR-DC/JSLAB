@@ -122,8 +122,71 @@ class PRDC_JSLAB_PLOT_VIEWER {
     this.drawing = false;
     this._onWindowResize = () => this.resize();
     globalThis.addEventListener?.('resize', this._onWindowResize);
+    const controls = document.getElementById('figure-controls');
+    if(controls) {
+      this._controls_resize = new ResizeObserver(this._onWindowResize);
+      this._controls_resize.observe(controls);
+    }
     globalThis.addEventListener?.('beforeunload', () => this._close(), { once: true });
     globalThis.__JSLAB_RENDERER_CLOSE__ = () => this._close();
+  }
+
+  /**
+   * Attaches the Figure toolbar to the plot on either a window or an inline surface.
+   * @param {Function} [save] Saves the current figure.
+   * @param {Function} [reset] Restores the figure's original view.
+   */
+  bindMenu(save, reset) {
+    this._menu_cleanup?.();
+    const dom = document;
+    const button = dom.getElementById('figure-menu-button');
+    const menu = dom.getElementById('figure-menu-container');
+    const listeners = new AbortController();
+    const on = (target, event, handler) => target.addEventListener(event, e => {
+      if(!listeners.signal.aborted) return handler(e);
+    }, { signal: listeners.signal });
+    let leave_timer;
+    const setState = (name, enabled) => {
+      button.classList.toggle(name, enabled);
+      menu.classList.toggle(name, enabled);
+    };
+    on(button, 'click', event => {
+      event.stopPropagation();
+      setState('active', !button.classList.contains('active'));
+    });
+    on(dom, 'click', event => {
+      if(!menu.contains(event.target) && !button.contains(event.target)) setState('active', false);
+    });
+    on(menu, 'mouseenter', () => {
+      clearTimeout(leave_timer);
+      setState('hovered', true);
+    });
+    on(menu, 'mouseleave', () => {
+      clearTimeout(leave_timer);
+      leave_timer = setTimeout(() => setState('hovered', false), 300);
+    });
+    const tools = {
+      'zoom-menu': 'button[data-attr="dragmode"][data-val="zoom"]',
+      'zoom-in-menu': 'button[data-attr="zoom"][data-val="in"]',
+      'zoom-out-menu': 'button[data-attr="zoom"][data-val="out"]',
+      'pan-menu': 'button[data-attr="dragmode"][data-val="pan"]',
+      'fit-menu': 'button[data-attr="zoom"][data-val="auto"]',
+      'pan-menu-3d': 'button[data-attr="scene.dragmode"][data-val="pan"]',
+      'rotate-menu-3d': 'button[data-attr="scene.dragmode"][data-val="orbit"]',
+      'fit-menu-3d': 'button[data-attr="resetDefault"]'
+    };
+    for(const [id, selector] of Object.entries(tools)) {
+      on(dom.getElementById(id), 'click', () => this.plot_cont?.querySelector(selector)?.click());
+    }
+    if(save) on(dom.getElementById('save-as-menu'), 'click', () => save());
+    if(reset) {
+      on(dom.getElementById('reset-menu'), 'click', () => reset());
+      on(dom.getElementById('reset-menu-3d'), 'click', () => reset());
+    }
+    this._menu_cleanup = () => {
+      clearTimeout(leave_timer);
+      listeners.abort();
+    };
   }
 
   /**
@@ -502,7 +565,9 @@ class PRDC_JSLAB_PLOT_VIEWER {
   _close() {
     if(this.closed) return;
     this.closed = true;
+    this._menu_cleanup?.();
     globalThis.removeEventListener?.('resize', this._onWindowResize);
+    this._controls_resize?.disconnect();
     this.remove();
   }
 

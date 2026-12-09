@@ -154,6 +154,14 @@ class PRDC_JSLAB_WEB_APP_HOST {
       debugCommand: (method, args) => obj.runtime._debugCommand(method, args),
       resetRuntime: action => obj.runtime.requestReset(action),
       getDebugState: () => obj.runtime._workerDebugState(),
+      runLiveSection: async ({ code, filename, id, control, value, release }) => {
+        if(release) {
+          if(obj.worker_debugger) return obj.worker_debugger.operation('release-live-section', { id });
+          return obj.ui_sandbox_api?.releaseLiveSection(id);
+        }
+        if(obj.main.evaluating) return { success: false, error: obj.language.currentString(88) };
+        return obj.runtime._executeCode(code, { path: filename, live: { id, control, value } });
+      },
       openDebugger: () => obj.windows._openEditorDebugger(),
       sendMainWindow: function(action, data) {
         return obj.platform.host.emit('MainWindow', action, data);

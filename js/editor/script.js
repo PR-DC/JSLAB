@@ -17,7 +17,8 @@ const { PRDC_JSLAB_CODE_DOC_HOVER } = require('../code/doc-hover');
 const { PRDC_JSLAB_EDITOR_BREAKPOINTS } = require("./breakpoints");
 const { PRDC_JSLAB_EDITOR_ARDUINO_LANGUAGE } = require('./arduino-language');
 
-const SECTION_MARKER_REGEX = /^\s*\/\/\/(?!\/).*$/;
+const { PRDC_JSLAB_EDITOR_LIVE_SCRIPT, SECTION_MARKER_REGEX } = require('./live-script');
+const { PRDC_JSLAB_EDITOR_LIVE_SCRIPT_EXPORT } = require('./live-script-export');
 
 /**
  * Class for JSLAB editor script.
@@ -31,7 +32,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
    * @param {string} script_path The path to the script file to be loaded into the editor.
    * @param {HTMLElement} tab The tab element associated with this script in the UI.
    */
-  constructor(win, script_manager, script_path, tab) {
+  constructor(win, script_manager, script_path, tab, live = false) {
     const { path, host } = win.platform;
     var obj = this;
     this.win = win;
@@ -47,6 +48,8 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
     this.closing = false;
     this.section_line_handles = [];
     this.section_refresh_timer = undefined;
+    this.live = (live || /\.ljsl$/i.test(script_path || '')) ? new PRDC_JSLAB_EDITOR_LIVE_SCRIPT(this) : null;
+    this.live_output_dirty = false;
 
     if(script_path !== undefined) {
       this.path = script_path;
@@ -54,13 +57,14 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
       this.loadCode(script_path);
     } else {
       this.path = undefined;
-      this.name = "Unknown";
+      this.name = this.live ? 'script.ljsl' : "Unknown";
     }
 
     this.tab.setAttribute("title", this.path);
     this.script_manager.setScriptNameByTab(this.tab, this.name);
 
     this.code_editor = CodeMirror(document.getElementById("code"), PRDC_JSLAB_CODE_EDITOR.options({ jslabStorage: win.platform.store }));
+    this.code_editor.on('renderLine', (cm, line, element) => this.live?.styleNarrative(line, element));
 
     this.debugger = new PRDC_JSLAB_EDITOR_BREAKPOINTS(this.code_editor, {
       path: () => this.path,
@@ -131,6 +135,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
     this.code_editor.setValue(this.code);
     this.code_editor.clearHistory();
     this.refreshSectionDecorations();
+    this.live?.refresh();
     this.code_editor.on("change", function() {
       obj.codeChanged();
       obj.scheduleSectionDecorationsRefresh();
@@ -160,7 +165,8 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
     const { fs } = this.win.platform;
     try {
       var data = fs.readFileSync(script_path);
-      this.code = data.toString();
+      const text = data.toString();
+      this.code = this.live ? this.live.load(text) : text;
     } catch(err) {
       this.win.editor.errorInternal(err.stack);
     }
@@ -172,16 +178,18 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
    * @returns {void}
    */
   show() {
-    $(".CodeMirror").hide();
+    $("#code > .CodeMirror").hide();
+    this.win.editor_save_as_popup?.close();
     if(this.win &&
       this.win.editor &&
       typeof this.win.editor.hideContextMenu === 'function') {
       this.win.editor.hideContextMenu();
     }
     $(this.code_editor.display.wrapper).show();
+    this.updateEditorMode();
+    this.code_editor.refresh();
     this.code_editor.focus();
     if(this.closing) this.win.script_manager.close_dialog.show(this.name);
-    this.updateEditorMode();
   }
 
   /**
@@ -202,41 +210,64 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
       if(this.isActive()) {
         this.update();
       }
-      this.tab.classList.remove("changed");
-      if(this.code != this.saved_code) {
+      if(this.code != this.saved_code || this.live_output_dirty) {
         try {
-          fs.writeFileSync(this.path, this.code);
+          fs.writeFileSync(this.path, this.live ? this.live.serialize(this.code) : this.code);
         } catch(err) {
           this.win.editor.errorInternal(err.stack);
           return false;
         }
         this.saved_code = this.code;
+        this.live_output_dirty = false;
         this.arduino_document?.save(this.saved_code);
         this.tab.classList.remove("changed");
         return true;
       } else {
+        this.tab.classList.remove("changed");
         return true;
       }
     } else {
-      return this.saveAs();
+      return this.saveAs('ljsl');
     }
   }
 
   /**
    * Saves the current script to a new file, prompting the user for the file path.
+   * @param {string} [format] Requested Live Script format for a single-format picker.
    * @returns {Promise<boolean>} True if the save operation was successful, false otherwise.
    */
-  async saveAs() {
+  async saveAs(format) {
     const platform = this.win.platform;
+    const filters = this.live ? [
+      { name: language.currentString(806), extensions: ['ljsl'] },
+      { name: language.currentString(811), extensions: ['pdf'] },
+      { name: language.currentString(813), extensions: ['tex'] }
+    ].filter(filter => !format || filter.extensions.includes(format)) :
+      [{ name: language.currentString(345), extensions: ['*'] }];
+    const filename = this.path || (this.live ? 'script.ljsl' : 'script.jsl');
     const options = {
       title: language.currentString(144),
-      defaultPath: this.path || 'script.jsl',
+      defaultPath: this.live && format ? filename.replace(/\.ljsl$/i, '') + '.' + format : filename,
       buttonLabel: language.currentString(145),
-      filters: [{ name: language.currentString(345), extensions: ['*'] }]
+      filters
     };
     const target = await platform.chooseSaveTarget(options);
     if(!target || !this.tab.isConnected) {
       return false;
+    }
+    const extension = platform.path.extname(target.path || target.local?.filePath || '').slice(1).toLowerCase();
+    const export_format = this.live && format !== 'ljsl' &&
+      (format || (extension === 'pdf' || extension === 'tex' ? extension : undefined));
+    if(export_format) {
+      try {
+        return await PRDC_JSLAB_EDITOR_LIVE_SCRIPT_EXPORT.save(this.live, export_format, target);
+      } catch(error) {
+        if(this.tab.isConnected) this.win.editor.errorInternal(error.stack || String(error));
+        return false;
+      }
+    }
+    if(this.live && target.path && extension !== 'ljsl') {
+      target.path += '.ljsl';
     }
     if(target.path && target.path != this.path && this.script_manager.checkScriptOpenByPath(target.path)) {
       this.win.editor.errorInternal(language.string(130));
@@ -244,21 +275,28 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
     }
     this.update();
     const written_code = this.code;
+    const live_data = this.live?.serialize(written_code);
     try {
-      await platform.writeSaveTarget(target, written_code);
+      if(await platform.writeSaveTarget(target, live_data ?? written_code) === false) return false;
     } catch(error) {
       if(this.tab.isConnected) this.win.editor.errorInternal(error.stack || String(error));
       return false;
     }
     if(!this.tab.isConnected) return false;
+    if(this.live && live_data === this.live.serialize(written_code)) {
+      this.live_output_dirty = false;
+    }
     if(target.path) {
       this.path = target.path;
       this.name = platform.path.basename(this.path);
       this.tab.setAttribute('title', this.path);
       this.tab.querySelector('.tab-title').textContent = this.name;
+      if(!this.live && /\.ljsl$/i.test(this.path)) {
+        this.live = new PRDC_JSLAB_EDITOR_LIVE_SCRIPT(this);
+      }
       this.update();
       this.saved_code = written_code;
-      this.tab.classList.toggle('changed', this.code !== this.saved_code);
+      this.tab.classList.toggle('changed', this.isDirty());
       this.updateEditorMode();
     }
     return true;
@@ -274,7 +312,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
     if(this.isActive()) {
       this.update();
     }
-    if(this.code.replace(/[\r]/g, '') != this.saved_code.replace(/[\r]/g, '')) {
+    if(this.isDirty()) {
       host.send("MainProcess", "focus-win");
       if(this.isActive()) {
         this.win.script_manager.close_dialog.show(this.name);
@@ -286,10 +324,20 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
   }
 
   /**
+   * Checks for unsaved source or live results.
+   * @returns {boolean}
+   */
+  isDirty() {
+    return this.live_output_dirty ||
+      this.code_editor.getValue().replace(/\r/g, '') !== this.saved_code.replace(/\r/g, '');
+  }
+
+  /**
    * Removes the code editor associated with this script from the DOM.
    * @returns {void}
    */
   removeCodeEditor() {
+    this.live?.dispose();
     this.arduino_document?.close();
     if(this.section_refresh_timer) {
       clearTimeout(this.section_refresh_timer);
@@ -344,6 +392,11 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
    * @returns {Promise<boolean>} Whether execution was queued successfully.
    */
   async run(lines) {
+    if(this.live) {
+      const range = Array.isArray(lines) ? lines.map(line => line - 1) :
+        lines === undefined ? undefined : [lines - 1, lines - 1];
+      return this.live.run(range);
+    }
     const { host } = this.win.platform;
     if(await this.save()) {
       host.send("MainWindow", "run", [this.path, lines]);
@@ -377,6 +430,20 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
     var line = doc.getCursor().line + 1;
     this.run(line);
     return true;
+  }
+
+  /**
+   * Runs the selected code in the live script workspace.
+   * @returns {Promise<boolean>|undefined}
+   */
+  runSelection() {
+    const cm = this.code_editor;
+    if(this.live && cm.somethingSelected()) {
+      const from = cm.getCursor('from');
+      const to = cm.getCursor('to');
+      const last_line = to.line > from.line && to.ch === 0 ? to.line - 1 : to.line;
+      return this.live.run([from.line, last_line], ' '.repeat(from.ch) + cm.getSelection());
+    }
   }
 
   /**
@@ -568,6 +635,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT {
     this.section_refresh_timer = setTimeout(function() {
       obj.section_refresh_timer = undefined;
       obj.refreshSectionDecorations();
+      obj.live?.refresh();
     }, 40);
   }
 

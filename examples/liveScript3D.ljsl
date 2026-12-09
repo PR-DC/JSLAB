@@ -1,0 +1,27 @@
+/**
+ * @file Live Script example for plotting a 3D helix
+ * @author Milos Petrasinovic <mpetrasinovic@pr-dc.com>
+ * PR-DC, Republic of Serbia
+ * info@pr-dc.com
+ */
+
+/// Sample a helix
+//> The radius is constant while the height increases with the angle.
+var liveHelixAngle = linspace(0, 4 * Math.PI, 251);
+var liveHelixRadius = 1;
+var liveHelixPitch = 0.4;
+disp('Turns: ' + liveHelixAngle.at(-1) / (2 * Math.PI));
+
+/// Plot the helix
+//> Drag to rotate the plot. Change the radius or pitch above and run both sections to compare the shape.
+plot({
+  type: 'scatter3d',
+  mode: 'lines',
+  x: liveHelixAngle.map(t => liveHelixRadius * Math.cos(t)),
+  y: liveHelixAngle.map(t => liveHelixRadius * Math.sin(t)),
+  z: liveHelixAngle.map(t => liveHelixPitch * t / (2 * Math.PI))
+});
+xlabel('x');
+ylabel('y');
+zlabel('Height');
+title('3D helix');

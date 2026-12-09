@@ -640,6 +640,16 @@ Most importantly, code can be executed in two ways:
 \end{itemize}
 
 
+\subsubsection{Live Scripts}
+
+Open \textbf{New} and choose \textbf{Live Script} in the Editor to create an \texttt{.ljsl} file. A line beginning with \texttt{///} starts a runnable section, and a line beginning with \texttt{//>} adds explanatory text. Use \textbf{Ctrl+Enter} to run the current section or \textbf{Run} to execute the whole document. Results and interactive figures appear below their code.
+
+Use \texttt{uicontrol()} to add widgets to a Live Script section or a standalone Figure. Use \texttt{uipanel()}, \texttt{uitabgroup()}, and \texttt{uitab()} to organize the controls. The bundled \texttt{liveScriptControls.ljsl} and \texttt{figureControls.jsl} examples show both workflows.
+
+Saving an \texttt{.ljsl} file stores its results with the source. Rerun a saved section to reconnect its control callbacks. Use \textbf{Save As} to export the document and its results to \textbf{PDF} or \textbf{LaTeX}.
+
+
+
 % ----------
 \subsection{Programming}
 \label{sec:programming}
@@ -12856,6 +12866,76 @@ including Ctrl+S for slide controls and F9 for the stopwatch.
 
 
 \subsection{gui}
+\vspace{5mm}
+\noindent \codeBlock{\texttt{uicontrol([parent], options, [options.type], [options.style], options.label, [options.value], [options.min], [options.max], [options.step], [options.choices], [options.multiple], [options.multiline], [onChange])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{parent} \texttt{<number>}: Figure ID, Figure or plot handle, panel or tab.
+  \item \texttt{options} \texttt{<Object>}: Control definition.
+  \item \texttt{options.type} \texttt{<string>}: JSLAB type: button, togglebutton, checkbox, radio, text (editable), textarea, label, slider, listbox, dropdown or number.
+  \item \texttt{options.style} \texttt{<string>}: MATLAB-style name: pushbutton, togglebutton, checkbox, radiobutton, edit, text (static), slider, listbox or popupmenu.
+  \item \texttt{options.label} \texttt{<string>}: Visible control label.
+  \item \texttt{options.value} \texttt{<number>}: Initial control value.
+  \item \texttt{options.min} \texttt{<number>}: Numeric minimum.
+  \item \texttt{options.max} \texttt{<number>}: Numeric maximum.
+  \item \texttt{options.step} \texttt{<number>}: Numeric step or "any".
+  \item \texttt{options.choices} \texttt{<Array.<(number|string)>>}: Values for dropdowns, radio groups and list boxes.
+  \item \texttt{options.multiple} \texttt{<boolean>}: Allow a list box to return multiple values as an array.
+  \item \texttt{options.multiline} \texttt{<boolean>}: Use a multiline field for the edit style.
+  \item \texttt{onChange} \texttt{<function>}: Callback receiving the selected value.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<*>>}: Initial control value after setup.
+
+\noindent Adds a JSLAB UI control to a Figure or to the current Live Script section.Use uicontrol(options, onChange) for the current Figure or section, oruicontrol(parent, options, onChange) to place it with a particular Figure.The callback may return a Promise. Buttons pass null and do not call onChange during setup.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{uipanel([parent], [options], [options.title])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{parent} \texttt{<number>}: Figure, panel or tab. Pass options alone for the current Figure or section.
+  \item \texttt{options} \texttt{<Object>}: Panel options.
+  \item \texttt{options.title} \texttt{<string>}: Heading text.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Panel handle to pass to UI functions.
+
+\noindent Creates a titled panel for controls and nested containers.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{uitabgroup([parent], [options], [options.title])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{parent} \texttt{<number>}: Figure, panel or tab. Pass options alone for the current Figure or section.
+  \item \texttt{options} \texttt{<Object>}: Group options.
+  \item \texttt{options.title} \texttt{<string>}: Accessible name for the tab list.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Tab group handle.
+
+\noindent Creates a group that displays one tab at a time.
+
+\vspace{5mm}
+\noindent \codeBlock{\texttt{uitab(parent, options, options.title)}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
+
+
+\noindent \textbf{Parameters:}
+\begin{itemize}
+  \item \texttt{parent} \texttt{<Object>}: Tab group handle.
+  \item \texttt{options} \texttt{<Object>}: Tab options.
+  \item \texttt{options.title} \texttt{<string>}: Text displayed on the tab.
+\end{itemize}
+
+\noindent \textbf{Returns:} \texttt{<Promise.<Object>>}: Tab handle to pass to UI functions.
+
+\noindent Adds a tab to a group. The first tab is selected when the group is created.
+
 \vspace{5mm}
 \noindent \codeBlock{\texttt{animationControls(fid, options, options.time, options.onFrame, [options.play], [options.loop], [options.speed], [options.speeds], [options.index], [options.interval\_ms], [options.position], [options.formatTime], [options.parent], [options.width], [options.unit], [options.onError])}}{\color{jsl-gray}\vspace{2mm}\hrule\vspace{4mm}}
 

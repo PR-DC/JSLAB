@@ -23,15 +23,15 @@ class PRDC_JSLAB_ELECTRON_FILES {
   }
 
   /**
-   * Checks whether the given path is an existing .jsl file.
+   * Checks whether the given path is an existing Editor script.
    * @param {string} file_path - Candidate file path.
-   * @returns {boolean} True if valid .jsl file.
+   * @returns {boolean} True if an existing .jsl or .ljsl file.
    */
   isJslScriptPath(file_path) {
     if(typeof file_path !== 'string' || !file_path.length) {
       return false;
     }
-    if(path.extname(file_path).toLowerCase() !== '.jsl') {
+    if(!/\.(?:jsl|ljsl)$/i.test(path.extname(file_path))) {
       return false;
     }
     var lstat = fs.lstatSync(file_path, { throwIfNoEntry: false });

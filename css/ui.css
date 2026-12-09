@@ -808,3 +808,170 @@ li.ui:hover {
 .ui-animation-time { min-width: 110px; text-align: right; font: 12px Roboto,Arial,sans-serif; }
 .ui-animation-play { width: 30px; height: 26px; border: 1px solid #aaa; border-radius: 3px; background: #fff; cursor: pointer; }
 .ui-animation-speed { height: 26px; width: 65px; flex-shrink: 0; border: 1px solid #aaa; border-radius: 3px; background: #fff; font: 12px Roboto,Arial,sans-serif; cursor: pointer; }
+
+.ui-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+  margin: 6px 0;
+  color: #333;
+  font: 14px Roboto, Arial, sans-serif;
+}
+
+.ui-control-label {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.ui-control > .ui {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+
+.ui-control > button.ui {
+  justify-self: start;
+  width: auto;
+}
+
+.ui-control > button.ui[aria-pressed="true"] {
+  background-color: #12568a;
+  border-color: #12568a;
+  color: #fff;
+}
+
+.ui-control-slider-track {
+  display: grid;
+  grid-template-columns: minmax(0, 300px) max-content;
+  align-items: center;
+  gap: 8px;
+  padding-block: 20px;
+}
+
+.ui-control-slider-track > .slider {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+.ui-control output {
+  min-width: 3ch;
+  font-variant-numeric: tabular-nums;
+}
+
+textarea.ui {
+  width: min(100%, 300px);
+  box-sizing: border-box;
+  padding: 8px;
+  border: 1px solid #ccc;
+  border-radius: 5px;
+  font: inherit;
+  resize: vertical;
+}
+
+.ui-control > textarea.ui {
+  width: 100%;
+}
+
+.ui-control-label.ui-control {
+  font-weight: 500;
+}
+
+.ui-control-radio {
+  padding: 0;
+  border: 0;
+}
+
+.ui-control.ui.checkcont, .ui-control .ui.checkcont {
+  display: flex;
+  min-height: 25px;
+  align-items: center;
+  margin: 0;
+  padding-left: 34px;
+  font-size: inherit;
+}
+
+.ui-control.ui.checkcont .checkmark, .ui-control .ui.checkcont .checkmark {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.ui-control .ui.checkcont input[type="radio"] ~ .checkmark {
+  border-radius: 50%;
+}
+
+.ui-control .ui.checkcont input[type="radio"] ~ .checkmark::after {
+  inset: 6px;
+  width: auto;
+  height: auto;
+  border: 0;
+  border-radius: 50%;
+  transform: none;
+  background: #fff;
+}
+
+.ui-control :is(input, select, button, textarea):focus-visible,
+.ui-control .ui.checkcont input:focus-visible ~ .checkmark,
+.ui-control.ui.checkcont input:focus-visible ~ .checkmark {
+  outline: 2px solid #2e85c7;
+  outline-offset: 2px;
+}
+
+.ui-control button[aria-pressed]:disabled,
+.ui-control :is(select[multiple], textarea):disabled,
+.ui-control input:disabled ~ .checkmark {
+  cursor: default;
+  opacity: .6;
+}
+
+.ui-layout {
+  min-width: 0;
+  box-sizing: border-box;
+  font: 14px Roboto, Arial, sans-serif;
+}
+
+.ui-layout-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(158px, 100%), 1fr));
+  gap: 5px 16px;
+  align-items: center;
+  padding: 5px;
+}
+
+.ui-layout-controls > .ui-layout,
+.ui-layout-controls > .ui-control-label {
+  grid-column: 1 / -1;
+}
+
+.ui-layout-panel > .group-title {
+  max-width: calc(100% - 10px);
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+
+.ui-layout-tabgroup > .tab-names {
+  flex-wrap: wrap;
+}
+
+.ui-layout-tabgroup > .tab-names button {
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 100%;
+  margin: 0;
+  color: #333;
+  font: inherit;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+
+.ui-layout-tabgroup > .tab-names button:focus-visible {
+  outline: 2px solid #2e85c7;
+  outline-offset: 1px;
+}
+
+.ui-layout-tab.ui.tab.active {
+  display: block;
+}

@@ -94,7 +94,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
 
     // On start up
     var argv = win.platform.getArguments();
-    var file_path = argv.find(arg => arg.endsWith('.jsl')); // path as argument
+    var file_path = argv.find(arg => /\.(?:ljsl|jsl)$/i.test(arg)); // path as argument
     var script_paths = store.get("last_script_paths"); // last opened scripts
     if(file_path) {
       if(script_paths) {
@@ -139,14 +139,6 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
    */
   saveScript() {
     return this.getScriptByTab(this.active_tab)[0].save();
-  }
-
-  /**
-   * Saves the currently active script under a new file name.
-   * @returns {*}
-   */
-  saveAsScript() {
-    return this.getScriptByTab(this.active_tab)[0].saveAs();
   }
 
   /**
@@ -272,12 +264,26 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
    * @returns {void}
    */
   createScript(path, lineno, charpos) {
+    this.createTab(path, lineno, charpos, false);
+  }
+
+  /**
+   * Opens an empty live script tab.
+   */
+  createLiveScript() {
+    this.createTab(undefined, undefined, undefined, true);
+  }
+
+  /**
+   * Creates and activates a regular or live editor tab.
+   */
+  createTab(path, lineno, charpos, live) {
     if(this.close_window) return;
     if(path === undefined) {
-      path = this.win.platform.createScriptPath();
+      path = this.win.platform.createScriptPath(live ? 'ljsl' : 'jsl');
     }
     this.tab = this.tabs.addTab();
-    var script = new PRDC_JSLAB_EDITOR_SCRIPT(this.win, this, path, this.tab);
+    var script = new PRDC_JSLAB_EDITOR_SCRIPT(this.win, this, path, this.tab, live);
     script.setLine(lineno, charpos);
     this.scripts.push(script);
   }
@@ -431,7 +437,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
   async confirmReload(focus) {
     if(!this.close_dialog.element.hidden) return false;
     for(const script of this.scripts) {
-      if(script.code_editor.getValue().replace(/\r/g, '') === script.saved_code.replace(/\r/g, '')) continue;
+      if(!script.isDirty()) continue;
       focus();
       script.activate();
       this.close_dialog.cancel.hidden = false;
@@ -471,8 +477,7 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
     if(choice === 'save' && !await script.save()) return;
     const index = this.scripts.indexOf(script);
     if(index < 0) return;
-    if(choice === 'save' && script.path !== undefined &&
-        script.code_editor.getValue().replace(/\r/g, '') !== script.saved_code.replace(/\r/g, '')) return;
+    if(choice === 'save' && script.path !== undefined && script.isDirty()) return;
 
     if(this.close_window && script.path !== undefined && !this.last_script_paths.includes(script.path)) {
       this.last_script_paths.push(script.path);
@@ -489,7 +494,9 @@ class PRDC_JSLAB_EDITOR_SCRIPT_MANAGER {
    */
   updateActiveExtension(script) {
     const { path } = this.win.platform;
-    if(script && (typeof script.path === 'string' || script.path instanceof String)) {
+    if(script?.live) {
+      $(document.body).attr('class', 'file-ljsl');
+    } else if(script && (typeof script.path === 'string' || script.path instanceof String)) {
       $(document.body).attr("class", 'file-' + path.extname(script.path).substring(1));
     } else {
       $(document.body).attr("class", '');

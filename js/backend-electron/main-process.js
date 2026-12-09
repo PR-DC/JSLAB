@@ -316,6 +316,26 @@ class PRDC_JSLAB_ELECTRON_MAIN_PROCESS {
 
     this._bindConsoleRequests();
 
+    ipcMain.handle('JSLAB_LIVE_SECTION', async (event, request) => {
+      const owner = obj._liveContents(obj.win_editor);
+      if(!owner || event.sender !== owner || event.senderFrame !== owner.mainFrame ||
+          obj.is_app_quitting) return { success: false };
+      if(request?.release === true && typeof request.id === 'string') {
+        obj._liveContents(obj.win_sandbox)?.send('SandboxWindow', 'release-live-section', request.id);
+        return { success: true };
+      }
+      if(typeof request?.code !== 'string' || typeof request.filename !== 'string') return { success: false };
+      try {
+        const job = obj.automation.dispatch('run_live_section', request, true);
+        while(job.status === 'running') {
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        return job.result;
+      } catch(error) {
+        return { success: false, error: error.message };
+      }
+    });
+
     const getDesktopSources = () => desktopCapturer.getSources({ types: ['screen', 'window'] });
     ipcMain.handle('get-desktop-sources', getDesktopSources);
     ipcMain.on('get-desktop-sources', async function(e) {

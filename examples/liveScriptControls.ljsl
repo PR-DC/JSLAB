@@ -1,0 +1,41 @@
+/**
+ * @file Live Script example for controlling a simulated motor
+ * @author Milos Petrasinovic <mpetrasinovic@pr-dc.com>
+ * PR-DC, Republic of Serbia
+ * info@pr-dc.com
+ */
+
+/// Simulated motor command
+//> Run the section to connect the controls. The chart shows a simulated motor ramp.
+var liveMotorTime = linspace(0, 2, 101);
+var liveMotorSpeed = 30;
+var liveMotorEnabled = true;
+var liveMotorTrace = liveMotorTime.map(t => liveMotorEnabled * liveMotorSpeed * (1 - Math.exp(-3 * t)));
+var liveMotorPlot = plot({ x: liveMotorTime, y: liveMotorTrace, mode: 'lines' });
+xlabel('Time (s)');
+ylabel('Speed (rpm)');
+ylim([0, 100]);
+
+function updateLiveMotorPlot() {
+  liveMotorTrace = liveMotorTime.map(t => liveMotorEnabled * liveMotorSpeed * (1 - Math.exp(-3 * t)));
+  liveMotorPlot.update({ y: liveMotorTrace });
+}
+
+const motorTabs = await uitabgroup(liveMotorPlot, { title: 'Simulated motor' });
+const motorTab = await uitab(motorTabs, { title: 'Motor' });
+const readoutTab = await uitab(motorTabs, { title: 'Readout' });
+const motorPanel = await uipanel(motorTab, { title: 'Motor settings' });
+
+await uicontrol(motorPanel, { type: 'slider', label: 'Target speed (rpm)', min: 0, max: 100, value: liveMotorSpeed }, value => {
+  liveMotorSpeed = value;
+  updateLiveMotorPlot();
+});
+
+await uicontrol(motorPanel, { type: 'checkbox', label: 'Motor enabled', value: liveMotorEnabled }, enabled => {
+  liveMotorEnabled = enabled;
+  updateLiveMotorPlot();
+});
+
+await uicontrol(readoutTab, { type: 'button', label: 'Read simulated speed' }, () => {
+  disp('Final speed: ' + liveMotorTrace.at(-1).toFixed(1) + ' rpm');
+});

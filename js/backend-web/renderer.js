@@ -63,6 +63,9 @@ class PRDC_JSLAB_WEB_RENDERER_HOST {
    */
   async invoke(channel, method, args) {
     const bridge = this.platform.bridge;
+    if(channel === 'JSLAB_LIVE_SECTION' && this.platform.kind === 'web') {
+      return bridge.runLiveSection(method);
+    }
     if(channel == 'JSLAB_ASSISTANT_CHAT') {
       return bridge.assistantRequest(channel, method);
     }
@@ -180,12 +183,12 @@ class PRDC_JSLAB_WEB_RENDERER_ADAPTER {
    * Creates a persistent workspace path for a new browser editor tab.
    * @returns {string} New workspace file path.
    */
-  createScriptPath() {
+  createScriptPath(extension = 'jsl') {
     let index = 1;
-    while(this.bridge.existsWorkspaceFileSync('/workspace/script-' + index + '.jsl')) {
+    while(this.bridge.existsWorkspaceFileSync('/workspace/script-' + index + '.' + extension)) {
       index++;
     }
-    const filename = '/workspace/script-' + index + '.jsl';
+    const filename = '/workspace/script-' + index + '.' + extension;
     this.bridge.writeWorkspaceTextSync(filename, '');
     return filename;
   }
@@ -200,14 +203,47 @@ class PRDC_JSLAB_WEB_RENDERER_ADAPTER {
     return target && !target.canceled ? { local: target } : false;
   }
 
+  /** Reports whether the browser save dialog can offer file types. */
+  supportsSaveFormatSelection() {
+    return this.bridge.getRuntimeInfo().supports_save_picker;
+  }
+
   /**
    * Writes an exported file through the browser's picker or download service.
    * @param {Object} target Selected save target.
    * @param {string} code Script text.
    * @returns {Promise<*>} Save result.
    */
-  writeSaveTarget(target, code) {
-    return this.bridge.saveLocalFile(target.local, code, { mimeType: 'text/plain;charset=utf-8' });
+  writeSaveTarget(target, code, mimeType = 'text/plain;charset=utf-8') {
+    return this.bridge.saveLocalFile(target.local, code, { mimeType });
+  }
+
+  /** Loads the Figure window document for embedding in the Editor. */
+  loadLiveFigureDocument() {
+    return this.live_figure_document ??= fetch(PRDC_JSLAB_WEB_FILES.resolveAssetUrl('../html/figure.html'))
+      .then(response => {
+        if(!response.ok) throw new Error(response.statusText);
+        return response.text();
+      });
+  }
+
+  /** Matches the default managed Figure window size. */
+  liveFigureSize() {
+    return [900, 640];
+  }
+
+  /** Supplies PDFKit and the Editor fonts for document generation. */
+  async loadLivePdf(font_names) {
+    const source = globalThis.parent.__JSLAB_WEB_OPTIONAL_ASSETS__.pdfkit;
+    const [, ...fonts] = await Promise.all([
+      PRDC_JSLAB_WEB_FILES.loadScript('../' + source, () => typeof globalThis.PDFDocument === 'function'),
+      ...font_names.map(async name => {
+        const result = await fetch(PRDC_JSLAB_WEB_FILES.resolveAssetUrl('../font/' + name));
+        if(!result.ok) throw new Error(result.statusText);
+        return result.arrayBuffer();
+      })
+    ]);
+    return { PDFDocument: globalThis.PDFDocument, fonts };
   }
 
   /**

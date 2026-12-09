@@ -84,6 +84,9 @@ class PRDC_JSLAB_WEB_INIT_SANDBOX {
     jsl.saved_paths = ['/workspace/'];
 
     jsl.emitRuntimeMessage = function(message, level) {
+      if(jsl.inter.env._live_output && !jsl.inter.env._detached_error) {
+        return jsl.inter.env._live_output.write(level, message);
+      }
       var current_bridge = PRDC_JSLAB_WEB_INIT_SANDBOX.getBridge();
       if(current_bridge && typeof current_bridge.emitSandboxRuntimeLog == 'function') {
         current_bridge.emitSandboxRuntimeLog(message, level || 'info');
@@ -132,8 +135,9 @@ class PRDC_JSLAB_WEB_INIT_SANDBOX {
       return snapshot;
     }
 
-    async function evaluateResult(code, { show_output = true, path = 'jslcmdwindow', run_last = false } = {}) {
-      const result = run_last ? await jsl.inter.eval.runLast() :
+    async function evaluateResult(code, { show_output = true, path = 'jslcmdwindow', run_last = false, live = false } = {}) {
+      const result = live ? await jsl.inter.eval.evalLiveCode(code, path, live) :
+        run_last ? await jsl.inter.eval.runLast() :
         await jsl.inter.eval.evalCodeFromMain(String(code || ''), show_output, path);
       return { ...result, preview: PRDC_JSLAB_WEB_SANDBOX_STARTUP.previewValue(result.value),
         workspace: latest_workspace.map(row => row.slice()) };
@@ -309,6 +313,7 @@ class PRDC_JSLAB_WEB_INIT_SANDBOX {
       },
       evaluate: evaluate,
       evaluateResult,
+      releaseLiveSection: id => jsl.inter.gui._live_controls.release(id),
       workerUI,
       buildPresentationDocument: (root_path, signal) => jsl.inter.presentation._host._buildPresentationDocument(root_path, signal),
       resolveSimulateValue: (expression, request_id) => jsl.inter.env._resolveSimulateValue(expression, request_id),

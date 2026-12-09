@@ -1,0 +1,90 @@
+/**
+ * @file Demonstrate all Figure UI controls with a simulated motor
+ * @author Milos Petrasinovic <mpetrasinovic@pr-dc.com>
+ * PR-DC, Republic of Serbia
+ * info@pr-dc.com
+ */
+
+{
+  const fid = figure();
+  await setFigureSize(fid, 940, 780);
+  await setFigureTitle(fid, 'Figure controls');
+  const time = linspace(0, 2, 101);
+  let targetSpeed = 30;
+  let enabled = true;
+  let boosted = false;
+  let response = 3;
+  let speedUnit = 'rpm';
+  let direction = 1;
+  let lineStyle = 'solid';
+  let dataLabels = [];
+  let motorName = 'Simulated motor';
+  let notes = '';
+
+  const motorSpeed = () => {
+    const speed = direction * targetSpeed * (boosted ? 1.25 : 1) * (speedUnit === 'rad/s' ? Math.PI / 30 : 1);
+    return time.map(t => enabled ? speed * (1 - Math.exp(-response * t)) : 0);
+  };
+  const motorPlot = plot({ x: time, y: motorSpeed(), mode: 'lines' });
+  xlabel('Time (s)');
+  ylabel('Speed (rpm)');
+  title(motorName);
+  await motorPlot.ready;
+
+  const update = () => motorPlot.update({ y: motorSpeed() });
+  const tabs = await uitabgroup(fid, { title: 'Motor controls' });
+  const motorTab = await uitab(tabs, { title: 'Motor' });
+  const outputTab = await uitab(tabs, { title: 'Display and report' });
+  const motorPanel = await uipanel(motorTab, { title: 'Motor settings' });
+  const outputPanel = await uipanel(outputTab, { title: 'Plot and report settings' });
+  const control = (options, callback) => uicontrol(motorPanel, options, callback);
+  const outputControl = (options, callback) => uicontrol(outputPanel, options, callback);
+
+  await control({ style: 'text', label: 'Adjust the motor command to update the plot.' });
+  await control({
+    style: 'slider', label: 'Target speed (rpm)', min: 0, max: 100, value: targetSpeed
+  }, value => {
+    targetSpeed = value;
+    return update();
+  });
+  await control({ style: 'checkbox', label: 'Motor enabled', value: enabled }, value => {
+    enabled = value;
+    return update();
+  });
+  await control({ style: 'togglebutton', label: 'Boost speed', value: boosted }, value => {
+    boosted = value;
+    return update();
+  });
+  await control({ style: 'radiobutton', label: 'Direction', choices: ['Forward', 'Reverse'] }, value => {
+    direction = value === 'Forward' ? 1 : -1;
+    return update();
+  });
+  await control({ type: 'number', label: 'Response rate', min: 0.1, max: 10, step: 0.1, value: response }, value => {
+    response = value;
+    return update();
+  });
+  await outputControl({ style: 'popupmenu', label: 'Display units', choices: ['rpm', 'rad/s'] }, value => {
+    speedUnit = value;
+    motorPlot.ylabel('Speed (' + value + ')');
+    return update();
+  });
+  await outputControl({ style: 'listbox', label: 'Line style', choices: ['solid', 'dash', 'dot'], value: lineStyle }, value => {
+    lineStyle = value;
+    return motorPlot.update({ line: { dash: lineStyle } });
+  });
+  await outputControl({
+    style: 'listbox', label: 'Include in report', choices: ['Target speed', 'Response rate'], multiple: true, value: []
+  }, values => { dataLabels = values; });
+  await outputControl({ style: 'edit', label: 'Plot title', value: motorName }, value => {
+    motorName = value;
+    return motorPlot.title(value);
+  });
+  await outputControl({ style: 'edit', label: 'Report notes', multiline: true }, value => { notes = value; });
+  await outputControl({ style: 'pushbutton', label: 'Print motor report' }, () => {
+    const report = [motorName, 'Final speed: ' + motorSpeed().at(-1).toFixed(1) + ' ' + speedUnit];
+    if(dataLabels.includes('Target speed')) report.push('Target speed: ' + targetSpeed + ' rpm');
+    if(dataLabels.includes('Response rate')) report.push('Response rate: ' + response);
+    if(notes) report.push(notes);
+    disp(report.join('\n'));
+  });
+}

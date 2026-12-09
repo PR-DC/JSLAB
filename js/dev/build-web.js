@@ -638,6 +638,7 @@ class PRDC_JSLAB_DEV_BUILD_WEB_HELPER {
     var package_json = JSON.parse(fs.readFileSync(path.join(app_root, 'package.json'), 'utf8'));
     const web_examples = [
       'plot2D.jsl', 'plot3D.jsl', 'plotPlotlyjs.jsl', 'basicVectorMatrixMath.jsl',
+      'liveScript.ljsl', 'liveScript3D.ljsl', 'liveScriptControls.ljsl', 'figureControls.jsl',
       'animation-controls.jsl', 'animateSimulateExample.jsl', 'exampleDebugger.jsl', 'openLatexEditor.jsl', 'openSimulateExample.jsl',
       'animPlot2D.jsl', 'animPlotById2D.jsl', 'exampleParallel.jsl', 'exampleWorkspaceSaveLoad.jsl', 'showGridData.jsl',
       'plotVectors3D.jsl', 'exampleVectorMatrixMath.jsl', 'exampleSymMath.jsl', 'showAvailablePorts.jsl',

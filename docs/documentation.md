@@ -340,6 +340,14 @@ Most importantly, code can be executed in two ways:
 -   By entering commands in the command input field of the command window.
 -   By running a script using the `run()` function or directly from the editor window.
 
+#### Live Scripts
+
+Open **New** and choose **Live Script** in the Editor to create an `.ljsl` file. A line beginning with `///` starts a runnable section, and a line beginning with `//>` adds explanatory text. Use **Ctrl+Enter** to run the current section or **Run** to execute the whole document. Results and interactive figures appear below their code.
+
+Use `uicontrol()` to add widgets to a Live Script section or a standalone Figure. Use `uipanel()`, `uitabgroup()`, and `uitab()` to organize the controls. The bundled `liveScriptControls.ljsl` and `figureControls.jsl` examples show both workflows.
+
+Saving an `.ljsl` file stores its results with the source. Rerun a saved section to reconnect its control callbacks. Use **Save As** to export the document and its results to **PDF** or **LaTeX**.
+
 * * *
 
 ### Programming
@@ -9981,6 +9989,64 @@ Plots beam diagrams.
 **Returns:** `Promise.<({extrems: Array.<String>, context: Object}|false)>` The rendered diagram or false if its window closes.
 
 #### gui
+
+##### `uicontrol([parent], options, [options.type], [options.style], options.label, [options.value], [options.min], [options.max], [options.step], [options.choices], [options.multiple], [options.multiline], [onChange])`
+
+Adds a JSLAB UI control to a Figure or to the current Live Script section.Use uicontrol(options, onChange) for the current Figure or section, oruicontrol(parent, options, onChange) to place it with a particular Figure.The callback may return a Promise. Buttons pass null and do not call onChange during setup.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `parent` | `number \| Object` | Figure ID, Figure or plot handle, panel or tab. Optional. |
+| `options` | `Object` | Control definition. |
+| `options.type` | `string` | JSLAB type: button, togglebutton, checkbox, radio, text (editable), textarea, label, slider, listbox, dropdown or number. Optional. |
+| `options.style` | `string` | MATLAB-style name: pushbutton, togglebutton, checkbox, radiobutton, edit, text (static), slider, listbox or popupmenu. Optional. |
+| `options.label` | `string` | Visible control label. |
+| `options.value` | `number \| string \| boolean \| Array.<(number\|string)>` | Initial control value. Optional. |
+| `options.min` | `number` | Numeric minimum. Optional. |
+| `options.max` | `number` | Numeric maximum. Optional. |
+| `options.step` | `number \| string` | Numeric step or "any". Optional. |
+| `options.choices` | `Array.<(number\|string)>` | Values for dropdowns, radio groups and list boxes. Optional. |
+| `options.multiple` | `boolean` | Allow a list box to return multiple values as an array. Optional. Default: `false`. |
+| `options.multiline` | `boolean` | Use a multiline field for the edit style. Optional. Default: `false`. |
+| `onChange` | `function` | Callback receiving the selected value. Optional. |
+
+**Returns:** `Promise.<*>` Initial control value after setup.
+
+##### `uipanel([parent], [options], [options.title])`
+
+Creates a titled panel for controls and nested containers.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `parent` | `number \| Object` | Figure, panel or tab. Pass options alone for the current Figure or section. Optional. |
+| `options` | `Object` | Panel options. Optional. |
+| `options.title` | `string` | Heading text. Optional. |
+
+**Returns:** `Promise.<Object>` Panel handle to pass to UI functions.
+
+##### `uitabgroup([parent], [options], [options.title])`
+
+Creates a group that displays one tab at a time.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `parent` | `number \| Object` | Figure, panel or tab. Pass options alone for the current Figure or section. Optional. |
+| `options` | `Object` | Group options. Optional. |
+| `options.title` | `string` | Accessible name for the tab list. Optional. |
+
+**Returns:** `Promise.<Object>` Tab group handle.
+
+##### `uitab(parent, options, options.title)`
+
+Adds a tab to a group. The first tab is selected when the group is created.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `parent` | `Object` | Tab group handle. |
+| `options` | `Object` | Tab options. |
+| `options.title` | `string` | Text displayed on the tab. |
+
+**Returns:** `Promise.<Object>` Tab handle to pass to UI functions.
 
 ##### `animationControls(fid, options, options.time, options.onFrame, [options.play], [options.loop], [options.speed], [options.speeds], [options.index], [options.interval_ms], [options.position], [options.formatTime], [options.parent], [options.width], [options.unit], [options.onError])`
 

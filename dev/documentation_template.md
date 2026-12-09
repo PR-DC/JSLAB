@@ -340,6 +340,14 @@ Most importantly, code can be executed in two ways:
 -   By entering commands in the command input field of the command window.
 -   By running a script using the `run()` function or directly from the editor window.
 
+#### Live Scripts
+
+Open **New** and choose **Live Script** in the Editor to create an `.ljsl` file. A line beginning with `///` starts a runnable section, and a line beginning with `//>` adds explanatory text. Use **Ctrl+Enter** to run the current section or **Run** to execute the whole document. Results and interactive figures appear below their code.
+
+Use `uicontrol()` to add widgets to a Live Script section or a standalone Figure. Use `uipanel()`, `uitabgroup()`, and `uitab()` to organize the controls. The bundled `liveScriptControls.ljsl` and `figureControls.jsl` examples show both workflows.
+
+Saving an `.ljsl` file stores its results with the source. Rerun a saved section to reconnect its control callbacks. Use **Save As** to export the document and its results to **PDF** or **LaTeX**.
+
 * * *
 
 ### Programming

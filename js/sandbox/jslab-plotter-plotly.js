@@ -35,7 +35,8 @@ class PRDC_JSLAB_PLOTTER {
     var plot = figure.plot;
     var context_plot = figure.context.plot;
 
-    var plot_cont = figure.dom.querySelector('#figure-content .plot-cont');
+    var plot_cont = figure._live_output ? context_plot.plot_cont :
+      figure.dom.querySelector('#figure-content .plot-cont');
     if(!plot_cont) {
       context_plot.setCont();
       plot_cont = context_plot.plot_cont;
@@ -100,12 +101,12 @@ class PRDC_JSLAB_PLOTTER {
     });
 
     if(figure.layout_3d) {
-      figure.dom.getElementById('figure-menu').className = 'figure-3d';
+      if(!figure._live_output) figure.dom.getElementById('figure-menu').className = 'figure-3d';
       if(!plot.axis_style_val) {
         plot.axis_style_val = 'equal';
       }
     } else {
-      figure.dom.getElementById('figure-menu').className =  'figure-2d';
+      if(!figure._live_output) figure.dom.getElementById('figure-menu').className = 'figure-2d';
       if(!plot.axis_style_val) {
         plot.axis_style_val = 'normal';
       }
@@ -119,7 +120,7 @@ class PRDC_JSLAB_PLOTTER {
     var layout = {};
 
     const drawn = await context_plot.newPlot(plot, traces, layout, config);
-    if(this.jsl.inter.figures.open_figures[fid] === figure && figure.plot === plot &&
+    if(!figure._live_output && this.jsl.inter.figures.open_figures[fid] === figure && figure.plot === plot &&
         !context_plot.closed && context_plot.plot_cont === (drawn || plot_cont)) {
       figure.dom.getElementById('rotate-menu').style.display = "none";
     }
@@ -571,6 +572,11 @@ class PRDC_JSLAB_PLOTTER {
 
     if(!await applyLayout(layout)) return;
 
+    if(figure._live_output) {
+      await applyLayout(this._inlineAxisLayout(figure));
+      return;
+    }
+
     if(plot.lim_update) {
       plot.lim_update = false;
       const ranges = {};
@@ -661,6 +667,34 @@ class PRDC_JSLAB_PLOTTER {
   }
 
   /**
+   * Sets ranges and camera options that Plotly applies on the Editor surface.
+   * @param {Object} figure Figure with a live plot.
+   * @returns {Object} Plotly layout updates.
+   */
+  _inlineAxisLayout(figure) {
+    const plot = figure.plot;
+    const layout = {};
+    for(const axis of figure.layout_3d ? ['x', 'y', 'z'] : ['x', 'y']) {
+      const range = plot[axis + 'lim_val'];
+      if(Array.isArray(range)) {
+        const key = (figure.layout_3d ? 'scene.' : '') + axis + 'axis';
+        layout[key + '.range'] = range.map(value => value === 'auto' ? null : value);
+      }
+    }
+    if(figure.layout_3d) {
+      const [azimuth, elevation] = plot.view_val.map(angle => angle * Math.PI / 180);
+      const distance = 1.8 / (plot.zoom_val || 1);
+      layout['scene.aspectmode'] = plot.axis_style_val === 'equal' ? 'data' : 'cube';
+      layout['scene.camera.eye'] = {
+        x: distance * Math.cos(elevation) * Math.cos(azimuth),
+        y: distance * Math.cos(elevation) * Math.sin(azimuth),
+        z: distance * Math.sin(elevation)
+      };
+    }
+    return layout;
+  }
+
+  /**
    * Updates plot data when the specified figure has a renderer.
    * @param {string} fid - The identifier of the figure to update.
    * @param {Object} traces - The trace data to be updated in the plot.
@@ -716,7 +750,8 @@ class PRDC_JSLAB_PLOTTER {
     var plot = figure.plot;
     var context_plot = figure.context.plot;
 
-    var plot_cont = figure.dom.querySelector('#figure-content .plot-cont');
+    var plot_cont = figure._live_output ? context_plot.plot_cont :
+      figure.dom.querySelector('#figure-content .plot-cont');
     if(!plot_cont) {
       context_plot.setCont();
     }

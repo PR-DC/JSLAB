@@ -40,6 +40,9 @@ class PRDC_JSLAB_SANDBOX_AUTOMATION {
    * @returns {Promise<Object>} Structured operation result.
    */
   async execute(method, args) {
+    if(method === 'run_live_section') {
+      return this.jsl.inter.eval.evalLiveCode(args.code, args.filename, args);
+    }
     var obj = this;
     var env = this.jsl.inter.env;
     var previous_capture = Object.getOwnPropertyDescriptor(env, '_automation_output')?.value;

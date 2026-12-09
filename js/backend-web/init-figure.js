@@ -8,6 +8,7 @@
 (function() {
 
   document.addEventListener('DOMContentLoaded', async function() {
+    if(document.documentElement.hasAttribute('data-jslab-inline-figure')) return;
     try {
       const updateLanguage = () => {
         globalThis.__JSLAB_WEB_applyFrameLanguage?.();
@@ -15,15 +16,6 @@
       };
       globalThis.__JSLAB_WEB_FRAME_onLanguageChange = updateLanguage;
       updateLanguage();
-
-      var menu_button = document.getElementById('figure-menu-button');
-      var menu_container = document.getElementById('figure-menu-container');
-      if(menu_button && menu_container) {
-        menu_button.addEventListener('click', function() {
-          const open = menu_container.classList.toggle('active');
-          menu_button.classList.toggle('active', open);
-        });
-      }
 
       if(typeof globalThis.plot == 'undefined' || typeof globalThis.Plotly == 'undefined') {
         return;
@@ -34,6 +26,7 @@
       }
 
       plot.setCont();
+      plot.bindMenu();
       document.getElementById('figure-menu').className = 'figure-2d';
 
       await plot.newPlot({}, [{

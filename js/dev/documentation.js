@@ -18,7 +18,7 @@ const cp = require('child_process');
 class PRDC_JSLAB_DEV_DOCUMENTATION_HELPER {
 
   /**
-   * Extracts a top-level documentation section, including its heading.
+   * Extracts a documentation section, including its heading and subsections.
    * @param {string} source Markdown documentation.
    * @param {string} title Section title.
    * @returns {string} Markdown section.
@@ -27,11 +27,11 @@ class PRDC_JSLAB_DEV_DOCUMENTATION_HELPER {
     var tokens = markdown.parse(source, {});
     var lines = source.split('\n');
     for(var i = 0; i < tokens.length; i++) {
-      if(tokens[i].type === 'heading_open' && tokens[i].tag === 'h2' &&
-          tokens[i + 1].content === title) {
+      if(tokens[i].type === 'heading_open' && tokens[i + 1].content === title) {
+        const level = Number(tokens[i].tag.slice(1));
         var end = lines.length;
         for(var j = i + 1; j < tokens.length; j++) {
-          if(tokens[j].type === 'heading_open' && tokens[j].tag === 'h2') {
+          if(tokens[j].type === 'heading_open' && Number(tokens[j].tag.slice(1)) <= level) {
             end = tokens[j].map[0];
             break;
           }

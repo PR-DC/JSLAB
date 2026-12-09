@@ -226,6 +226,7 @@ var jslab_doc = {
   var mcp_section = getMarkdownSection(markdown_template, 'MCP server');
   var wasm_section = getMarkdownSection(markdown_template, 'WebAssembly backend');
   var cli_section = getMarkdownSection(markdown_template, 'Command-line interface');
+  var live_script_section = getMarkdownSection(markdown_template, 'Live Scripts');
   fs.writeFileSync('docs/documentation.md',
     markdown_template.replaceAll('$JSLAB_CODE_DATA$', function() {
       return renderMarkdownReference(jslab_doc);
@@ -243,6 +244,7 @@ var jslab_doc = {
   html_template = html_template.replaceAll('$JSLAB_CLI_DATA$', function() {
     return JSON.stringify(renderHtml(cli_section));
   });
+  html_template = html_template.replace('$JSLAB_LIVE_SCRIPT_DATA$', () => renderHtml(live_script_section));
   html_template = html_template.replaceAll('$JSLAB_CODE_DATA$', JSON.stringify(jslab_doc_flat, null, 2));
   html_template = html_template.replaceAll('$JSLAB_APP_VERSION$', '"v' + app_version + '"');
   html_template = html_template.replaceAll('$JSLAB_PUBLISH_YEAR$', '"' + year + '"');
@@ -260,6 +262,7 @@ var jslab_doc = {
   latex_template = latex_template.replaceAll('$JSLAB_CLI_DATA$', function() {
     return renderLatex(cli_section);
   });
+  latex_template = latex_template.replace('$JSLAB_LIVE_SCRIPT_DATA$', () => renderLatex(live_script_section));
   latex_template = latex_template.replaceAll('$JSLAB_APP_VERSION$', 'v' + app_version + '');
   latex_template = latex_template.replaceAll('$JSLAB_PUBLISH_YEAR$', year);
 

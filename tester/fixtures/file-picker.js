@@ -120,6 +120,7 @@ async function installFilePicker(app, restore, electron = false, extension = 'tx
     const channel = new BroadcastChannel(key);
     const names = { open: ['first', 'second'].map(name => key + '-' + name + '.' + open_extension),
       directory: key + '-folder', save: key + '-saved.' + extension };
+    const extra_saves = new Set();
     const originals = {};
     const requests = [];
     const plans = {};
@@ -211,6 +212,14 @@ async function installFilePicker(app, restore, electron = false, extension = 'tx
         return;
       }
       if(command === 'read-save') return (await handles.save.getFile()).text();
+      if(command === 'prepare-save-extension') {
+        if(!/^[a-z0-9]+$/.test(args[0])) throw Error('Invalid save extension');
+        const name = key + '-saved.' + args[0];
+        extra_saves.add(name);
+        handles.save = await makeFile(root, name, '');
+        observeSave();
+        return;
+      }
       return requests;
     };
     globalThis[key] = {
@@ -223,7 +232,7 @@ async function installFilePicker(app, restore, electron = false, extension = 'tx
           else delete globalThis[method];
         }
         channel.close();
-        for(const name of [...names.open, names.directory, names.save]) await remove(name, root);
+        for(const name of new Set([...names.open, names.directory, names.save, ...extra_saves])) await remove(name, root);
         delete globalThis[key];
       }
     };
@@ -238,17 +247,20 @@ async function installFilePicker(app, restore, electron = false, extension = 'tx
     await makeFile(folder, 'first.txt', 'first file');
     const handles = { directory: folder, save: await makeFile(root, names.save, ''),
       open: await Promise.all(names.open.map((name, i) => makeFile(root, name, ['first file', 'second file'][i]))) };
-    const createWritable = handles.save.createWritable.bind(handles.save);
-    handles.save.createWritable = async (...args) => {
-      saveWrites++;
-      const writer = await createWritable(...args);
-      const close = writer.close.bind(writer);
-      writer.close = async () => {
-        await close();
-        saveCommits++;
+    const observeSave = () => {
+      const createWritable = handles.save.createWritable.bind(handles.save);
+      handles.save.createWritable = async (...args) => {
+        saveWrites++;
+        const writer = await createWritable(...args);
+        const close = writer.close.bind(writer);
+        writer.close = async () => {
+          await close();
+          saveCommits++;
+        };
+        return writer;
       };
-      return writer;
     };
+    observeSave();
     channel.onmessage = async ({ data: { id, command, args } }) => {
       try {
         channel.postMessage({ id, result: await control(command, args) });

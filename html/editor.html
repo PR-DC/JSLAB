@@ -26,7 +26,7 @@
       <div>
         <img id="app-logo" src="../img/JSLAB.svg"/>
         <ul id="editor-menu">
-          <li id="new-script" title-str="26"><img src="../img/new-script.svg"/><str sid="10"></str></li>
+          <li id="new-script" title-str="10" aria-label-str="10" role="button" tabindex="0" aria-expanded="false" aria-controls="editor-new-popup"><img src="../img/new-script.svg"/><str sid="10"></str></li>
           <li id="open-menu" title-str="27"><img src="../img/open.svg"/><str sid="11"></str></li>
           <li id="save-menu" title-str="28"><img src="../img/save.svg"/><str sid="12"></str></li>
           <li id="save-as-menu" title-str="29"><img src="../img/save-as.svg"/><str sid="13"></str></li>
@@ -116,6 +116,19 @@
       </div>
     </div>
 
+    <div id="editor-new-popup" style="display: none;">
+      <ul>
+        <li id="new-regular-script" role="button" tabindex="0"><str sid="815"></str></li>
+        <li id="new-live-script-menu" role="button" tabindex="0"><str sid="807"></str></li>
+      </ul>
+    </div>
+    <div id="editor-save-as-popup" style="display: none;">
+      <ul>
+        <li><button type="button" data-format="ljsl"><str sid="806"></str></button></li>
+        <li><button type="button" data-format="pdf"><str sid="811"></str></button></li>
+        <li><button type="button" data-format="tex"><str sid="813"></str></button></li>
+      </ul>
+    </div>
     <div id="editor-more-popup" style="display: none;">
       <ul>
         <li id="search-dialog-menu" title-str="169"><img src="../img/search-dialog.svg"/><str sid="168"></str></li>
@@ -160,6 +173,8 @@
     <div id="editor-context-menu" class="app-context-menu">
       <button id="editor-context-run-line" type="button"><str sid="378"></str></button>
       <button id="editor-context-run-section" type="button"><str sid="379"></str></button>
+      <button id="live-run-selection" class="live-script-action" type="button"><str sid="809"></str></button>
+      <button id="live-add-section" class="live-script-action" type="button"><str sid="808"></str></button>
       <button id="editor-context-toggle-comment" type="button"><str sid="320"></str></button>
       <div class="app-context-separator"></div>
       <button id="editor-context-undo" type="button"><str sid="381"></str></button>
@@ -169,6 +184,11 @@
       <button id="editor-context-copy" type="button"><str sid="384"></str></button>
       <button id="editor-context-paste" type="button"><str sid="385"></str></button>
       <button id="editor-context-select-all" type="button"><str sid="323"></str></button>
+      <div class="app-context-separator"></div>
+      <button id="new-live-script" type="button"><str sid="807"></str></button>
+      <button id="live-export-pdf" class="live-script-action" type="button"><str sid="811"></str></button>
+      <button id="live-export-html" class="live-script-action" type="button"><str sid="812"></str></button>
+      <button id="live-export-tex" class="live-script-action" type="button"><str sid="813"></str></button>
     </div>
     
     <script>if (typeof module === 'object') {window.module = module; module = undefined;}</script>

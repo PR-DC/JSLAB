@@ -6,6 +6,7 @@
  */
 
 const { PRDC_JSLAB_SOURCE_ERRORS } = require('./jslab-source-errors');
+const { acceptsControlValue } = require('./gui-control');
 
 /**
  * Class for JSLAB library eval.
@@ -265,13 +266,69 @@ class PRDC_JSLAB_EVAL {
   }
 
   /**
-   * Evaluates a block of code as a string within the JSLAB environment.
-   * @param {String} code The code block to evaluate.
-   * @param {Boolean} [show_output=true] If true, displays the output of the code block.
-   * @param {String} [jsl_file_name='jslcmdwindow'] The name of the file context for the code block.
-   * @returns {Promise<Object>} Evaluation success, value or error.
+   * Evaluates a live section and returns its inline results.
+   * @param {string} code JavaScript source.
+   * @param {string} filename Source name for diagnostics.
+   * @param {Object} [request] Section identity or control event.
+   * @returns {Promise<Object>} Evaluation and section output.
    */
-  async evalCodeFromMain(code, show_output = true, jsl_file_name = 'jslcmdwindow') {
+  async evalLiveCode(code, filename, request = {}) {
+    const env = this.jsl.inter.env;
+    const controls = this.jsl.inter.gui._live_controls;
+    const is_event = Number.isInteger(request.control);
+    const section = is_event ? controls.sections.get(request.id) : controls.create(request.id);
+    const entry = section?.controls[request.control];
+    if(is_event && !entry) {
+      return { success: false, unavailable: true, error: this.jsl.inter.lang.currentString(818) };
+    }
+    if(is_event && (entry.control.type === 'label' || !acceptsControlValue(entry.control, request.value))) {
+      return { success: false, error: this.jsl.inter.lang.currentString(817) };
+    }
+    const output = is_event ? [] : section.output;
+    let remaining = 64000;
+    const capture = (type, text) => {
+      if(!remaining || output.length >= 200 || type === 'clear') return;
+      const value = type === 'console-value' ? text : this.jsl.inter.format._consoleValue(text, false);
+      const preview = value.preview;
+      const printed = typeof text === 'string' ? text : preview?.properties?.length ?
+        value.description + ' { ' + preview.properties.join(', ') + (preview.overflow ? ', …' : '') + ' }' : value.description;
+      const clipped = String(printed).slice(0, remaining);
+      remaining -= clipped.length;
+      output.push({ type, text: clipped });
+    };
+    const session = env._live_output = { write: capture };
+    controls.active = section;
+    const handler = entry?.callback;
+    const callback = is_event ? () => handler(Array.isArray(request.value) ? [...request.value] : request.value) : undefined;
+    let result;
+    try {
+      result = await this.jsl.inter.figures._withLiveFigures(section, () =>
+        this.evalCodeFromMain(code, !is_event, filename, callback));
+      if(is_event && result.success) entry.control.value = request.value;
+      const { success, interrupted, error, error_details } = result;
+      const interactive = success && section.controls.length > 0 && controls.sections.has(request.id);
+      return { success, interrupted, error, error_details,
+        interactive, output: (is_event ? section.output.concat(output) : output)
+          .filter(item => item.type !== 'figure' || item.figure) };
+    } finally {
+      controls.active = null;
+      if(!controls.sections.has(request.id)) controls.dispose(section);
+      else if(!result?.success || !section.controls.length) controls.release(request.id);
+      if(Object.getOwnPropertyDescriptor(env, '_live_output')?.value === session) {
+        env._live_output = undefined;
+      }
+    }
+  }
+
+  /**
+   * Runs editor or command-window source in the persistent workspace.
+   * @param {string} code JavaScript source.
+   * @param {boolean} show_output Whether to show an implicit answer.
+   * @param {string} jsl_file_name Source name for diagnostics.
+   * @param {Function} [callback] Registered Live Script control handler.
+   * @returns {Promise<Object>} Evaluation result.
+   */
+  async evalCodeFromMain(code, show_output = true, jsl_file_name = 'jslcmdwindow', callback) {
     var obj = this;
 
     const execution = this.jsl.inter.execution;
@@ -297,7 +354,8 @@ class PRDC_JSLAB_EVAL {
 
 
     try {
-      var data = await (execution ? execution.wait(this.evalString(code), token) : this.evalString(code));
+      const pending = callback ? callback() : this.evalString(code);
+      var data = await (execution ? execution.wait(pending, token) : pending);
       if(execution?.beforeComplete) {
         await execution.wait(execution.beforeComplete(), token);
       }
@@ -305,11 +363,12 @@ class PRDC_JSLAB_EVAL {
       if(this.jsl.inter.env._reported_error) {
         return await fail(this.jsl.inter.env._reported_error);
       }
-      if(obj.jsl.no_ans == false) {
+      if(!callback && obj.jsl.no_ans == false) {
         obj.jsl.context.ans = data;
       }
       if(show_output && obj.jsl.ignore_output == false) {
-        obj.jsl.inter.env.showAns(this.jsl.inter.prettyPrint(data));
+        if(obj.jsl.inter.env._live_output) obj.jsl.inter.env._live_output.write('ans', data);
+        else obj.jsl.inter.env.showAns(this.jsl.inter.prettyPrint(data));
       }
       obj.jsl.onEvaluated();
       if(execution) {

@@ -160,6 +160,10 @@ class PRDC_JSLAB_AUTOMATION {
       var size = 0;
       var truncated = !!(data.result.output_truncated || job.console_truncated);
       (data.result.output || []).concat(job.console_output).forEach(function(entry) {
+        if(entry.type === 'figure' || entry.type === 'control') {
+          output.push(entry);
+          return;
+        }
         if(output.length >= 200 || size >= 64000) {
           truncated = true;
           return;
@@ -199,7 +203,7 @@ class PRDC_JSLAB_AUTOMATION {
    * @param {Object} args Operation arguments.
    * @returns {Object} Status or execution record.
    */
-  dispatch(method, args = {}) {
+  dispatch(method, args = {}, internal = false) {
     if(method === 'close_cli_session' && this.main.cli_mode) {
       var main = this.main;
       setTimeout(function() {
@@ -235,7 +239,7 @@ class PRDC_JSLAB_AUTOMATION {
     }
     var methods = ['get_runtime_info', 'evaluate_code', 'run_file', 'run_test_file', 'check_code',
       'list_workspace', 'read_variable', 'list_figures', 'export_figure', 'get_help'];
-    if(!methods.includes(method)) {
+    if(!methods.includes(method) && !(internal && method === 'run_live_section')) {
       throw new Error('Unknown automation operation.');
     }
     if(!this.ready) {
@@ -253,7 +257,7 @@ class PRDC_JSLAB_AUTOMATION {
     this.active_id = id;
     this.busy = true;
     try {
-      if(['evaluate_code', 'run_file', 'run_test_file'].includes(method)) {
+      if(['evaluate_code', 'run_file', 'run_test_file', 'run_live_section'].includes(method)) {
         this.main.debugger.reserve();
         this.reserved_debugger = this.main.debugger;
       }

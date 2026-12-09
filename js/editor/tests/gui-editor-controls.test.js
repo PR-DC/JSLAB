@@ -213,7 +213,10 @@ if(globalThis.gui_test_app) {
       try {
         for(const create of [
           () => editor.click('#new-tab'),
-          () => editor.click('#new-script'),
+          async () => {
+            await editor.click('#new-script');
+            await editor.click('#new-regular-script');
+          },
           () => editor.press('n', 2),
           () => editor.doubleClick('.tabs', { background: true })
         ]) {

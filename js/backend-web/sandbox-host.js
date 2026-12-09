@@ -553,7 +553,7 @@ class PRDC_JSLAB_WEB_SANDBOX_HOST {
       const result = await client.evaluate(String(code), this._workerEvaluationOptions(options));
       if(app.worker_debugger !== client) return result;
       // The sandbox publishes formatted evaluation errors through its runtime log.
-      if(!result.success && !result.interrupted && !result.error_details) {
+      if(!options.live && !result.success && !result.interrupted && !result.error_details) {
         app.main.command_window.error(result.error);
       }
       return result;

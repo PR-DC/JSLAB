@@ -4023,5 +4023,80 @@
     "en": "The requested export is missing from the module.",
     "rs": "Traženi izvoz nedostaje u modulu.",
     "rsc": "Тражени извоз недостаје у модулу."
+  },
+  "806": {
+    "en": "JSLAB live script",
+    "rs": "JSLAB živa skripta",
+    "rsc": "JSLAB жива скрипта"
+  },
+  "807": {
+    "en": "New Live Script",
+    "rs": "Nova živa skripta",
+    "rsc": "Нова жива скрипта"
+  },
+  "808": {
+    "en": "Add Section",
+    "rs": "Dodaj odeljak",
+    "rsc": "Додај одељак"
+  },
+  "809": {
+    "en": "Run Selection",
+    "rs": "Pokreni označeni kôd",
+    "rsc": "Покрени означени кôд"
+  },
+  "810": {
+    "en": "The live script document format is invalid or unsupported.",
+    "rs": "Format žive skripte nije ispravan ili nije podržan.",
+    "rsc": "Формат живе скрипте није исправан или није подржан."
+  },
+  "811": {
+    "en": "Export Live Script to PDF",
+    "rs": "Izvezi živu skriptu u PDF",
+    "rsc": "Извези живу скрипту у PDF"
+  },
+  "812": {
+    "en": "Export Live Script to HTML",
+    "rs": "Izvezi živu skriptu u HTML",
+    "rsc": "Извези живу скрипту у HTML"
+  },
+  "813": {
+    "en": "Export Live Script to LaTeX",
+    "rs": "Izvezi živu skriptu u LaTeX",
+    "rsc": "Извези живу скрипту у LaTeX"
+  },
+  "814": {
+    "en": "The Figure viewer could not be loaded.",
+    "rs": "Prikaz figure nije mogao da se učita.",
+    "rsc": "Приказ фигуре није могао да се учита."
+  },
+  "815": {
+    "en": "Script",
+    "rs": "Skripta",
+    "rsc": "Скрипта"
+  },
+  "816": {
+    "en": "Live controls require a running Live Script section.",
+    "rs": "Žive kontrole zahtevaju pokrenut odeljak žive skripte.",
+    "rsc": "Живе контроле захтевају покренут одељак живе скрипте."
+  },
+  "817": {
+    "en": "The UI control definition or value is invalid.",
+    "rs": "Definicija ili vrednost kontrole žive skripte nije ispravna.",
+    "rsc": "Дефиниција или вредност контроле живе скрипте није исправна."
+  },
+  "818": {
+    "en": "Run this section to enable its controls.",
+    "rs": "Pokrenite ovaj odeljak da biste omogućili njegove kontrole.",
+    "rsc": "Покрените овај одељак да бисте омогућили његове контроле."
+   },
+  "819": {
+    "en": "The requested Figure is unavailable.",
+    "rs": "Traženi grafički prozor nije dostupan.",
+    "rsc": "Тражени графички прозор није доступан."
+  },
+  "820": {
+    "en": "The UI container options or parent are invalid.",
+    "rs": "Opcije ili nadređeni element UI kontejnera nisu ispravni.",
+    "rsc": "Опције или надређени елемент UI контејнера нису исправни."
   }
 }

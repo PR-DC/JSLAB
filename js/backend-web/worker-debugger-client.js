@@ -116,7 +116,7 @@ class PRDC_JSLAB_WEB_WORKER_DEBUGGER_CLIENT extends PRDC_JSLAB_DEBUGGER_STATE {
     return this._postRequest({ type: 'evaluate', code, path: options.path,
       files: options.files, workspace_snapshot: options.workspace_snapshot, workspace_revision: options.workspace_revision,
       cwd: options.cwd, saved_paths: options.saved_paths,
-      run_last: options.run_last, show_output: options.show_output,
+      run_last: options.run_last, show_output: options.show_output, live: options.live,
       breakpoints: Array.from(this.breakpoints.values()), pause_on_exceptions: this.pause_on_exceptions }, true);
   }
 
